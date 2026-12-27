@@ -4,6 +4,7 @@ use core::{arch::asm, ptr, sync::atomic::AtomicU64};
 
 type Result64 = Result<u64, i64>;
 mod files;
+mod x11;
 static MASK: AtomicU64 = AtomicU64::new(0);
 static CLEAR_TID: AtomicU64 = AtomicU64::new(0);
 static PIPE_ACTION: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
@@ -198,6 +199,9 @@ fn memory(img: &mut Image, f: &Frame) -> Result64 {
         return Err(12);
     }
     const RESERVED: u8 = 8; // PROT_NONE occupies the range but lacks a present PTE.
+    // An immutable file has the same contents in every read-only mapping.
+    // Preserve this restriction across PROT_NONE and later mprotect calls.
+    const IMMUTABLE: u8 = 16;
     let mapping = f.nr == 9;
     let fixed = mapping && f.r10 & 0x10 != 0;
     let mut source = None;
@@ -207,6 +211,16 @@ fn memory(img: &mut Image, f: &Frame) -> Result64 {
         }
         match f.r10 {
             0x22 | 0x20022 | 0x32 if f.r9 == 0 => (),
+            1 if img.display && f.len == 1 && f.r9.is_multiple_of(PAGE as u64) => {
+                let data = img.files.get(f.r8)?.file.data;
+                if f.r9
+                    .checked_add(f.ptr)
+                    .is_none_or(|end| end > data.len() as u64)
+                {
+                    return Err(22);
+                }
+                source = Some(&data[f.r9 as usize..]);
+            }
             2 | 0x12 | 0x802 | 0x812 if img.pie() && f.r9.is_multiple_of(PAGE as u64) => {
                 let file = img.files.get(f.r8)?.file;
                 if !file.data.starts_with(b"\x7fELF") || f.r9 >= file.data.len() as u64 {
@@ -254,6 +268,9 @@ fn memory(img: &mut Image, f: &Frame) -> Result64 {
         if (fixed || f.nr == 10) && pages.contains(&0) {
             return Err(12);
         }
+        if f.nr == 10 && permissions & W != 0 && pages.iter().any(|&p| p & IMMUTABLE != 0) {
+            return Err(13);
+        }
         if f.nr == 10 && pages.iter().any(|&p| p & super::X != 0) {
             return Err(13);
         }
@@ -287,7 +304,12 @@ fn memory(img: &mut Image, f: &Frame) -> Result64 {
                 .write_volatile(pte);
             asm!("invlpg [{}]",in(reg) va,options(nostack,preserves_flags));
         }
-        *page = permissions;
+        let restriction = match f.nr {
+            9 if f.r10 == 1 => IMMUTABLE,
+            10 => *page & IMMUTABLE,
+            _ => 0,
+        };
+        *page = permissions | restriction;
     }
     Ok(if mapping {
         img.base + (begin * PAGE) as u64
@@ -297,8 +319,14 @@ fn memory(img: &mut Image, f: &Frame) -> Result64 {
 }
 
 pub fn extra(img: &mut Image, f: &Frame) -> Option<Result64> {
+    if img.display
+        && let Some(result) = x11::service(img, f)
+    {
+        return Some(result);
+    }
     Some(match f.nr {
         0 | 2..=6 | 8 | 17 | 72 | 257 | 262 => files::service(img, f),
+        21 if img.display => files::service(img, f),
         7 => poll(img, f),
         13 => signal_action(img, f),
         9..=12 => memory(img, f),

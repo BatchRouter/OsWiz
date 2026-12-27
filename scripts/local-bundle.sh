@@ -11,7 +11,7 @@ viewer=${2:?Pass the Windows VMWiz executable}
 (cd "$stage" && sha256sum --quiet -c share/doc/oswiz-suite/SHA256SUMS)
 mkdir "$dest"
 mkdir -p "$dest/scripts" "$dest/out/gui"
-cp scripts/{real-display.sh,real-session.sh,real-viewer.py,viewer.py,whp.py} "$dest/scripts/"
+cp scripts/{real-display.sh,real-session.sh,real-viewer.py,viewer.py,whp.py,guest_display.py} "$dest/scripts/"
 cp "$viewer" "$dest/VMWiz.exe"
 if [[ -n ${WHPWIZ:-} ]]; then
     host=out/gui/whp
@@ -19,11 +19,19 @@ if [[ -n ${WHPWIZ:-} ]]; then
         host=out/gui/whp-files
         if [[ $(stat -c %s "$stage/lib/kernelwiz/hwz.tar") -gt 2097152 ]]; then host=out/gui/whp-dynamic; fi
     fi
+    if [[ -f $stage/lib/kernelwiz/xeyes.tar ]]; then host=out/gui/whp-graphics; fi
     mkdir "$dest/$host"
     if [[ -f $stage/lib/kernelwiz/hwz.tar ]]; then cp "$stage/lib/kernelwiz/hwz.tar" "$dest/$host/"; fi
     install -m 755 "$WHPWIZ" "$dest/$host/whpwiz.exe"
     cp "$stage/lib/kernelwiz"/{kernelwiz.bin,linux.elf,windows.exe,macos.macho,busybox} "$dest/$host/"
-    (cd "$dest" && sha256sum "$host"/* >WHP-SHA256SUMS)
+    if [[ -f $stage/lib/kernelwiz/xeyes.tar ]]; then
+        for app in xeyes xcalc; do
+            mkdir "$dest/$host/$app"
+            cp "$dest/$host"/{whpwiz.exe,kernelwiz.bin} "$dest/$host/$app/"
+            cp "$stage/lib/kernelwiz/$app.tar" "$dest/$host/$app/x11.tar"
+        done
+    fi
+    (cd "$dest" && find "$host" -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum >WHP-SHA256SUMS)
 fi
 tar -cf - --owner=0 --group=0 --numeric-owner \
     --transform='flags=r;s,^\./,desktop/,' -C "$stage" . \

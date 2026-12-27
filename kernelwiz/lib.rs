@@ -2,6 +2,7 @@
 //! Small, testable subset of two x86-64 system call conventions.
 use core::ops::Range;
 pub mod bootfs;
+pub mod events;
 pub mod image;
 
 pub const BASE: u64 = 0x400000;

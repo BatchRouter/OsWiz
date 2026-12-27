@@ -74,6 +74,15 @@ settings["custom"].append(dict(name="HashWiz-CLI", exe="/opt/wiz/bin/runwiz", ar
 path.write_text(json.dumps(settings))
 PYTHON
 fi
+if [[ ${KERNELWIZ_X11:-0} == 1 ]]; then
+    [[ -n ${HASHWIZ_DYNAMIC:-} && -f $guest/busybox ]] || exit 1
+    for app in xeyes xcalc; do
+        python3 scripts/display-module.py "$app" "$guest/$app.tar"
+        printf '%s\t7.7+11build3\tubuntu-24.04\t%s.tar\t%s\n' "$app" "$app" \
+            "$(sha256sum "$guest/$app.tar" | cut -d' ' -f1)" >> "$tree/share/doc/oswiz-suite/sources.tsv"
+    done
+    install -m 644 "$LAB/real/xruntime/root/usr/share/doc/x11-apps/copyright" "$tree/share/doc/oswiz-suite/x11-apps-copyright"
+fi
 # These sort after the real Wiz package entries, preserving their positions.
 while read -r order profile label; do
     if [[ $profile == BusyBox && ! -f $guest/busybox ]]; then continue; fi

@@ -41,6 +41,27 @@ for entry in /opt/wiz/share/applications/*.desktop; do
     if [[ $filename == com.batchrouter.TermWiz.desktop ]]; then filename=termwiz.desktop; fi
     install -m 700 "$entry" "$HOME/Desktop/$filename"
 done
+# Only the hardware profile has a private display device. A guest window
+# comes from the packaged Ubuntu binary running on KernelWiz.
+if [[ ${OSWIZ_ACCEL:-} == whp && -S /output/xeyes.sock && -S /output/xcalc.sock ]]; then
+    while read -r order name program icon; do
+        cat > "$HOME/Desktop/zz-$order.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$name
+Comment=Run $name on KernelWiz
+Exec=runwiz $program
+TryExec=runwiz
+Icon=$icon
+Terminal=false
+Categories=Utility;
+EOF
+        chmod 700 "$HOME/Desktop/zz-$order.desktop"
+    done <<'APPS'
+6 XEyes xeyes face-glasses
+7 XCalc xcalc accessories-calculator
+APPS
+fi
 shellwiz --session >/output/shell.log 2>&1 &
 shell=$!
 for _ in {1..200}; do
@@ -157,13 +178,15 @@ if [[ ${1:-} == verify ]]; then
     exit "$failed"
 fi
 # Only used with the synthetic 1440x900 desktop and its pinned launchers.
-if [[ ${1:-} == shortcuts || ${1:-} == key-check || ${1:-} == modules ]]; then
+if [[ ${1:-} == shortcuts || ${1:-} == key-check || ${1:-} == guest-windows || ${1:-} == modules ]]; then
 # The Settings title can be present before the first frame maps. Wait
 # for its actual X11 map state before minimizing the first-use wizard.
 welcome_visible() {
     xwininfo -name Settings 2>/dev/null | grep 'Map State: IsViewable' >/dev/null
 }
-for _ in {1..150}; do
+# A session without a welcome window is also valid.
+for attempt in {1..150}; do
+    if [[ $1 == guest-windows && $attempt -ge 25 ]];then break;fi
     welcome_visible && break
     sleep .2
 done
@@ -183,6 +206,18 @@ dismiss() {
 }
 dismiss
 sleep 2
+if [[ ${1:-} == guest-windows ]]; then
+    echo READY > /output/ready
+    for _ in {1..1200}; do
+        [[ ! -f /output/stop ]] || exit 0
+        if [[ -f /output/report ]]; then
+            xwininfo -root -tree > /output/tree
+            rm -f /output/report
+        fi
+        sleep .1
+    done
+    exit 1
+fi
 if [[ ${1:-} == key-check ]]; then
     keywiz --self-check
     keywiz --version > /output/hotkeys.txt

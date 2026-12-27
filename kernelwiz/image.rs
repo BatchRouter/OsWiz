@@ -23,6 +23,9 @@ pub enum Kind {
     Mac,
 }
 pub struct Image {
+    pub display: bool,
+    pub events: crate::events::Events,
+    pub streams: [u8; 8],
     pub files: crate::bootfs::Files<'static>,
     pub kind: Kind,
     pub base: u64,
@@ -48,6 +51,9 @@ fn name(b: &[u8], i: usize) -> Option<&[u8]> {
 impl Image {
     fn new(kind: Kind) -> Self {
         let mut img = Self {
+            display: false,
+            streams: [0; 8],
+            events: Default::default(),
             files: Default::default(),
             kind,
             base: if kind == Kind::Mac { MACH_BASE } else { BASE },
@@ -254,6 +260,27 @@ impl Image {
         }
         words[0] = argc as u64;
         // argv and envp are both null terminated, then the auxiliary vector.
+        let mut aux_at = argc + 3;
+        if self.display {
+            if !self.pie() {
+                return None;
+            }
+            for var in [
+                b"DISPLAY=:71".as_slice(),
+                b"HOME=/home/wiz",
+                b"XDG_RUNTIME_DIR=/run/user/1000",
+                b"LANG=C",
+                b"WINIT_UNIX_BACKEND=x11",
+                b"XFILESEARCHPATH=/%N",
+                b"XCOMPOSEFILE=/Compose",
+            ] {
+                words[aux_at - 1] = self.base + cursor as u64;
+                mem.get_mut(cursor..cursor + var.len())?
+                    .copy_from_slice(var);
+                cursor += var.len() + 1;
+                aux_at += 1;
+            }
+        }
         let aux = [
             3,
             phdr,
@@ -298,7 +325,7 @@ impl Image {
             0,
             0,
         ];
-        words[argc + 3..argc + 3 + aux.len()].copy_from_slice(&aux);
+        words[aux_at..aux_at + aux.len()].copy_from_slice(&aux);
         for (dest, word) in mem[self.stack_pointer()..]
             .as_chunks_mut::<8>()
             .0

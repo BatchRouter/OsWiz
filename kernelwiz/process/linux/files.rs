@@ -12,6 +12,24 @@ fn lookup(img: &Image, address: u64) -> Result<File<'static>, i64> {
         let byte = unsafe { backing(img).add(offset).read() };
         if byte == 0 {
             let path = &name[..i];
+            let path: &[u8] = if img.display {
+                match path {
+                    b"/usr/share/X11/xkb" if img.files.lookup(b"evdev").is_some() => {
+                        return Ok(File {
+                            name: b"xkb",
+                            data: &[],
+                            ino: 1,
+                        });
+                    }
+                    b"/usr/share/X11/xkb/rules/evdev" => b"evdev",
+                    b"/usr/share/X11/locale/locale.alias" => b"locale.alias",
+                    b"/usr/share/X11/locale/compose.dir" => b"compose.dir",
+                    b"/usr/share/X11/locale/en_US.UTF-8/Compose" => b"Compose",
+                    _ => path,
+                }
+            } else {
+                path
+            };
             let path = if img.pie() {
                 path.strip_prefix(b"/lib/x86_64-linux-gnu/")
                     .or_else(|| path.strip_prefix(b"/usr/lib/x86_64-linux-gnu/"))
@@ -31,7 +49,13 @@ fn stat(img: &Image, file: File<'_>, dest: u64) -> Result64 {
     // timestamps, fixed ownership and no uninitialized padding.
     let mut bytes = [0u8; 144];
     let len = file.data.len() as u64;
-    let mode = if file.ino == 2 { 0o100555 } else { 0o100444 };
+    let mode = if file.ino == 1 {
+        0o40555
+    } else if file.ino == 2 {
+        0o100555
+    } else {
+        0o100444
+    };
     for (offset, value) in [
         (0, 1u64),
         (8, file.ino),
@@ -56,6 +80,9 @@ fn open(img: &mut Image, path: u64, flags: u64) -> Result64 {
         return Err(22);
     }
     let file = lookup(img, path)?;
+    if file.ino == 1 {
+        return Err(21);
+    }
     img.files.open(file, flags)
 }
 
@@ -77,6 +104,16 @@ pub(super) fn service(img: &mut Image, f: &Frame) -> Result64 {
                 }
             }
             Ok(n as u64)
+        }
+        21 if img.display => {
+            let file = lookup(img, f.fd)?;
+            if f.ptr & !7 != 0 {
+                return Err(22);
+            }
+            if f.ptr & 2 != 0 || f.ptr & 1 != 0 && file.ino > 2 {
+                return Err(13);
+            }
+            Ok(0)
         }
         2 => open(img, f.fd, f.ptr),
         3 => img.files.close(f.fd),

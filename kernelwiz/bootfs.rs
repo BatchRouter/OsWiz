@@ -1,7 +1,7 @@
 //! Flat read-only filesystem carried by a single POSIX ustar boot module.
 //! Files borrow the verified boot memory. Nothing is extracted to a host path.
 pub const MAX_ARCHIVE: usize = 48 * 1024 * 1024;
-const COUNT: usize = 8;
+const COUNT: usize = 48;
 const BLOCK: usize = 512;
 
 #[derive(Clone, Copy, Debug)]
@@ -19,10 +19,18 @@ pub struct Handle<'a> {
     pub flags: u64,
 }
 
-#[derive(Default)]
 pub struct Files<'a> {
     entries: [Option<File<'a>>; COUNT],
-    descriptors: [Option<Handle<'a>>; COUNT],
+    descriptors: [Option<Handle<'a>>; 8],
+}
+
+impl Default for Files<'_> {
+    fn default() -> Self {
+        Self {
+            entries: [None; COUNT],
+            descriptors: [None; 8],
+        }
+    }
 }
 
 fn octal(field: &[u8]) -> Option<usize> {

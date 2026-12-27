@@ -8,6 +8,8 @@ On Windows x64, the [hardware-assisted guest profile](docs/whp.md) uses the Wind
 
 [Packaged Linux programs on KernelWiz](docs/packaged.md) covers 20 executable startup checks and the fifth console shortcut. HashWiz CLI reads the boot filesystem directly using the same executable as the Linux package. A [static build](docs/boot-files.md) remains available. The full graphical HashWiz application keeps its existing Linux desktop icon.
 
+The [graphical guest profile](docs/guest-display.md) adds XEyes and XCalc to the hardware desktop. Each original Ubuntu client executes on standalone KernelWiz and displays its interactive window through a private Linux X server. ShellWiz itself reaches GLX in the guest and still requires Linux to display its full UI.
+
 ## Run the standalone kernel lab
 
 On x86-64 Linux or WSL2, use stable Rust, GNU binutils for x86-64, Python 3, Bash, GNU coreutils and QEMU system x86 with its Multiboot firmware. The build uses Rust's [freestanding target](https://doc.rust-lang.org/rustc/platform-support/x86_64-unknown-none.html).

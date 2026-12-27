@@ -1,6 +1,7 @@
 //! One pinned boot layout, one guest CPU and a private in-memory serial port.
 //! No host devices, filesystems, firmware, network or instruction interpreter.
 mod boot;
+mod display;
 use std::{
     env, fs,
     io::{self, Error, Write},
@@ -32,6 +33,7 @@ struct Machine {
     size: usize,
     mapped: bool,
     cpu: bool,
+    display: bool,
 }
 impl Drop for Machine {
     fn drop(&mut self) {
@@ -90,6 +92,7 @@ impl Machine {
             size: boot::memory_size(app),
             mapped: false,
             cpu: false,
+            display: app.is_some_and(|(_, cmd)| cmd == "x11.tar" || cmd.starts_with("x11.tar ")),
         };
         // SAFETY: allocate zeroed page-aligned RAM. The only Rust slice ends
         // before WHP sees the address. The allocation lives until teardown.
@@ -232,7 +235,8 @@ impl Machine {
         Ok(())
     }
     fn execute(&self, serial: &mut Serial) -> io::Result<u8> {
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut deadline = Instant::now() + Duration::from_secs(8);
+        let boot_time = Instant::now();
         let mut timer = false;
         while Instant::now() < deadline {
             let mut buffer = Aligned(WHV_RUN_VP_EXIT_CONTEXT::default());
@@ -280,6 +284,44 @@ impl Machine {
                 }
                 (0x20 | 0x21 | 0xa0 | 0xa1 | 0x43, 3) => {}
                 (0x40, 3) => timer = true,
+                (0x504, 9) if self.display => {
+                    // Long-lived X clients may legitimately wait for input.
+                    // Keep the hang limit on guest CPU time between display exchanges.
+                    deadline = Instant::now() + Duration::from_secs(8);
+                    let offset = port.Rax as u32 as usize;
+                    if offset < 0x800000 || offset + display::SIZE > self.size {
+                        return Err(Error::other("Invalid display buffer"));
+                    }
+                    // SAFETY: the sole vCPU is stopped and the entire transfer
+                    // is contained in the allocated guest RAM.
+                    let window = unsafe {
+                        std::slice::from_raw_parts_mut(self.memory.add(offset), display::SIZE)
+                    };
+                    if window[..4] == 7u32.to_le_bytes() {
+                        let ms = u32::from_le_bytes(window[12..16].try_into().unwrap());
+                        thread::sleep(Duration::from_millis(ms.min(10) as u64));
+                        window[..4].fill(0);
+                    } else if window[..4] == 6u32.to_le_bytes() {
+                        let clock = u32::from_le_bytes(window[4..8].try_into().unwrap());
+                        let stamp = match clock {
+                            0 | 5 => std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_err(Error::other)?,
+                            1 | 4 | 6 | 7 => boot_time.elapsed(),
+                            _ => return Err(Error::other("Unsupported VM clock")),
+                        };
+                        window[..4].copy_from_slice(&16i32.to_le_bytes());
+                        window[16..24].copy_from_slice(&stamp.as_secs().to_le_bytes());
+                        window[24..32]
+                            .copy_from_slice(&(stamp.subsec_nanos() as u64).to_le_bytes());
+                    } else {
+                        display::exchange(
+                            window,
+                            &mut io::stdin().lock(),
+                            &mut io::stdout().lock(),
+                        )?;
+                    }
+                }
                 (0x3f8..=0x3fc, 3) => serial.out(port.PortNumber, port.Rax as u8)?,
                 (0x3f8 | 0x3fd, 2) => {
                     let byte = serial.input(port.PortNumber)?;
@@ -349,6 +391,7 @@ fn main() -> io::Result<std::process::ExitCode> {
         Some("hwz") if request.len() >= 2 => Some("hwz.tar"),
         // Local regression fixture only. The desktop bridge cannot select this.
         Some("package") if request.len() >= 2 => Some("program.tar"),
+        Some("display") => Some("x11.tar"),
         _ => {
             return Err(Error::other(
                 "Usage: whpwiz selftest | linux | windows | mac | busybox APPLET ARGS | hwz ARGS | package ARGS",
@@ -363,6 +406,10 @@ fn main() -> io::Result<std::process::ExitCode> {
     }
     let vm = Machine::create(&kernel, data.as_deref().map(|bytes| (bytes, cmd.as_str())))?;
     let result = vm.run(&mut serial);
-    io::stdout().write_all(&serial.output)?;
+    if vm.display {
+        io::stderr().write_all(&serial.output)?;
+    } else {
+        io::stdout().write_all(&serial.output)?;
+    }
     Ok(result?.into())
 }

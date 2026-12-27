@@ -192,6 +192,16 @@ fn save(app: &Program, text: &str) -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     let id = env::args().nth(1).unwrap_or_default();
+    if matches!(id.as_str(), "xeyes" | "xcalc") {
+        let mut channel = UnixStream::connect(format!("/output/{id}.sock"))?;
+        channel.write_all(&[1])?;
+        let mut ack = [0];
+        channel.read_exact(&mut ack)?;
+        if ack != [1] {
+            return Err(io::Error::other("KernelWiz display stopped"));
+        }
+        return Ok(());
+    }
     let app = APPS
         .iter()
         .find(|app| app.id == id)

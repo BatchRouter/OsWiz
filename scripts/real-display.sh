@@ -51,6 +51,11 @@ case ${OSWIZ_ACCEL:-tcg} in
     whp) [[ -S $run/whp.sock ]] || { echo 'Missing WHP bridge' >&2; exit 1; } ;;
     *) exit 2 ;;
 esac
+# Only the kernel display test exports this one nested X server socket.
+if [[ ${OSWIZ_GUEST_DISPLAY:-} == 1 || ( ${OSWIZ_ACCEL:-} == whp && -S $run/xeyes.sock ) ]]; then
+    mkdir -m 700 "$run/x11"
+    graphics+=(--bind "$run/x11" /tmp/.X11-unix)
+fi
 exec 9>"$run/.session.lock"
 flock -n 9 || { echo "Session already running at $run" >&2; exit 1; }
 if [[ -S $run/display.sock ]]; then unlink "$run/display.sock"; fi

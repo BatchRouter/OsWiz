@@ -64,6 +64,7 @@ pub fn file_size(index: u64) -> u64 {
 /// The kernel owns all status records. Never pass terminal control sequences
 /// or allow output from a previous task to escape through this channel.
 pub fn run_file(module: &'static [u8], command: &[u8], large_ram: bool) -> bool {
+    let display = command == b"x11.tar" || command.starts_with(b"x11.tar ");
     let mut argv = [0u8; 255];
     let mut files = kernelwiz::bootfs::Files::default();
     let (file, command) = if module.get(257..263) == Some(b"ustar\0")
@@ -121,6 +122,7 @@ pub fn run_file(module: &'static [u8], command: &[u8], large_ram: bool) -> bool 
         return false;
     };
     if image.kind == Kind::Linux {
+        image.display = pie && display;
         image.files = files;
         if pie && !entropy(&mut ram[kernelwiz::image::PIE_SIZE - 16..]) {
             let _ = writeln!(Serial, "MODULE_REJECT CPU entropy unavailable");
@@ -294,6 +296,9 @@ pub fn service(f: &mut Frame) -> u64 {
 #[cfg(feature = "desktop")]
 pub fn self_test() -> bool {
     let mut img = Image {
+        display: false,
+        streams: [0; 8],
+        events: Default::default(),
         files: Default::default(),
         kind: Kind::Linux,
         base: kernelwiz::BASE,

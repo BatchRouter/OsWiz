@@ -26,7 +26,7 @@ def main():
     if args.keep:
         args.keep.mkdir(mode=0o700)
     stage = args.stage.resolve()
-    base = BASE.with_name("whp-dynamic")
+    base = BASE.with_name("whp-graphics" if (stage / "lib/kernelwiz/xeyes.tar").exists() else "whp-dynamic")
     subprocess.run(["sha256sum", "--quiet", "-c", "share/doc/oswiz-suite/SHA256SUMS"],
                    cwd=stage, check=True)
     guest = stage / "lib/kernelwiz"

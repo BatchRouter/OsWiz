@@ -31,11 +31,13 @@ def main():
     parser.add_argument("--samples", type=int, default=5, choices=range(1, 26))
     parser.add_argument("--files", action="store_true", help="use the boot filesystem profile")
     parser.add_argument("--dynamic", action="store_true", help="use packaged HashWiz and glibc")
+    parser.add_argument("--graphics", action="store_true", help="use the display-capable host and kernel")
     args = parser.parse_args()
+    args.dynamic |= args.graphics
     args.files |= args.dynamic
     base = BASE.with_name("whp-files") if args.files else BASE
     if args.dynamic:
-        base = BASE.with_name("whp-dynamic")
+        base = BASE.with_name("whp-graphics" if args.graphics else "whp-dynamic")
     print("KernelWiz image SHA256", hashlib.sha256((base / "kernelwiz.bin").read_bytes()).hexdigest())
     qemu = [args.qemu.resolve(), "-no-user-config", "-nodefaults", "-no-reboot",
             "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none",

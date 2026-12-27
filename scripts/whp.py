@@ -1,5 +1,5 @@
 """Narrow, per-session bridge between Linux RunWiz and the local Windows WHP runner."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import os
 from pathlib import Path
 import socket
@@ -82,6 +82,11 @@ def bridge(run, accepted=None):
     host = HOST.with_name("whp-files") if extra else HOST
     if extra and (staged / "lib/kernelwiz/hwz.tar").stat().st_size > 2097152:
         host = HOST.with_name("whp-dynamic")
+    guest = staged / "lib/kernelwiz"
+    graphics = (guest / "xeyes.tar").is_file()
+    if graphics:
+        from guest_display import bridge as display_bridge
+        host = HOST.with_name("whp-graphics")
     for name in FILES + (("hwz.tar",) if extra else ()):
         if (host / name).read_bytes() != (staged / "lib/kernelwiz" / name).read_bytes():
             raise ValueError(f"WHP inputs disagree with the staged image for {name}")
@@ -89,7 +94,8 @@ def bridge(run, accepted=None):
         raise RuntimeError("WHP boot self-test failed")
     endpoint = Path(run) / "whp.sock"
     done = threading.Event()
-    with socket.socket(socket.AF_UNIX) as listener:
+    displays = display_bridge(Path(run), host, guest, accepted) if graphics else nullcontext()
+    with displays, socket.socket(socket.AF_UNIX) as listener:
         listener.bind(str(endpoint))
         endpoint.chmod(0o600)
         listener.listen(4)
