@@ -2,7 +2,7 @@
 
 The [HashWiz CLI](https://github.com/BatchRouter/HashWiz/tree/796f4455235f6dfd1c77b053464cecbb31c08632) runs in ring 3 on KernelWiz. It reads a flat, read-only filesystem supplied with the executable. The regular HashWiz desktop icon still opens the upstream graphical Linux program. The additional **HashWiz CLI** shortcut opens the command in TermWiz. The shell and terminal still require Linux. Each command starts a new kernel instance.
 
-The CLI is a static musl build of the original project and Cargo.lock. It uses the project's existing no-default-features command-line target. The published glibc binaries and graphical builds need more OS services. The build script performs no source edits. Review the [upstream Cargo features](https://github.com/BatchRouter/HashWiz/blob/796f4455235f6dfd1c77b053464cecbb31c08632/Cargo.toml) and [file handling](https://github.com/BatchRouter/HashWiz/blob/796f4455235f6dfd1c77b053464cecbb31c08632/src/files.rs) when updating the source.
+The [packaged glibc profile](packaged.md) uses the desktop binary directly. The smaller profile documented here is a static musl build of the original project and Cargo.lock. It uses the project's existing no-default-features command-line target. Graphical builds still need more OS services. The build script performs no source edits. Review the [upstream Cargo features](https://github.com/BatchRouter/HashWiz/blob/796f4455235f6dfd1c77b053464cecbb31c08632/Cargo.toml) and [file handling](https://github.com/BatchRouter/HashWiz/blob/796f4455235f6dfd1c77b053464cecbb31c08632/src/files.rs) when updating the source.
 
 ## Reproduce
 

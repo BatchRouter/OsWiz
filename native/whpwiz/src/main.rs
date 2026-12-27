@@ -29,6 +29,7 @@ const _: () = assert!(size_of::<WHV_RUN_VP_EXIT_CONTEXT>() == 224);
 struct Machine {
     handle: WHV_PARTITION_HANDLE,
     memory: *mut u8,
+    size: usize,
     mapped: bool,
     cpu: bool,
 }
@@ -40,7 +41,7 @@ impl Drop for Machine {
             if self.cpu {
                 WHvDeleteVirtualProcessor(self.handle, 0);
             }
-            let unmapped = !self.mapped || WHvUnmapGpaRange(self.handle, 0, boot::RAM as u64) >= 0;
+            let unmapped = !self.mapped || WHvUnmapGpaRange(self.handle, 0, self.size as u64) >= 0;
             let deleted = WHvDeletePartition(self.handle) >= 0;
             if !self.memory.is_null() && (unmapped || deleted) {
                 VirtualFree(self.memory.cast(), 0, MEM_RELEASE);
@@ -86,6 +87,7 @@ impl Machine {
         let mut vm = Self {
             handle,
             memory: ptr::null_mut(),
+            size: boot::memory_size(app),
             mapped: false,
             cpu: false,
         };
@@ -104,7 +106,7 @@ impl Machine {
             hresult(WHvSetupPartition(handle), "SetupPartition")?;
             vm.memory = VirtualAlloc(
                 ptr::null(),
-                boot::RAM,
+                vm.size,
                 MEM_COMMIT | MEM_RESERVE,
                 PAGE_READWRITE,
             )
@@ -113,7 +115,7 @@ impl Machine {
                 return Err(Error::last_os_error());
             }
             let entry = boot::load(
-                std::slice::from_raw_parts_mut(vm.memory, boot::RAM),
+                std::slice::from_raw_parts_mut(vm.memory, vm.size),
                 kernel,
                 app,
             )?;
@@ -122,7 +124,7 @@ impl Machine {
                     handle,
                     vm.memory.cast(),
                     0,
-                    boot::RAM as u64,
+                    vm.size as u64,
                     WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute,
                 ),
                 "MapGpaRange",
@@ -345,9 +347,11 @@ fn main() -> io::Result<std::process::ExitCode> {
         Some("mac") if request.len() == 1 => Some("macos.macho"),
         Some("busybox") if request.len() >= 2 => Some("busybox"),
         Some("hwz") if request.len() >= 2 => Some("hwz.tar"),
+        // Local regression fixture only. The desktop bridge cannot select this.
+        Some("package") if request.len() >= 2 => Some("program.tar"),
         _ => {
             return Err(Error::other(
-                "Usage: whpwiz selftest | linux | windows | mac | busybox APPLET ARGS | hwz ARGS",
+                "Usage: whpwiz selftest | linux | windows | mac | busybox APPLET ARGS | hwz ARGS | package ARGS",
             ));
         }
     };

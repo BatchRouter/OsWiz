@@ -1,5 +1,5 @@
-//! Additional Linux x86-64 calls for one synchronous, unprivileged static process.
-use super::{BUFFER, CAP, Frame, Image, Ordering, PID, R, USED, W, child_ram};
+//! Additional Linux x86-64 calls for one synchronous, unprivileged process.
+use super::{BUFFER, CAP, Frame, Image, Ordering, PID, R, USED, W, backing};
 use core::{arch::asm, ptr, sync::atomic::AtomicU64};
 
 type Result64 = Result<u64, i64>;
@@ -8,13 +8,13 @@ static MASK: AtomicU64 = AtomicU64::new(0);
 static CLEAR_TID: AtomicU64 = AtomicU64::new(0);
 static PIPE_ACTION: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
-use kernelwiz::{BASE, PAGE, image::LINUX_LIMIT};
+use kernelwiz::PAGE;
 static ARENA: AtomicU64 = AtomicU64::new(0);
 
 pub fn reset(img: &Image) {
     // Keep an unmapped guard after the ELF image. Only the unused pages
-    // above it and below the stack guard are candidates for anonymous maps.
-    let first = img.pages[..LINUX_LIMIT / PAGE]
+    // above it and below the stack guard are candidates for private maps.
+    let first = img.pages[..img.limit() / PAGE]
         .iter()
         .rposition(|p| *p != 0)
         .map_or(0, |p| p + 2);
@@ -29,24 +29,14 @@ pub fn reset(img: &Image) {
 fn read(img: &Image, address: u64) -> Result64 {
     let range = img.range(address, 8, R).ok_or(14)?;
     // SAFETY: the sole task is suspended. The validated bytes need not be aligned.
-    Ok(unsafe {
-        (&raw const child_ram)
-            .cast::<u8>()
-            .add(range.start)
-            .cast::<u64>()
-            .read_unaligned()
-    })
+    Ok(unsafe { backing(img).add(range.start).cast::<u64>().read_unaligned() })
 }
 
 fn store(img: &Image, address: u64, data: &[u8]) -> Result64 {
     let range = img.range(address, data.len() as u64, W).ok_or(14)?;
     // SAFETY: the writable range belongs to this task and data is kernel local.
     unsafe {
-        ptr::copy_nonoverlapping(
-            data.as_ptr(),
-            (&raw mut child_ram).cast::<u8>().add(range.start),
-            data.len(),
-        );
+        ptr::copy_nonoverlapping(data.as_ptr(), backing(img).add(range.start), data.len());
     }
     Ok(0)
 }
@@ -87,7 +77,7 @@ fn writev(img: &Image, f: &Frame) -> Result64 {
         // overlap user memory. Commit USED only after all copies succeed.
         unsafe {
             ptr::copy_nonoverlapping(
-                (&raw const child_ram).cast::<u8>().add(range.start),
+                backing(img).add(range.start),
                 (&raw mut BUFFER).cast::<u8>().add(end),
                 count,
             );
@@ -192,13 +182,13 @@ fn signal_mask(img: &Image, f: &Frame) -> Result64 {
 
 fn memory(img: &mut Image, f: &Frame) -> Result64 {
     let first = ARENA.load(Ordering::Relaxed) as usize;
-    let limit = LINUX_LIMIT / PAGE;
+    let limit = img.limit() / PAGE;
     if first == 0 || first >= limit {
         return Err(12);
     }
     // This subset has a fixed program break. libc may use mmap instead.
     if f.nr == 12 {
-        return Ok(BASE + ((first - 1) * PAGE) as u64);
+        return Ok(img.base + ((first - 1) * PAGE) as u64);
     }
     let n = f.ptr.div_ceil(PAGE as u64) as usize;
     if n == 0 {
@@ -209,48 +199,85 @@ fn memory(img: &mut Image, f: &Frame) -> Result64 {
     }
     const RESERVED: u8 = 8; // PROT_NONE occupies the range but lacks a present PTE.
     let mapping = f.nr == 9;
+    let fixed = mapping && f.r10 & 0x10 != 0;
+    let mut source = None;
+    if mapping {
+        if fixed && !img.pie() || !fixed && f.fd != 0 {
+            return Err(22);
+        }
+        match f.r10 {
+            0x22 | 0x20022 | 0x32 if f.r9 == 0 => (),
+            2 | 0x12 | 0x802 | 0x812 if img.pie() && f.r9.is_multiple_of(PAGE as u64) => {
+                let file = img.files.get(f.r8)?.file;
+                if !file.data.starts_with(b"\x7fELF") || f.r9 >= file.data.len() as u64 {
+                    return Err(22);
+                }
+                source = Some(&file.data[f.r9 as usize..]);
+            }
+            _ => return Err(22),
+        }
+    }
     let permissions = match (f.nr, f.len) {
         (11, _) => 0,
         (_, 0) => RESERVED,
         (_, 1) => R,
         (_, 3) => R | W,
+        (9, 5) if source.is_some() => R | super::X,
         _ => return Err(22),
     };
-    let begin = if mapping {
-        // Only anonymous private read/write allocations. No fixed maps,
-        // executable permission, file descriptors, shared pages or offsets.
-        // MAP_STACK is a Linux hint. The allocation remains private and NX.
-        if f.fd != 0 || !matches!(f.r10, 0x22 | 0x20022) || f.r9 != 0 {
-            return Err(22);
-        }
+    let begin = if mapping && !fixed {
         let free = img.pages[first..limit]
             .windows(n)
             .position(|run| run.iter().all(|&p| p == 0))
             .ok_or(12)?;
         first + free
     } else {
-        let offset = f.fd.checked_sub(BASE).ok_or(22)? as usize;
+        let offset = f.fd.checked_sub(img.base).ok_or(22)? as usize;
         let begin = offset / PAGE;
-        if !offset.is_multiple_of(PAGE) || begin < first || begin > limit - n {
+        if !offset.is_multiple_of(PAGE) || begin > limit - n {
             return Err(22);
         }
-        if f.nr == 10 && img.pages[begin..begin + n].contains(&0) {
+        let pages = &img.pages[begin..begin + n];
+        // ld.so seals RELRO once relocations have been applied. Only allow
+        // removal of write access below the mapping arena.
+        if begin < first
+            && !(img.pie()
+                && f.nr == 10
+                && permissions == R
+                && begin + n <= first
+                && pages.iter().all(|&p| p == R || p == R | W))
+        {
+            return Err(22);
+        }
+        // Fixed library segments must fit an existing mapping. No holes,
+        // guard pages, stack, or writable aliases of executable memory.
+        if (fixed || f.nr == 10) && pages.contains(&0) {
             return Err(12);
+        }
+        if f.nr == 10 && pages.iter().any(|&p| p & super::X != 0) {
+            return Err(13);
         }
         begin
     };
+    let ram = backing(img);
     for (i, page) in img.pages.iter_mut().enumerate().skip(begin).take(n) {
         let offset = i * PAGE;
-        let va = BASE + offset as u64;
-        // SAFETY: single CPU with the child suspended. Only private arena
-        // pages are eligible. Invalidate each old translation before return.
+        let va = img.base + offset as u64;
+        // SAFETY: the sole task is suspended. Image frames stay in its
+        // backing range. The immutable boot module is disjoint. Flush each PTE.
         unsafe {
-            let frame = (&raw mut child_ram).cast::<u8>().add(offset);
+            let frame = ram.add(offset);
             if mapping {
                 frame.write_bytes(0, PAGE);
+                if let Some(data) = source.and_then(|data| data.get((i - begin) * PAGE..)) {
+                    ptr::copy_nonoverlapping(data.as_ptr(), frame, data.len().min(PAGE));
+                }
             }
             let pte = if permissions & R != 0 {
-                frame as u64 | (1 << 63) | 5 | u64::from(permissions & W)
+                frame as u64
+                    | (u64::from(permissions & super::X == 0) << 63)
+                    | 5
+                    | u64::from(permissions & W)
             } else {
                 0
             };
@@ -263,7 +290,7 @@ fn memory(img: &mut Image, f: &Frame) -> Result64 {
         *page = permissions;
     }
     Ok(if mapping {
-        BASE + (begin * PAGE) as u64
+        img.base + (begin * PAGE) as u64
     } else {
         0
     })
@@ -295,6 +322,24 @@ pub fn extra(img: &mut Image, f: &Frame) -> Option<Result64> {
             Ok(PID.load(Ordering::Relaxed))
         }
         218 => Err(14),
+        186 => Ok(PID.load(Ordering::Relaxed)),
+        204 if f.fd == 0 && f.ptr >= 8 => store(img, f.len, &1u64.to_le_bytes()).map(|_| 8),
+        302 if img.pie() && f.fd == 0 && f.ptr == 3 && f.len == 0 => {
+            let mut limits = [0u8; 16];
+            for v in limits.chunks_mut(8) {
+                v.copy_from_slice(&(2u64 << 20).to_le_bytes());
+            }
+            store(img, f.r10, &limits)
+        }
+        318 if img.pie() && f.len <= 5 => {
+            let mut random = [0u8; 256];
+            let bytes = &mut random[..f.ptr.min(256) as usize];
+            if super::entropy(bytes) {
+                store(img, f.fd, bytes).map(|_| bytes.len() as u64)
+            } else {
+                Err(11)
+            }
+        }
         _ => return None,
     })
 }

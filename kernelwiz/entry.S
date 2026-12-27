@@ -19,7 +19,7 @@ boot32:
     mov $pd, %eax
     or $7, %eax
     mov %eax, pdpt
-    # Supervisor-only 2 MiB pages for the first 32 MiB. The user area
+    # Supervisor-only 2 MiB pages for the first 64 MiB. The user area
     # at 4 MiB overrides the corresponding huge page with a sparse table.
     xor %ecx, %ecx
     mov $0x83, %eax
@@ -27,8 +27,19 @@ map_ram:
     mov %eax, pd(,%ecx,8)
     add $0x200000, %eax
     inc %ecx
-    cmp $16, %ecx
+    cmp $32, %ecx
     jne map_ram
+    # Reserve supervisor aliases for the dynamic image backing store.
+    # Only a loader reporting sufficient RAM can activate this range.
+    mov $48, %ecx
+    mov $0x06000083, %eax
+map_dynamic_ram:
+    mov %eax, pd(,%ecx,8)
+    movl $0x80000000, pd+4(,%ecx,8)
+    add $0x200000, %eax
+    inc %ecx
+    cmp $80, %ecx
+    jne map_dynamic_ram
     # A supervisor-only aperture at 1 GiB for the VGA PCI BAR.
     mov $video_pd, %eax
     or $3, %eax
@@ -105,7 +116,9 @@ trap_gate:
     mov %ax, gate32+6(%rip)
     lidt idt_ptr(%rip)
     mov $0xc0000081, %ecx   # STAR
-    mov $0x00100008, %edx
+    # SYSRET adds 8 for SS and 16 for CS. Include RPL 3 in the base
+    # so timer IRET can reload 0x1b and 0x23 even on CPUs preserving RPL.
+    mov $0x00130008, %edx
     xor %eax, %eax
     wrmsr
     inc %ecx                # LSTAR
@@ -184,7 +197,7 @@ unmap_shell_page:
 
 # A child runs synchronously under a suspended shell syscall. Its page table
 # contains the image, private stack and optional Windows service page only.
-# rdi=entry rsi=stack rdx=1 for the 4 GiB Mach-O base.
+# rdi=entry rsi=stack rdx=1 for 4 GiB Mach-O, 2 for 256 MiB Linux PIE.
 .global enter_child
 enter_child:
     pushq tss+4(%rip)
@@ -197,9 +210,20 @@ hide_shell:
     movq $0, pd+16(%rip)
     lea child_pt(%rip), %rax
     or $7, %rax
+    cmp $2, %rdx
+    je pie_child
     test %rdx, %rdx
     jnz high_child
     mov %rax, pd+16(%rip)
+    jmp child_ready
+pie_child:
+    mov $128, %ecx
+pie_table:
+    mov %rax, pd(,%rcx,8)
+    add $4096, %rax
+    inc %ecx
+    cmp $160, %ecx
+    jne pie_table
     jmp child_ready
 high_child:
     mov %rax, high_pd(%rip)
@@ -237,6 +261,12 @@ restore_shell:
     inc %ecx
     cmp $44, %ecx
     jne restore_shell
+    mov $128, %ecx
+drop_pie:
+    movq $0, pd(,%rcx,8)
+    inc %ecx
+    cmp $160, %ecx
+    jne drop_pie
     movq $0, pdpt+32(%rip)
     lea pt(%rip), %rcx
     or $7, %rcx
@@ -405,7 +435,7 @@ video_pd: .skip 4096
 pt: .skip 4096
 high_pd: .skip 4096
 .global child_pt, child_ram, ticks
-child_pt: .skip 4096
+child_pt: .skip 131072
 child_ram: .skip 2097152
 ticks: .skip 8
 child_ticks: .skip 8

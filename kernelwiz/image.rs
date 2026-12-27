@@ -1,8 +1,13 @@
-//! Fixed-address, single-CPU loader for the bundled x86-64 programs.
-//! Inputs are boot modules or immutable files in the OsWiz image. No dynamic linker or CRT.
+//! Single-CPU x86-64 loader for boot modules and embedded programs.
+//! Inputs are boot modules or immutable files in the OsWiz image. Linux PIE images supply their own interpreter.
 use crate::{BASE, PAGE};
 pub const MACH_BASE: u64 = 0x1_0000_0000;
 pub const SIZE: usize = 512 * PAGE;
+pub const PIE_BASE: u64 = 0x1000_0000;
+pub const PIE_SIZE: usize = 64 * 1024 * 1024;
+pub const PAGES: usize = PIE_SIZE / PAGE;
+pub const INTERP_OFFSET: usize = 48 * 1024 * 1024;
+pub const PIE_STACK: usize = PIE_SIZE - 2 * 1024 * 1024;
 pub const BRIDGE: usize = SIZE - 18 * PAGE;
 pub const LINUX_SP: usize = SIZE - 1024;
 // Static Rust binaries may put large I/O buffers on the initial stack.
@@ -22,7 +27,7 @@ pub struct Image {
     pub kind: Kind,
     pub base: u64,
     pub entry: u64,
-    pub pages: [u8; 512],
+    pub pages: [u8; PAGES],
 }
 fn bytes<const N: usize>(data: &[u8], i: usize) -> Option<[u8; N]> {
     data.get(i..i.checked_add(N)?)?.try_into().ok()
@@ -47,21 +52,37 @@ impl Image {
             kind,
             base: if kind == Kind::Mac { MACH_BASE } else { BASE },
             entry: 0,
-            pages: [0; 512],
+            pages: [0; PAGES],
         };
         let stack = if kind == Kind::Linux {
             STACK
         } else {
             SIZE - 16 * PAGE
         };
-        img.pages[stack / PAGE..].fill(R | W);
+        img.pages[stack / PAGE..SIZE / PAGE].fill(R | W);
         img
+    }
+    pub fn pie(&self) -> bool {
+        self.base == PIE_BASE
+    }
+    pub fn capacity(&self) -> usize {
+        if self.pie() { PIE_SIZE } else { SIZE }
+    }
+    pub fn limit(&self) -> usize {
+        if self.pie() {
+            PIE_STACK - PAGE
+        } else {
+            LINUX_LIMIT
+        }
+    }
+    pub fn stack_pointer(&self) -> usize {
+        self.capacity() - 1024
     }
     pub fn range(&self, addr: u64, size: u64, need: u8) -> Option<core::ops::Range<usize>> {
         let start = usize::try_from(addr.checked_sub(self.base)?).ok()?;
         let end = start.checked_add(usize::try_from(size).ok()?)?;
         if size == 0
-            || end > SIZE
+            || end > self.capacity()
             || !self.pages[start / PAGE..=(end - 1) / PAGE]
                 .iter()
                 .all(|p| p & need == need)
@@ -81,7 +102,7 @@ impl Image {
         let offset = usize::try_from(addr.checked_sub(self.base)?).ok()?;
         let end = offset.checked_add(usize::try_from(len).ok()?)?;
         let limit = if self.kind == Kind::Linux {
-            LINUX_LIMIT
+            self.limit()
         } else {
             BRIDGE
         };
@@ -98,9 +119,27 @@ impl Image {
             .copy_from_slice(file);
         Some(())
     }
-    fn elf(&mut self, b: &[u8], mem: &mut [u8]) -> Option<()> {
+    pub fn load_pie(b: &[u8], ld: &[u8], mem: &mut [u8]) -> Option<Self> {
+        if mem.len() != PIE_SIZE {
+            return None;
+        }
+        mem.fill(0);
+        let mut img = Self::new(Kind::Linux);
+        img.base = PIE_BASE;
+        img.pages.fill(0);
+        img.pages[PIE_STACK / PAGE..].fill(R | W);
+        img.elf(b, mem, PIE_BASE)?;
+        img.range(img.entry, 1, R | X)?;
+        img.elf(ld, mem, PIE_BASE + INTERP_OFFSET as u64)?;
+        img.range(img.entry, 1, R | X)?;
+        Some(img)
+    }
+    fn elf(&mut self, b: &[u8], mem: &mut [u8], bias: u64) -> Option<()> {
+        let main_pie = bias == PIE_BASE;
+        let mut interp = false;
+        let mut dynamic = false;
         if b.get(..7)? != b"\x7fELF\x02\x01\x01"
-            || u16at(b, 16)? != 2
+            || u16at(b, 16)? != if self.pie() { 3 } else { 2 }
             || u16at(b, 18)? != 62
             || u32at(b, 20)? != 1
             || u16at(b, 52)? != 64
@@ -108,7 +147,7 @@ impl Image {
         {
             return None;
         }
-        self.entry = u64at(b, 24)?;
+        self.entry = bias.checked_add(u64at(b, 24)?)?;
         let count = u16at(b, 56)? as usize;
         if count > 64 {
             return None;
@@ -118,10 +157,16 @@ impl Image {
         for ph in b.get(off..)?.get(..count * 56)?.as_chunks::<56>().0 {
             match u32at(ph, 0)? {
                 1 => {
-                    let addr = u64at(ph, 16)?;
+                    let addr = bias.checked_add(u64at(ph, 16)?)?;
                     let at = u64at(ph, 8)? as usize;
                     let data = b.get(at..)?.get(..u64at(ph, 32)? as usize)?;
                     if addr as usize % PAGE != at % PAGE {
+                        return None;
+                    }
+                    if main_pie
+                        && addr.checked_add(u64at(ph, 40)?)?
+                            > PIE_BASE + INTERP_OFFSET as u64 - PAGE as u64
+                    {
                         return None;
                     }
                     self.segment(
@@ -132,23 +177,37 @@ impl Image {
                         u32at(ph, 4)?.try_into().ok()?,
                     )?;
                 }
+                2 if self.pie() && !dynamic => dynamic = true,
+                3 if main_pie && !interp => {
+                    let at = u64at(ph, 8)? as usize;
+                    if b.get(at..)?.get(..u64at(ph, 32)? as usize)?
+                        != b"/lib64/ld-linux-x86-64.so.2\0"
+                    {
+                        return None;
+                    }
+                    interp = true;
+                }
                 2 | 3 => return None,
+                0x6474e551 if u32at(ph, 4)? & 1 != 0 => return None,
                 7 if tls.is_none() => tls = Some(ph),
                 7 => return None,
                 _ => {}
             }
         }
-        // Static libc locates the TLS initializer via AT_PHDR and installs
+        if interp != main_pie || dynamic != self.pie() {
+            return None;
+        }
+        // The runtime locates the TLS initializer via AT_PHDR and installs
         // its own FS base. Only accept one readable, file-backed template.
         if let Some(ph) = tls {
-            let addr = u64at(ph, 16)?;
+            let addr = bias.checked_add(u64at(ph, 16)?)?;
             let at = u64at(ph, 8)? as usize;
             let size = u64at(ph, 32)? as usize;
             let total = u64at(ph, 40)?;
             let align = u64at(ph, 48)?;
             if size as u64 > total
                 || total == 0
-                || total > LINUX_LIMIT as u64
+                || total > self.limit() as u64
                 || !align.is_power_of_two()
                 || align > PAGE as u64
                 || addr % align != at as u64 % align
@@ -156,7 +215,7 @@ impl Image {
                 return None;
             }
             let range = self.range(addr, total, R)?;
-            if range.end > LINUX_LIMIT
+            if range.end > self.limit()
                 || mem.get(range.start..range.start + size)? != b.get(at..)?.get(..size)?
             {
                 return None;
@@ -164,28 +223,27 @@ impl Image {
         }
         Some(())
     }
-    /// Initial x86-64 process stack for fixed-address static Linux binaries.
-    /// No environment, dynamic interpreter or invented random bytes.
+    /// Initial x86-64 stack. The dynamic caller populates the last 16 bytes with CPU entropy.
     pub fn linux_stack(&self, file: &[u8], mem: &mut [u8], command: &[u8]) -> Option<()> {
-        if self.kind != Kind::Linux || mem.len() != SIZE || command.len() > 255 {
+        if self.kind != Kind::Linux || mem.len() != self.capacity() || command.len() > 255 {
             return None;
         }
         let offset = u64at(file, 32)?;
         let count = u16at(file, 56)? as u64;
-        let phdr = BASE.checked_add(offset)?;
+        let phdr = self.base.checked_add(offset)?;
         let table = self.range(phdr, count.checked_mul(56)?, R)?;
         if mem.get(table.clone())? != file.get(table)? {
             return None;
         }
         let mut words = [0u64; 64];
-        let mut cursor = LINUX_SP + 512;
+        let mut cursor = self.stack_pointer() + 512;
         let mut argc = 0;
         for arg in command.split(|&v| v == b' ').filter(|a| !a.is_empty()) {
             if argc == 16 || arg.contains(&0) {
                 return None;
             }
             argc += 1;
-            words[argc] = BASE + cursor as u64;
+            words[argc] = self.base + cursor as u64;
             mem[cursor..cursor + arg.len()].copy_from_slice(arg);
             cursor += arg.len();
             mem[cursor] = 0;
@@ -205,8 +263,20 @@ impl Image {
             count,
             6,
             PAGE as u64,
+            7,
+            if self.pie() {
+                PIE_BASE + INTERP_OFFSET as u64
+            } else {
+                0
+            },
             9,
-            self.entry,
+            if self.pie() {
+                PIE_BASE.checked_add(u64at(file, 24)?)?
+            } else {
+                self.entry
+            },
+            17,
+            100,
             11,
             1000,
             12,
@@ -219,11 +289,22 @@ impl Image {
             0,
             31,
             words[1],
+            if self.pie() { 25 } else { 0 },
+            if self.pie() {
+                PIE_BASE + PIE_SIZE as u64 - 16
+            } else {
+                0
+            },
             0,
             0,
         ];
         words[argc + 3..argc + 3 + aux.len()].copy_from_slice(&aux);
-        for (dest, word) in mem[LINUX_SP..].as_chunks_mut::<8>().0.iter_mut().zip(words) {
+        for (dest, word) in mem[self.stack_pointer()..]
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(words)
+        {
             dest.copy_from_slice(&word.to_le_bytes());
         }
         Some(())
@@ -394,7 +475,7 @@ impl Image {
             _ => return None,
         };
         match img.kind {
-            Kind::Linux => img.elf(b, mem)?,
+            Kind::Linux => img.elf(b, mem, 0)?,
             Kind::Mac => img.mach(b, mem)?,
             Kind::Windows => img.pe(b, mem, bridge)?,
         }

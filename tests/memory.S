@@ -2,6 +2,15 @@
 .text
 .global _start
 _start:
+    # Timer IRET must be able to reload both selectors after SYSRET.
+    mov $39, %eax
+    syscall
+    mov %ss, %ax
+    cmp $0x1b, %ax
+    jne fail
+    mov %cs, %ax
+    cmp $0x23, %ax
+    jne fail
     # Reserve one inaccessible page, then enable read/write access.
     mov $9, %eax
     xor %edi, %edi

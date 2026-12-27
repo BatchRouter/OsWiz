@@ -15,9 +15,12 @@ cp scripts/{real-display.sh,real-session.sh,real-viewer.py,viewer.py,whp.py} "$d
 cp "$viewer" "$dest/VMWiz.exe"
 if [[ -n ${WHPWIZ:-} ]]; then
     host=out/gui/whp
-    if [[ -f $stage/lib/kernelwiz/hwz.tar ]]; then host=out/gui/whp-files; fi
+    if [[ -f $stage/lib/kernelwiz/hwz.tar ]]; then
+        host=out/gui/whp-files
+        if [[ $(stat -c %s "$stage/lib/kernelwiz/hwz.tar") -gt 2097152 ]]; then host=out/gui/whp-dynamic; fi
+    fi
     mkdir "$dest/$host"
-    if [[ $host == out/gui/whp-files ]]; then cp "$stage/lib/kernelwiz/hwz.tar" "$dest/$host/"; fi
+    if [[ -f $stage/lib/kernelwiz/hwz.tar ]]; then cp "$stage/lib/kernelwiz/hwz.tar" "$dest/$host/"; fi
     install -m 755 "$WHPWIZ" "$dest/$host/whpwiz.exe"
     cp "$stage/lib/kernelwiz"/{kernelwiz.bin,linux.elf,windows.exe,macos.macho,busybox} "$dest/$host/"
     (cd "$dest" && sha256sum "$host"/* >WHP-SHA256SUMS)

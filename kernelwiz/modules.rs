@@ -7,13 +7,13 @@ unsafe extern "C" {
     static memory_end: u8;
 }
 
-const MAP_END: usize = 32 * 1024 * 1024;
+const MAP_END: usize = 64 * 1024 * 1024;
 
 fn words<const N: usize>(address: usize) -> Result<[u32; N], ()> {
     let end = address.checked_add(4 * N).ok_or(())?;
     // The low 4 MiB and the range from 6 MiB to 32 MiB are supervisor
     // identity mappings. Never walk through the user-code alias at 4 MiB.
-    if address < 4096 || end > MAP_END || (address < 0x600000 && end > 0x400000) {
+    if address < 4096 || end > 32 * 1024 * 1024 || (address < 0x600000 && end > 0x400000) {
         return Err(());
     }
     // SAFETY: the bootloader supplies physical RAM in the two ranges above.
@@ -22,12 +22,13 @@ fn words<const N: usize>(address: usize) -> Result<[u32; N], ()> {
 }
 
 pub struct Module {
+    pub large_ram: bool,
     pub file: &'static [u8],
     pub command: &'static [u8],
 }
 
 pub fn executable(info: usize) -> Result<Option<Module>, ()> {
-    let [flags, _, _, _, _, count, table] = words(info)?;
+    let [flags, _, upper, _, _, count, table] = words(info)?;
     if flags & 8 == 0 || count == 0 {
         return Ok(None);
     }
@@ -37,7 +38,16 @@ pub fn executable(info: usize) -> Result<Option<Module>, ()> {
     let [start, end, args, _] = words(table as usize)?;
     let (start, end) = (start as usize, end as usize);
     let len = end.checked_sub(start).ok_or(())?;
-    if start < (&raw const memory_end) as usize || end > MAP_END || !(4..=SIZE).contains(&len) {
+    // The dynamic pool occupies physical 96..160 MiB. Smaller guests
+    // retain the original 2 MiB module limit and 32 MiB boot memory.
+    let large_ram = flags & 1 != 0 && upper >= 159 * 1024;
+    let limit = if large_ram {
+        kernelwiz::bootfs::MAX_ARCHIVE
+    } else {
+        SIZE
+    };
+    let mapped = if large_ram { MAP_END } else { 32 * 1024 * 1024 };
+    if start < (&raw const memory_end) as usize || end > mapped || !(4..=limit).contains(&len) {
         return Err(());
     }
     let args = args as usize;
@@ -56,5 +66,9 @@ pub fn executable(info: usize) -> Result<Option<Module>, ()> {
         )
     };
     let command = &raw[..raw.iter().position(|&b| b == 0).ok_or(())?];
-    Ok(Some(Module { file, command }))
+    Ok(Some(Module {
+        file,
+        command,
+        large_ram,
+    }))
 }

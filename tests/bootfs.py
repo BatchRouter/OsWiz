@@ -24,6 +24,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("qemu", "kernel", "hwz", "busybox", "archive"):
         parser.add_argument("--" + key, required=True, type=Path)
+    parser.add_argument("--dynamic", action="store_true", help="test the packaged Linux PIE and loader")
     args = parser.parse_args()
     hwz = args.hwz.resolve()
     box = args.busybox.resolve()
@@ -35,6 +36,9 @@ def main():
             "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none",
             "-m", "64", "-smp", "1", "-accel", "tcg", "-cpu", "Nehalem",
             "-device", "isa-debug-exit,iobase=0xf4,iosize=4", "-kernel", args.kernel.resolve()]
+    if args.dynamic:
+        qemu[qemu.index("-m") + 1] = "192"
+        qemu[qemu.index("-cpu") + 1] = "Nehalem,+rdrand"
     with tempfile.TemporaryDirectory() as temp:
         volume = Path(temp) / "volume.tar"
 
@@ -49,8 +53,13 @@ def main():
         for name, payload in data.items():
             (Path(temp) / name).write_bytes(payload)
         (Path(temp) / "hwz").write_bytes(hwz.read_bytes())
+        libs = {}
+        if args.dynamic:
+            for name in ("ld-linux-x86-64.so.2", "libgcc_s.so.1", "libm.so.6", "libc.so.6"):
+                libs[name] = (Path("/lib/x86_64-linux-gnu") / name).read_bytes()
+                (Path(temp) / name).write_bytes(libs[name])
         with tarfile.open(args.archive, "r:") as archive:
-            if archive.getnames() != ["hwz", *data]:
+            if archive.getnames() != ["hwz", *data, *libs]:
                 raise RuntimeError("Unexpected archive contents")
             for name in archive.getnames():
                 if archive.extractfile(name).read() != (Path(temp) / name).read_bytes():
@@ -98,10 +107,39 @@ def main():
         for field, value in ((8, 2**64 - 1), (16, 0), (32, 2**64 - 1), (40, 0), (48, 3)):
             bad = bytearray(elf)
             struct.pack_into("<Q", bad, tls + field, value)
+            if args.dynamic:
+                (Path(temp) / "hwz").write_bytes(bad)
+                bad = pack(Path(temp) / "hwz", libs)
             volume.write_bytes(bad)
             if not run("--version", 35).endswith(b"MODULE_REJECT unsupported executable\r\n"):
                 raise RuntimeError(f"Bad TLS field accepted at {field}")
         print("Invalid TLS file bounds, mapping, sizes and alignment rejected")
+        if args.dynamic:
+            # Mutate one valid ELF at a time, keeping the surrounding ustar valid.
+            program = Path(temp) / "hwz"
+            loader = "ld-linux-x86-64.so.2"
+            interp = b"/lib64/ld-linux-x86-64.so.2\0"
+            if elf.count(interp) != 1:
+                raise RuntimeError("Unexpected PT_INTERP fixture")
+            writable_text = bytearray(elf)
+            text = next(p for p in range(start, start + count * 56, 56)
+                        if struct.unpack_from("<II", elf, p) == (1, 5))
+            struct.pack_into("<I", writable_text, text + 4, 7)
+            for main, files in ((elf, {}), (elf, dict(libs, **{loader: libs[loader][:64]})),
+                                (elf.replace(interp, b"!" + interp[1:]), libs),
+                                (writable_text, libs)):
+                program.write_bytes(main)
+                volume.write_bytes(pack(program, files))
+                if not run("--version", 35).endswith(b"MODULE_REJECT unsupported executable\r\n"):
+                    raise RuntimeError("Invalid loader or writable executable accepted")
+            print("Missing, truncated and wrong interpreters and writable text rejected")
+            volume.write_bytes(original)
+            cpu = qemu.index("-cpu") + 1
+            qemu[cpu] = "Nehalem,-rdrand"
+            if not run("--version", 35).endswith(b"MODULE_REJECT CPU entropy unavailable\r\n"):
+                raise RuntimeError("Unexpected startup without entropy")
+            qemu[cpu] = "Nehalem,+rdrand"
+            print("No CPU entropy refused before launch")
         probe = Path(temp) / "probe"
         obj = probe.with_suffix(".o")
         subprocess.run(["as", "--64", "-o", obj, Path(__file__).with_name("files.S")], check=True)

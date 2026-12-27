@@ -229,7 +229,11 @@ extern "C" fn kmain(boot_info: usize) -> ! {
         finish(false);
     }
     match modules::executable(boot_info) {
-        Ok(Some(module)) => finish(process::run_file(module.file, module.command)),
+        Ok(Some(module)) => finish(process::run_file(
+            module.file,
+            module.command,
+            module.large_ram,
+        )),
         Err(()) => {
             line!("MODULE_REJECT invalid multiboot record");
             finish(false);

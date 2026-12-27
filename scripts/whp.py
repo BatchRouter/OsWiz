@@ -80,6 +80,8 @@ def bridge(run, accepted=None):
     staged = Path(os.environ.get("REAL_STAGE", Path(os.environ["LAB"]) / "real/desktop"))
     extra = (staged / "lib/kernelwiz/hwz.tar").is_file()
     host = HOST.with_name("whp-files") if extra else HOST
+    if extra and (staged / "lib/kernelwiz/hwz.tar").stat().st_size > 2097152:
+        host = HOST.with_name("whp-dynamic")
     for name in FILES + (("hwz.tar",) if extra else ()):
         if (host / name).read_bytes() != (staged / "lib/kernelwiz" / name).read_bytes():
             raise ValueError(f"WHP inputs disagree with the staged image for {name}")

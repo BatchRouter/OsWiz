@@ -1,5 +1,6 @@
 //! Flat read-only filesystem carried by a single POSIX ustar boot module.
 //! Files borrow the verified boot memory. Nothing is extracted to a host path.
+pub const MAX_ARCHIVE: usize = 48 * 1024 * 1024;
 const COUNT: usize = 8;
 const BLOCK: usize = 512;
 
@@ -37,7 +38,7 @@ fn octal(field: &[u8]) -> Option<usize> {
 
 impl<'a> Files<'a> {
     pub fn parse(mut bytes: &'a [u8]) -> Option<Self> {
-        if !bytes.len().is_multiple_of(BLOCK) || bytes.len() > crate::image::SIZE {
+        if !bytes.len().is_multiple_of(BLOCK) || bytes.len() > MAX_ARCHIVE {
             return None;
         }
         let mut files = Self::default();

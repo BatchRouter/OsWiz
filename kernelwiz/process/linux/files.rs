@@ -1,5 +1,5 @@
 //! Linux x86-64 descriptor operations on the per-image boot files.
-use super::{Frame, Image, R, Result64, child_ram, store};
+use super::{Frame, Image, R, Result64, backing, store};
 use kernelwiz::bootfs::File;
 
 fn lookup(img: &Image, address: u64) -> Result<File<'static>, i64> {
@@ -9,9 +9,17 @@ fn lookup(img: &Image, address: u64) -> Result<File<'static>, i64> {
         let offset = img.range(p, 1, R).ok_or(14)?.start;
         // SAFETY: the single user thread is suspended. Each byte, including
         // the terminating NUL, is validated before reading its backing page.
-        let byte = unsafe { (&raw const child_ram).cast::<u8>().add(offset).read() };
+        let byte = unsafe { backing(img).add(offset).read() };
         if byte == 0 {
-            return img.files.lookup(&name[..i]).ok_or(2);
+            let path = &name[..i];
+            let path = if img.pie() {
+                path.strip_prefix(b"/lib/x86_64-linux-gnu/")
+                    .or_else(|| path.strip_prefix(b"/usr/lib/x86_64-linux-gnu/"))
+                    .unwrap_or(path)
+            } else {
+                path
+            };
+            return img.files.lookup(path).ok_or(2);
         }
         name[i] = byte;
     }
@@ -110,6 +118,15 @@ pub(super) fn service(img: &mut Image, f: &Frame) -> Result64 {
         }
         257 if f.fd as i32 == -100 => open(img, f.ptr, f.len),
         262 if f.fd as i32 == -100 && f.r10 & !0x100 == 0 => stat(img, lookup(img, f.ptr)?, f.len),
+        262 if f.r10 == 0x1000 => {
+            let at = img.range(f.ptr, 1, R).ok_or(14)?.start;
+            // SAFETY: the single suspended user task has one readable byte here.
+            if unsafe { backing(img).add(at).read() } != 0 {
+                return Err(20);
+            }
+            let file = img.files.get(f.fd)?.file;
+            stat(img, file, f.len)
+        }
         _ => Err(38),
     }
 }

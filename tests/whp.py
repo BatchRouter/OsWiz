@@ -30,8 +30,12 @@ def main():
     parser.add_argument("--qemu", type=Path, required=True)
     parser.add_argument("--samples", type=int, default=5, choices=range(1, 26))
     parser.add_argument("--files", action="store_true", help="use the boot filesystem profile")
+    parser.add_argument("--dynamic", action="store_true", help="use packaged HashWiz and glibc")
     args = parser.parse_args()
+    args.files |= args.dynamic
     base = BASE.with_name("whp-files") if args.files else BASE
+    if args.dynamic:
+        base = BASE.with_name("whp-dynamic")
     print("KernelWiz image SHA256", hashlib.sha256((base / "kernelwiz.bin").read_bytes()).hexdigest())
     qemu = [args.qemu.resolve(), "-no-user-config", "-nodefaults", "-no-reboot",
             "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none",
@@ -55,6 +59,9 @@ def main():
         program, *rest = cmd.split()
         host = [runner, program, *rest]
         model = [*qemu, "-initrd", " ".join([str(base / PROGRAMS[program]), *rest])]
+        if args.dynamic and program == "hwz":
+            model[model.index("-m") + 1] = "192"
+            model[model.index("-cpu") + 1] = "Nehalem,+rdrand"
         times = [[], []]
         for n in range(args.samples):
             outputs = []

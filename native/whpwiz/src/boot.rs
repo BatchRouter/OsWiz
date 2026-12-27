@@ -4,7 +4,18 @@ use std::io::{self, Error};
 const BASE: usize = 0x800000;
 pub const INFO: usize = 0x9000;
 const TABLE: usize = INFO + 4096;
-pub const RAM: usize = 32 * 1024 * 1024;
+const RAM: usize = 32 * 1024 * 1024;
+const LARGE: usize = 192 * 1024 * 1024;
+
+pub fn memory_size(app: Option<(&[u8], &str)>) -> usize {
+    if app.is_some_and(|(file, _)| {
+        file.len() > 2 * 1024 * 1024 && file.get(257..263) == Some(b"ustar\0")
+    }) {
+        LARGE
+    } else {
+        RAM
+    }
+}
 
 fn words(ram: &mut [u8], at: usize, values: &[u32]) {
     for (out, v) in ram[at..].as_chunks_mut::<4>().0.iter_mut().zip(values) {
@@ -14,7 +25,8 @@ fn words(ram: &mut [u8], at: usize, values: &[u32]) {
 
 /// The caller supplies newly allocated zero pages for the kernel BSS.
 pub fn load(ram: &mut [u8], kernel: &[u8], app: Option<(&[u8], &str)>) -> io::Result<u64> {
-    if ram.len() != RAM || !(33..=RAM - BASE).contains(&kernel.len()) {
+    let size = memory_size(app);
+    if ram.len() != size || !(33..=RAM - BASE).contains(&kernel.len()) {
         return Err(Error::other("Invalid memory or kernel length"));
     }
     let h = kernel[..32].as_chunks::<4>().0;
@@ -34,13 +46,22 @@ pub fn load(ram: &mut [u8], kernel: &[u8], app: Option<(&[u8], &str)>) -> io::Re
         return Err(Error::other("Not a KernelWiz flat Multiboot image"));
     }
     ram[BASE..BASE + kernel.len()].copy_from_slice(kernel);
-    words(ram, INFO, &[1, 640, (RAM / 1024 - 1024) as u32, 0, 0, 0, 0]);
+    words(
+        ram,
+        INFO,
+        &[1, 640, (size / 1024 - 1024) as u32, 0, 0, 0, 0],
+    );
     if let Some((bytes, command)) = app {
         let args = bss.next_multiple_of(4096);
         let start = args + 4096;
         if bytes.is_empty()
-            || bytes.len() > 2 * 1024 * 1024
-            || start + bytes.len() > RAM
+            || bytes.len()
+                > if size == RAM {
+                    2 * 1024 * 1024
+                } else {
+                    48 * 1024 * 1024
+                }
+            || start + bytes.len() > size.min(64 * 1024 * 1024)
             || !(1..256).contains(&command.len())
             || !command.bytes().all(|b| (32..=126).contains(&b))
         {
@@ -53,7 +74,7 @@ pub fn load(ram: &mut [u8], kernel: &[u8], app: Option<(&[u8], &str)>) -> io::Re
         words(
             ram,
             INFO,
-            &[9, 640, (RAM / 1024 - 1024) as u32, 0, 0, 1, TABLE as u32],
+            &[9, 640, (size / 1024 - 1024) as u32, 0, 0, 1, TABLE as u32],
         );
         words(ram, TABLE, &[start as u32, end as u32, args as u32, 0]);
     }
@@ -63,6 +84,16 @@ pub fn load(ram: &mut [u8], kernel: &[u8], app: Option<(&[u8], &str)>) -> io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn large_ustar_needs_its_own_memory_profile() {
+        let mut bytes = vec![0; 2 * 1024 * 1024 + 1];
+        assert_eq!(memory_size(Some((&bytes, "x"))), RAM);
+        bytes[257..263].copy_from_slice(b"ustar\0");
+        assert_eq!(memory_size(Some((&bytes, "x"))), LARGE);
+        assert_eq!(memory_size(Some((&bytes[..2048], "x"))), RAM);
+        assert_eq!(memory_size(None), RAM);
+    }
+
     #[test]
     fn rejects_bad_headers_and_aliases() {
         let mut ram = vec![0; RAM];

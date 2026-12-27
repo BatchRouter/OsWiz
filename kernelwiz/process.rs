@@ -17,16 +17,41 @@ static APPS: [&[u8]; 3] = [
     include_bytes!(concat!(env!("OSWIZ_APPS"), "/macos.macho")),
 ];
 const BRIDGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bridge"));
-const CAP: usize = 2048;
+const CAP: usize = 4096;
 #[cfg(feature = "desktop")]
 const OUT: *mut u8 = 0x0540_0000 as *mut u8;
 static CURRENT: AtomicPtr<Image> = AtomicPtr::new(ptr::null_mut());
 static USED: AtomicUsize = AtomicUsize::new(0);
 static mut BUFFER: [u8; CAP] = [0; CAP];
 unsafe extern "C" {
-    static mut child_pt: [u64; 512];
+    static mut child_pt: [u64; kernelwiz::image::PAGES];
     static mut child_ram: [u8; SIZE];
     fn enter_child(entry: u64, sp: u64, high: u64) -> u64;
+}
+// The large guest has a disjoint supervisor alias for the PIE backing store.
+const PIE_RAM: *mut u8 = 0x0600_0000 as *mut u8;
+fn backing(img: &Image) -> *mut u8 {
+    if img.pie() {
+        PIE_RAM
+    } else {
+        (&raw mut child_ram).cast()
+    }
+}
+
+fn entropy(buf: &mut [u8]) -> bool {
+    use core::arch::x86_64::{__cpuid, _rdrand64_step};
+    if __cpuid(1).ecx & (1 << 30) == 0 {
+        return false;
+    }
+    for chunk in buf.chunks_mut(8) {
+        let mut word = 0;
+        // SAFETY: CPUID above confirms the CPU supports RDRAND.
+        if !(0..10).any(|_| unsafe { _rdrand64_step(&mut word) == 1 }) {
+            return false;
+        }
+        chunk.copy_from_slice(&word.to_le_bytes()[..chunk.len()]);
+    }
+    true
 }
 pub fn active() -> bool {
     !CURRENT.load(Ordering::Relaxed).is_null()
@@ -38,7 +63,7 @@ pub fn file_size(index: u64) -> u64 {
 /// Run a raw executable or the first file of a read-only boot archive.
 /// The kernel owns all status records. Never pass terminal control sequences
 /// or allow output from a previous task to escape through this channel.
-pub fn run_file(module: &'static [u8], command: &[u8]) -> bool {
+pub fn run_file(module: &'static [u8], command: &[u8], large_ram: bool) -> bool {
     let mut argv = [0u8; 255];
     let mut files = kernelwiz::bootfs::Files::default();
     let (file, command) = if module.get(257..263) == Some(b"ustar\0")
@@ -69,20 +94,39 @@ pub fn run_file(module: &'static [u8], command: &[u8]) -> bool {
     } else {
         (module, command)
     };
-    // SAFETY: the boot module lies beyond memory_end. No other user task
-    // runs while we populate the supervisor-only identity mapping.
-    let ram = &raw mut child_ram;
-    let Some(mut image) = Image::load(file, unsafe { &mut *ram }, BRIDGE) else {
+    let pie = file.starts_with(b"\x7fELF") && file.get(16..18) == Some(&[3, 0]);
+    if pie && !large_ram {
+        let _ = writeln!(Serial, "MODULE_REJECT insufficient RAM for PIE");
+        return false;
+    }
+    // SAFETY: the boot module ends below 64 MiB. The dynamic region
+    // at 96..160 MiB is touched only on a sufficiently large guest.
+    // No other task can be running during the load.
+    let ram = unsafe {
+        if pie {
+            core::slice::from_raw_parts_mut(PIE_RAM, kernelwiz::image::PIE_SIZE)
+        } else {
+            core::slice::from_raw_parts_mut((&raw mut child_ram).cast(), SIZE)
+        }
+    };
+    let loaded = if pie {
+        files
+            .lookup(b"ld-linux-x86-64.so.2")
+            .and_then(|ld| Image::load_pie(file, ld.data, ram))
+    } else {
+        Image::load(file, ram, BRIDGE)
+    };
+    let Some(mut image) = loaded else {
         let _ = writeln!(Serial, "MODULE_REJECT unsupported executable");
         return false;
     };
     if image.kind == Kind::Linux {
         image.files = files;
-        // SAFETY: this task has not started yet and the loader borrow ended.
-        if image
-            .linux_stack(file, unsafe { &mut *ram }, command)
-            .is_none()
-        {
+        if pie && !entropy(&mut ram[kernelwiz::image::PIE_SIZE - 16..]) {
+            let _ = writeln!(Serial, "MODULE_REJECT CPU entropy unavailable");
+            return false;
+        }
+        if image.linux_stack(file, ram, command).is_none() {
             let _ = writeln!(Serial, "MODULE_REJECT invalid process stack");
             return false;
         }
@@ -110,17 +154,17 @@ pub fn run_file(module: &'static [u8], command: &[u8]) -> bool {
 }
 
 fn execute(image: &mut Image) -> u64 {
-    let address = (&raw const child_ram) as u64;
+    let address = backing(image) as u64;
     let stack = image.base
         + match image.kind {
-            Kind::Linux => kernelwiz::image::LINUX_SP,
+            Kind::Linux => image.stack_pointer(),
             Kind::Windows => SIZE - 40,
             Kind::Mac => SIZE - 48,
         } as u64;
     // SAFETY: single CPU, interrupts masked. This mapping is inactive until
     // enter_child reloads CR3. Unmapped holes include the stack guard.
     unsafe {
-        for (i, &prot) in image.pages.iter().enumerate() {
+        for (i, &prot) in image.pages[..image.capacity() / PAGE].iter().enumerate() {
             let mut value = 0;
             if prot != 0 {
                 value = (address + i as u64 * PAGE as u64) | 5;
@@ -145,7 +189,17 @@ fn execute(image: &mut Image) -> u64 {
     CURRENT.store(image, Ordering::Release);
     // SAFETY: the saved image remains on the suspended kernel stack. Calls
     // inspect it only while ring 3 is stopped. No caller-supplied entry point.
-    let result = unsafe { enter_child(entry, stack, u64::from(kind == Kind::Mac)) };
+    let result = unsafe {
+        enter_child(
+            entry,
+            stack,
+            if image.pie() {
+                2
+            } else {
+                u64::from(kind == Kind::Mac)
+            },
+        )
+    };
     CURRENT.store(ptr::null_mut(), Ordering::Release);
     linux::clear_tid(image);
     let used = USED.load(Ordering::Relaxed);
@@ -214,7 +268,7 @@ pub fn service(f: &mut Frame) -> u64 {
                     // disjoint and n fits the unused tail. There is only one writer.
                     unsafe {
                         ptr::copy_nonoverlapping(
-                            (&raw const child_ram).cast::<u8>().add(range.start),
+                            backing(img).add(range.start),
                             (&raw mut BUFFER).cast::<u8>().add(used),
                             n,
                         );
@@ -244,7 +298,7 @@ pub fn self_test() -> bool {
         kind: Kind::Linux,
         base: kernelwiz::BASE,
         entry: kernelwiz::BASE,
-        pages: [0; 512],
+        pages: [0; kernelwiz::image::PAGES],
     };
     img.pages[0] = R | X;
     img.pages[511] = R | W;

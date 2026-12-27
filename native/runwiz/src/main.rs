@@ -83,7 +83,7 @@ fn report<'a>(serial: &'a [u8], kind: &str, size: u64) -> Option<&'a str> {
     }
     let (length, data) = data.split_once("\r\n")?;
     let length: usize = length.parse().ok()?;
-    if !(1..=2048).contains(&length) || data.get(length..)? != "\r\nMODULE_DONE 0x100\r\n" {
+    if !(1..=4096).contains(&length) || data.get(length..)? != "\r\nMODULE_DONE 0x100\r\n" {
         return None;
     }
     let value = data.get(..length)?;
@@ -122,6 +122,7 @@ fn boot(app: &Program, args: &str, whp: bool) -> io::Result<String> {
     }
     // Bound the wall time separately from the kernel's task watchdog.
     // No disk, network, display, clipboard, host console input or guest OS image.
+    let dynamic = app.id == "hwz" && size > 2 * 1024 * 1024;
     let response = Command::new("/usr/bin/timeout")
         .current_dir(&root)
         .env_clear()
@@ -148,13 +149,17 @@ fn boot(app: &Program, args: &str, whp: bool) -> io::Result<String> {
             "-nic",
             "none",
             "-m",
-            "64",
+            if dynamic { "192" } else { "64" },
             "-smp",
             "1",
             "-accel",
             "tcg",
             "-cpu",
-            "Nehalem",
+            if dynamic {
+                "Nehalem,+rdrand"
+            } else {
+                "Nehalem"
+            },
             "-device",
             "isa-debug-exit,iobase=0xf4,iosize=4",
             "-kernel",

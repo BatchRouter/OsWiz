@@ -47,13 +47,24 @@ PYTHON
 fi
 terminal_icon=termwiz
 if [[ -f $tree/share/applications/com.batchrouter.TermWiz.desktop ]]; then terminal_icon=com.batchrouter.TermWiz; fi
-if [[ -n ${HASHWIZ_MODULE:-} ]]; then
+if [[ -n ${HASHWIZ_DYNAMIC:-} ]]; then
+    [[ -z ${HASHWIZ_MODULE:-} ]] || { echo "Select only one HashWiz profile" >&2; exit 1; }
+    REAL_STAGE="$src" bash scripts/dynamic-module.sh "$temp/packaged" hwz
+    install -m 644 "$temp/packaged/hwz.tar" "$guest/hwz.tar"
+    mkdir "$tree/share/doc/hashwiz/kernelwiz"
+    cp "$temp/packaged"/{inputs.sha256,packages.tsv,*-copyright} "$tree/share/doc/hashwiz/kernelwiz/"
+    printf 'HashWiz CLI\tglibc\t%s\thwz.tar\t%s\n' \
+        "$(awk -F '\t' '$1=="HashWiz" {print $3}' "$tree/share/doc/oswiz-suite/sources.tsv")" \
+        "$(sha256sum "$guest/hwz.tar" | cut -d' ' -f1)" >> "$tree/share/doc/oswiz-suite/sources.tsv"
+elif [[ -n ${HASHWIZ_MODULE:-} ]]; then
     (cd "$HASHWIZ_MODULE" && sha256sum --quiet -c SHA256SUMS)
     install -m 644 "$HASHWIZ_MODULE/hwz.tar" "$guest/hwz.tar"
     mkdir "$tree/share/doc/hashwiz/kernelwiz"
     cp "$HASHWIZ_MODULE"/{LICENSE,NOTICE,Cargo.lock,README.md} "$tree/share/doc/hashwiz/kernelwiz/"
     printf 'HashWiz CLI\tmusl\t796f4455235f6dfd1c77b053464cecbb31c08632\thwz.tar\t%s\n' \
         "$(sha256sum "$guest/hwz.tar" | cut -d' ' -f1)" >> "$tree/share/doc/oswiz-suite/sources.tsv"
+fi
+if [[ -f $guest/hwz.tar ]]; then
     python3 - "$guest/profiles.json" <<'PYTHON'
 import json, sys
 from pathlib import Path

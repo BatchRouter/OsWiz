@@ -6,7 +6,7 @@
 
 On Windows x64, the [hardware-assisted guest profile](docs/whp.md) uses the Windows Hypervisor Platform to boot the serial kernel directly for each console program. Run VMWiz with `--shellwiz-whp` after staging that profile. The Linux desktop uses Mesa D3D12 separately. QEMU TCG remains available for comparison and for hosts without hardware support.
 
-[HashWiz CLI on KernelWiz](docs/boot-files.md) adds an optional fifth console shortcut. It runs the original Rust CLI built as a static Linux executable, reading the boot filesystem directly in a KernelWiz guest. The full graphical HashWiz application keeps its existing Linux desktop icon.
+[Packaged Linux programs on KernelWiz](docs/packaged.md) covers 20 executable startup checks and the fifth console shortcut. HashWiz CLI reads the boot filesystem directly using the same executable as the Linux package. A [static build](docs/boot-files.md) remains available. The full graphical HashWiz application keeps its existing Linux desktop icon.
 
 ## Run the standalone kernel lab
 
