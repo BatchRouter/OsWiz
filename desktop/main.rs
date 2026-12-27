@@ -4,7 +4,10 @@ use core::{
     arch::{asm, global_asm},
     fmt::Write,
 };
-use shellwiz_session::{APPS, App, Session, Text, Window};
+mod notes;
+mod programs;
+mod settings;
+use shellwiz_session::{APPS, App, Session, SettingsAction, Text, Window};
 mod draw;
 mod ui;
 use draw::{Box2, Canvas};
@@ -41,6 +44,7 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 struct Clock {
     hour: u8,
     minute: u8,
+    second: u8,
     day: u8,
     month: u8,
     year: u16,
@@ -49,6 +53,7 @@ impl Clock {
     fn read() -> Self {
         let t = syscall(3, 0, 0);
         Self {
+            second: t as u8,
             hour: (t >> 16) as u8,
             minute: (t >> 8) as u8,
             day: (t >> 24) as u8,
@@ -86,16 +91,20 @@ enum Hit {
     Search,
     Key(u8),
     Power,
-    Wallpaper(u8),
-    Theme(bool),
+
+    Settings(SettingsAction),
+    Program(usize),
+    Run,
     Desktop,
     Hide,
     Cancel,
     Confirm,
-    EmptyNotes,
+    Note(notes::Action),
 }
 struct Desk {
     session: Session,
+    programs: programs::Programs,
+    notebook: notes::Notebook,
     x: i32,
     y: i32,
     held: bool,
@@ -104,7 +113,7 @@ struct Desk {
     clock: Clock,
     power: bool,
     hover: Hit,
-    buttons: [(Box2, Hit); 128],
+    buttons: [(Box2, Hit); 512],
     len: usize,
 }
 
@@ -118,6 +127,9 @@ impl Desk {
             .unwrap_or(Hit::Desktop)
     }
     fn bind(&mut self, r: Box2, h: Hit) -> bool {
+        if self.len == self.buttons.len() {
+            return false;
+        }
         self.buttons[self.len] = (r, h);
         self.len += 1;
         r.contains(self.x, self.y)
@@ -139,6 +151,9 @@ impl Desk {
         {
             s.dismiss_start();
             return;
+        }
+        if !matches!(h, Hit::Program(_)) {
+            self.programs.clear_click();
         }
         match h {
             Hit::Open(a) | Hit::Focus(a) => s.open(a),
@@ -163,17 +178,25 @@ impl Desk {
                 s.dismiss_start();
                 self.power = true;
             }
-            Hit::Theme(dark) => {
-                s.open(App::Settings);
-                s.dark = dark;
+            Hit::Settings(a) => self.setting(a),
+            Hit::Program(i) => {
+                if s.window(App::Applications).visible()
+                    && s.window(App::Applications).x <= self.x
+                    && self.x < s.window(App::Applications).x + s.window(App::Applications).w
+                    && self.y >= s.window(App::Applications).y
+                    && self.y < s.window(App::Applications).y + s.window(App::Applications).h
+                {
+                    s.open(App::Applications);
+                }
+                self.program_click(i);
             }
-            Hit::Wallpaper(i) => {
-                s.open(App::Settings);
-                s.wallpaper = i;
+            Hit::Run => {
+                s.open(App::Applications);
+                self.program_key(13);
             }
-            Hit::EmptyNotes => {
+            Hit::Note(action) => {
                 s.open(App::Notes);
-                s.notes.clear();
+                self.note_action(action);
             }
             Hit::Hide => {
                 for a in APPS {
@@ -192,6 +215,19 @@ impl Desk {
             return;
         }
         let s = &mut self.session;
+        if !s.start && b < 0x84 {
+            match s.focused() {
+                Some(App::Notes) => {
+                    self.notebook.key(b);
+                    return;
+                }
+                Some(App::Applications) => {
+                    self.program_key(b);
+                    return;
+                }
+                _ => {}
+            }
+        }
         if s.key(b) {
             let line = s.terminal.input.take();
             let cmd = line.as_str().trim();
@@ -204,13 +240,13 @@ impl Desk {
                 "help" | "" => {
                     let _ = write!(
                         out,
-                        "status   date   apps   echo   clear   poweroff\nopen <app>   Start an app by name"
+                        "status   date   apps   echo   clear   test   poweroff\nopen <app>   Start an app by name"
                     );
                 }
                 "status" | "uname" => {
                     let _ = write!(
                         out,
-                        "OsWiz   /   KernelWiz 0.1.0   /   x86-64\nShellWiz session   PID {}   Ring 3\n1152 x 720   32-bit display   64 MiB VM\n{} kernel calls since boot",
+                        "OsWiz   /   KernelWiz 0.1.0   /   x86-64\nLab session   PID {}   Ring 3\n1152 x 720   32-bit display   64 MiB VM\n{} kernel calls since boot",
                         syscall(39, 0, 0),
                         syscall(4, 0, 0)
                     );
@@ -228,16 +264,27 @@ impl Desk {
                         let _ = writeln!(out, "{}", a.title());
                     }
                 }
+                "test" => {
+                    let _ = write!(
+                        out,
+                        "{}",
+                        if syscall(9, 0, 0) == 1 {
+                            "PASS   Shell isolation, exception recovery, watchdog"
+                        } else {
+                            "FAIL   Check kernel log"
+                        }
+                    );
+                }
                 "poweroff" => self.power = true,
                 "clear" => {}
                 _ if cmd.starts_with("echo ") => {
                     let _ = write!(out, "{}", &cmd[5..]);
                 }
                 _ if cmd.starts_with("open ") => {
-                    if let Some(a) = APPS
-                        .into_iter()
-                        .find(|a| a.title().eq_ignore_ascii_case(cmd[5..].trim()))
-                    {
+                    if let Some(a) = APPS.into_iter().find(|a| {
+                        a.title().eq_ignore_ascii_case(cmd[5..].trim())
+                            || (*a == App::Notes && cmd[5..].trim().eq_ignore_ascii_case("notes"))
+                    }) {
                         let _ = write!(out, "Opened {}", a.title());
                         s.open(a);
                     } else {
@@ -256,6 +303,8 @@ impl Desk {
 extern "C" fn desktop() -> ! {
     let mut d = Desk {
         session: Session::new(),
+        programs: programs::Programs::new(),
+        notebook: notes::Notebook::new(),
         x: 905,
         y: 570,
         held: false,
@@ -264,7 +313,7 @@ extern "C" fn desktop() -> ! {
         clock: Clock::read(),
         power: false,
         hover: Hit::None,
-        buttons: [(Box2(0, 0, 0, 0), Hit::None); 128],
+        buttons: [(Box2(0, 0, 0, 0), Hit::None); 512],
         len: 0,
     };
     d.session
@@ -292,11 +341,22 @@ extern "C" fn desktop() -> ! {
                 dirty = true;
                 break;
             }
-            d.x = (d.x + ((ev >> 16) as i16 as i32)).clamp(0, 1151);
-            d.y = (d.y + ((ev >> 32) as i16 as i32)).clamp(0, 719);
-            let held = ev & 1 != 0;
-            let right = ev & 2 != 0;
+            let raw_x = (ev >> 16) as i16 as i32;
+            let raw_y = (ev >> 32) as i16 as i32;
+            if ev & 0x400 != 0 {
+                (d.x, d.y) = d.session.preferences.absolute(raw_x, raw_y);
+            } else {
+                let (dx, dy) = d.session.preferences.motion(raw_x, raw_y);
+                d.x = (d.x + dx).clamp(0, 1151);
+                d.y = (d.y + dy).clamp(0, 719);
+            }
+            let (held, right) = d.session.preferences.buttons(ev & 1 != 0, ev & 2 != 0);
             if held && !d.held {
+                // A pointer-only update does not normally relayout text. Resolve
+                // the caret from the latest X coordinate before dispatching it.
+                if matches!(d.hit(), Hit::Note(notes::Action::Caret(_))) {
+                    d.draw(&mut c);
+                }
                 d.click(d.hit());
                 dirty = true;
             }
@@ -311,13 +371,18 @@ extern "C" fn desktop() -> ! {
             if !held {
                 d.drag = None;
             }
-            d.held = held;
-            d.right = right;
+            (d.held, d.right) = d.session.preferences.buttons(ev & 1 != 0, ev & 2 != 0);
+            if dirty && (held || right) {
+                break;
+            }
         }
         ticks += 1;
         if ticks >= 50 {
             ticks = 0;
             let now = Clock::read();
+            if !d.session.preferences.show_seconds {
+                d.clock.second = now.second;
+            }
             dirty |= now != d.clock;
             d.clock = now;
         }

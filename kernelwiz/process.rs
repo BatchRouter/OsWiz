@@ -1,0 +1,186 @@
+//! Synchronous child processes. Each launch replaces the user mappings,
+//! suspends the desktop, then restores its continuation on exit or fault.
+use super::{Abi, Call, Frame, PID, Serial};
+use core::{
+    fmt::Write,
+    ptr,
+    sync::atomic::{AtomicPtr, AtomicUsize, Ordering},
+};
+use kernelwiz::{
+    PAGE,
+    image::{Image, Kind, R, SIZE, W, X},
+};
+static APPS: [&[u8]; 3] = [
+    include_bytes!(concat!(env!("OSWIZ_APPS"), "/linux.elf")),
+    include_bytes!(concat!(env!("OSWIZ_APPS"), "/windows.exe")),
+    include_bytes!(concat!(env!("OSWIZ_APPS"), "/macos.macho")),
+];
+const BRIDGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bridge"));
+const CAP: usize = 2048;
+const OUT: *mut u8 = 0x0540_0000 as *mut u8;
+static CURRENT: AtomicPtr<Image> = AtomicPtr::new(ptr::null_mut());
+static USED: AtomicUsize = AtomicUsize::new(0);
+static mut BUFFER: [u8; CAP] = [0; CAP];
+unsafe extern "C" {
+    static mut child_pt: [u64; 512];
+    static mut child_ram: [u8; SIZE];
+    fn enter_child(entry: u64, sp: u64, high: u64) -> u64;
+}
+pub fn active() -> bool {
+    !CURRENT.load(Ordering::Relaxed).is_null()
+}
+pub fn file_size(index: u64) -> u64 {
+    APPS.get(index as usize).map_or(0, |file| file.len() as u64)
+}
+fn execute(image: &mut Image) -> u64 {
+    let address = (&raw const child_ram) as u64;
+    let stack = image.base + SIZE as u64 - if image.kind == Kind::Windows { 40 } else { 48 };
+    // SAFETY: single CPU, interrupts masked. This mapping is inactive until
+    // enter_child reloads CR3. Unmapped holes include the stack guard.
+    unsafe {
+        for (i, &prot) in image.pages.iter().enumerate() {
+            let mut value = 0;
+            if prot != 0 {
+                value = (address + i as u64 * PAGE as u64) | 5;
+                if prot & W != 0 {
+                    value |= 2;
+                }
+                if prot & X == 0 {
+                    value |= 1 << 63;
+                }
+            }
+            (&raw mut child_pt)
+                .cast::<u64>()
+                .add(i)
+                .write_volatile(value);
+        }
+    }
+    let id = PID.fetch_add(1, Ordering::Relaxed) + 1;
+    USED.store(0, Ordering::Relaxed);
+    let kind = image.kind;
+    let entry = image.entry;
+    CURRENT.store(image, Ordering::Release);
+    // SAFETY: the saved image remains on the suspended kernel stack. Calls
+    // inspect it only while ring 3 is stopped. No caller-supplied entry point.
+    let result = unsafe { enter_child(entry, stack, u64::from(kind == Kind::Mac)) };
+    CURRENT.store(ptr::null_mut(), Ordering::Release);
+    let used = USED.load(Ordering::Relaxed);
+    let _ = writeln!(
+        Serial,
+        "APP_EXIT kind={kind:?} pid={id} result={result:#x} bytes={used}"
+    );
+    result
+}
+pub fn launch(index: u64) -> u64 {
+    let Some(file) = APPS.get(index as usize) else {
+        return u64::MAX;
+    };
+    // SAFETY: the child's supervisor identity mapping cannot overlap the
+    // suspended shell. Each loader call zeroes all memory before populating it.
+    let ram = &raw mut child_ram;
+    let Some(mut image) = Image::load(file, unsafe { &mut *ram }, BRIDGE) else {
+        let _ = writeln!(Serial, "APP_REJECT index={index}");
+        return u64::MAX;
+    };
+    let result = execute(&mut image);
+    let len = USED.load(Ordering::Relaxed);
+    // SAFETY: enter_child restored the shell mapping. OUT is a dedicated,
+    // writable response buffer disjoint from the shadow, stack and image.
+    unsafe {
+        ptr::copy_nonoverlapping((&raw const BUFFER).cast::<u8>(), OUT, len);
+    }
+    result << 32 | len as u64
+}
+pub fn service(f: &mut Frame) -> u64 {
+    // SAFETY: dispatch observed CURRENT on the only CPU. execute clears it
+    // before the Image can be dropped. User code is suspended for this call.
+    let img = unsafe { &*CURRENT.load(Ordering::Acquire) };
+    if img.range(f.rip, 1, X).is_none() {
+        return 0x403;
+    }
+    let abi = if img.kind == Kind::Mac {
+        Abi::Darwin
+    } else {
+        Abi::Linux
+    };
+    let (value, carry) = match abi.decode(f.nr) {
+        Call::Exit => return 0x100 | (f.fd & 255),
+        Call::Pid => (PID.load(Ordering::Relaxed), false),
+        Call::Write if f.fd != 1 && f.fd != 2 => abi.error(9, 9),
+        Call::Write if f.len == 0 => (0, false),
+        Call::Write => {
+            if let Some(range) = img.range(f.ptr, f.len, R) {
+                let used = USED.load(Ordering::Relaxed);
+                let n = range.len().min(CAP - used);
+                if n == 0 {
+                    abi.error(28, 28)
+                } else {
+                    // SAFETY: range checks every page. Source and kernel buffer are
+                    // disjoint and n fits the unused tail. There is only one writer.
+                    unsafe {
+                        ptr::copy_nonoverlapping(
+                            (&raw const child_ram).cast::<u8>().add(range.start),
+                            (&raw mut BUFFER).cast::<u8>().add(used),
+                            n,
+                        );
+                    }
+                    USED.store(used + n, Ordering::Relaxed);
+                    (n as u64, false)
+                }
+            } else {
+                abi.error(14, 14)
+            }
+        }
+        Call::Unknown => abi.error(38, 78),
+    };
+    f.nr = value;
+    if img.kind == Kind::Mac {
+        f.flags = (f.flags & !1) | u64::from(carry);
+    }
+    0
+}
+
+/// Exercise the actual user-task return path. Neither an ordinary page
+/// fault, a CPU exception nor an unresponsive task may end the desktop.
+pub fn self_test() -> bool {
+    let mut img = Image {
+        kind: Kind::Linux,
+        base: kernelwiz::BASE,
+        entry: kernelwiz::BASE,
+        pages: [0; 512],
+    };
+    img.pages[0] = R | X;
+    img.pages[511] = R | W;
+    let tests: [(&str, &[u8], u64); 3] = [
+        (
+            "shell-memory",
+            include_bytes!(concat!(env!("OUT_DIR"), "/isolation")),
+            0x400,
+        ),
+        (
+            "invalid-opcode",
+            include_bytes!(concat!(env!("OUT_DIR"), "/exception")),
+            0x401,
+        ),
+        (
+            "watchdog",
+            include_bytes!(concat!(env!("OUT_DIR"), "/spin")),
+            0x402,
+        ),
+    ];
+    for (label, code, expected) in tests {
+        // SAFETY: these internal probes fit the one user RX page. Neither the
+        // previous task nor the shell is running while its RAM is initialized.
+        assert!(code.len() <= PAGE);
+        unsafe {
+            let ram = (&raw mut child_ram).cast::<u8>();
+            ram.write_bytes(0, SIZE);
+            ptr::copy_nonoverlapping(code.as_ptr(), ram, code.len());
+        }
+        if execute(&mut img) != expected {
+            return false;
+        }
+        let _ = writeln!(Serial, "CHILD_RECOVERY_OK {label}");
+    }
+    true
+}

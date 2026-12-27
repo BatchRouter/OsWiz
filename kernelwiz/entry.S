@@ -77,6 +77,19 @@ long_mode:
     movw $104, tss+102(%rip)
     mov $40, %eax
     ltr %ax
+    # Install gates for synchronous CPU exceptions from child tasks.
+    lea user_trap(%rip), %rax
+    lea idt(%rip), %rdi
+    mov $32, %ecx
+trap_gate:
+    mov %ax, (%rdi)
+    movw $8, 2(%rdi)
+    movb $0x8e, 5(%rdi)
+    mov %eax, %edx
+    shr $16, %edx
+    mov %dx, 6(%rdi)
+    add $16, %rdi
+    loop trap_gate
     lea page_fault(%rip), %rax
     mov %ax, gate14(%rip)
     movw $8, gate14+2(%rip)
@@ -167,6 +180,51 @@ unmap_shell_page:
     mov %rcx, %cr3
     ret
 
+# A child runs synchronously under a suspended shell syscall. Its page table
+# contains the image, private stack and optional Windows service page only.
+# rdi=entry rsi=stack rdx=1 for the 4 GiB Mach-O base.
+.global enter_child
+enter_child:
+    pushq tss+4(%rip)
+    mov $32, %ecx
+hide_shell:
+    andq $-5, pd(,%rcx,8)
+    inc %ecx
+    cmp $44, %ecx
+    jne hide_shell
+    movq $0, pd+16(%rip)
+    lea child_pt(%rip), %rax
+    or $7, %rax
+    test %rdx, %rdx
+    jnz high_child
+    mov %rax, pd+16(%rip)
+    jmp child_ready
+high_child:
+    mov %rax, high_pd(%rip)
+    lea high_pd(%rip), %rax
+    or $7, %rax
+    mov %rax, pdpt+32(%rip)
+child_ready:
+    mov %cr3, %rax
+    mov %rax, %cr3
+    movq $100, child_ticks(%rip)
+    call enter_task
+    movq $0, child_ticks(%rip)
+    popq tss+4(%rip)
+    mov $32, %ecx
+restore_shell:
+    orq $4, pd(,%rcx,8)
+    inc %ecx
+    cmp $44, %ecx
+    jne restore_shell
+    movq $0, pdpt+32(%rip)
+    lea pt(%rip), %rcx
+    or $7, %rcx
+    mov %rcx, pd+16(%rip)
+    mov %cr3, %rcx
+    mov %rcx, %cr3
+    ret
+
 # One CPU, one synchronous user task. Save the kernel continuation in RSP0.
 .global enter_user
 enter_user:
@@ -183,7 +241,7 @@ enter_task:
     mov %rsp, tss+4(%rip)
     pushq $0x1b
     push %rsi
-    pushq $2
+    pushq $0x202
     pushq $0x23
     push %rdi
     xor %eax, %eax
@@ -248,14 +306,33 @@ timer_tick:
     push %rax
     mov $0x20, %al
     out %al, $0x20
+    incq ticks(%rip)
+    cmpq $0, child_ticks(%rip)
+    je timer_done
+    subq $1, child_ticks(%rip)
+    jnz timer_done
+    mov $0x402, %eax
+    jmp leave_user
+timer_done:
     pop %rax
     iretq
 
+user_trap:
+    cld
+    cmpq $0, child_ticks(%rip)
+    je bad_fault
+    mov $0x401, %eax
+    jmp leave_user
 page_fault:
     cld
     # Accept only a user read of the precise supervisor page in the probe.
     cmpq $0x23, 16(%rsp)
     jne bad_fault
+    cmpq $0, child_ticks(%rip)
+    je probe_fault
+    mov $0x400, %eax
+    jmp leave_user
+probe_fault:
     cmpq $5, (%rsp)
     jne bad_fault
     mov %cr2, %rax
@@ -300,11 +377,19 @@ pdpt: .skip 4096
 pd: .skip 4096
 video_pd: .skip 4096
 pt: .skip 4096
+high_pd: .skip 4096
+.global child_pt, child_ram, ticks
+child_pt: .skip 4096
+child_ram: .skip 2097152
+ticks: .skip 8
+child_ticks: .skip 8
+.balign 16
 idt: .skip 14*16
 gate14: .skip 16
 .skip (32-15)*16
 gate32: .skip 16
 .skip (256-33)*16
+.balign 4096
 .global user_page, user_stack
 user_page: .skip 4096
 user_stack: .skip 4096

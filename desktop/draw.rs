@@ -141,6 +141,9 @@ impl Canvas {
         }
     }
     pub fn panel(&mut self, r: Box2, bg: u32, edge: u32) {
+        self.frame(r, bg, edge, 14);
+    }
+    pub fn frame(&mut self, r: Box2, bg: u32, edge: u32, corner: i32) {
         // Distance to the rounded interior, offset six pixels down.
         for y in r.1 - 12..r.1 + r.3 + 24 {
             let dy = (y - (r.1 + 20))
@@ -164,8 +167,8 @@ impl Canvas {
                 }
             }
         }
-        self.round(r, 14, edge);
-        self.round(r.inset(1), 13, bg);
+        self.round(r, corner, edge);
+        self.round(r.inset(1), (corner - 1).max(0), bg);
     }
     fn rgba(&mut self, data: &[u8], x: i32, y: i32, size: i32) {
         for (i, p) in data.as_chunks::<4>().0.iter().enumerate() {

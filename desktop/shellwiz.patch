@@ -30,7 +30,7 @@ index 0000000..c637f3d
 +[workspace]
 diff --git a/freestanding/README.md b/freestanding/README.md
 new file mode 100644
-index 0000000..47ac112
+index 0000000..465697e
 --- /dev/null
 +++ b/freestanding/README.md
 @@ -0,0 +1,66 @@
@@ -69,8 +69,8 @@ index 0000000..47ac112
 +
 +The [host tests](tests/desktop.rs) compile the original ShellWiz calculator
 +and search modules alongside these implementations and compare the common
-+cases directly. The guest links only the code under `src/`. All six panels
-+share the same desktop session. Notes and preferences last until shutdown.
++cases directly. The guest links only the code under `src/`. The six original panels and Applications
++share the same desktop session. Preferences last until shutdown. NoteWiz owns its editor and storage.
 +
 +## Input and display contract
 +
@@ -80,11 +80,11 @@ index 0000000..47ac112
 +Terminal, Calculator and Settings, and 0x8A closes the active panel or app.
 +Type to filter Start, use arrows or Tab to change the selection, and press
 +Enter to launch. In Settings, numbers 1 through 3 change the wallpaper.
-+Space or D switches between dark and light.
++Space or D switches between dark and light. See [settings](settings.md) for all guest controls.
 +
 +A true result from `key` asks the backend to consume
 +`session.terminal.input.take()` and update `session.terminal.output`.
-+The buffers allow 68 command bytes, 1024 output bytes, 680 note bytes and
++The buffers allow 68 command bytes, 1024 output bytes and
 +30 search bytes. The display backend owns keyboard decoding and mouse geometry.
 +
 +## Verify the library
@@ -100,6 +100,61 @@ index 0000000..47ac112
 +
 +The final command needs the freestanding Rust target. A kernel image builder
 +can instead use `rustc --edition 2024 --crate-name shellwiz_session --crate-type rlib --target x86_64-unknown-none freestanding/src/lib.rs` with its own code-generation options.
+diff --git a/freestanding/settings.md b/freestanding/settings.md
+new file mode 100644
+index 0000000..38e7a6e
+--- /dev/null
++++ b/freestanding/settings.md
+@@ -0,0 +1,49 @@
++# Freestanding Settings
++
++The guest reads ShellWiz's Settings state inside the desktop process. The native
++framebuffer backend handles drawing and hit tests. Each action goes through
++`Session::apply_setting`, the same path used by keyboard shortcuts. These values
++last for the running session. Running the test suite leaves the host's input
++devices and desktop untouched.
++
++## What moved over
++
++The model follows the page groups from [pages.rs](../src/pages.rs), the Home
++entry and focus rules from [settings.rs](../src/settings.rs), and the row
++search used by [Start](../src/surfaces/search/sources.rs). Both Start and
++Settings recognize the same guest options. Type `invert y`, `wallpaper` or
++`clock` in Start to open the corresponding page. Inside Settings, press /
++to search, Enter to open the first matching page, and Escape to clear the
++search. Use Tab or the arrow keys to visit the next page.
++
++| Hosted page | Live guest controls |
++|---|---|
++| [Mouse](../src/linux/pages/options/tables/input.rs) | Relative speed and main button. The guest adds inversion for each axis and a pointer reset. |
++| [Shortcuts](../src/pages/shortcuts.rs) | F1 through F3 can be disabled. F4 always opens Settings for recovery. |
++| [Themes](../src/pages/themes.rs) | Brightness, eight accent choices in the same order as the desktop, and the three [window corner choices](../src/pages/themes/windows.rs). |
++| [Desktop](../src/pages/desktop.rs) | Three built-in ShellWiz pictures and desktop shortcut visibility. |
++| [Taskbar](../src/pages/taskbar.rs) | Center or left alignment, taskbar search button. |
++| [Date & time](../src/pages/date.rs) | 12 or 24 hours, date visibility and seconds. The guest clock uses UTC. |
++| [About this PC](../src/pages/about.rs) | Read-only details for the guest display, input and runtime. |
++
++The hosted UI uses egui, shared Wiz UI settings cards and OS-specific services.
++This crate ports the controls the freestanding desktop can apply. It has no
++connection to a Linux configuration daemon. Sound, account changes, networking,
++system updates and system font installation still need platform services.
++
++## Pointer recovery
++
++Press F4 and then M. X flips horizontal movement, Y flips vertical movement,
++and L swaps the primary button. R restores the normal axes, speed and left
++button. The PS/2 path uses signed counts and retains the fractional part on
++each axis at half speed. The absolute tablet mirrors pixel positions around
++the far edge. Tablet speed stays under host control. The desktop applies
++these transformations before checking for dragging or clicks.
++
++## Verification
++
++Run the locked library checks in [the crate guide](README.md). The settings
++tests cover the routes from Start and Settings, repeated one-count motion,
++screen corners, independent inversion, button swapping, recovery using F4,
++application hotkeys, restoring the defaults with open work, and invalid
++wallpaper and theme choices.
 diff --git a/freestanding/src/calculator.rs b/freestanding/src/calculator.rs
 new file mode 100644
 index 0000000..6e3308b
@@ -340,10 +395,10 @@ index 0000000..6e3308b
 +}
 diff --git a/freestanding/src/lib.rs b/freestanding/src/lib.rs
 new file mode 100644
-index 0000000..20eb38e
+index 0000000..d5b01e0
 --- /dev/null
 +++ b/freestanding/src/lib.rs
-@@ -0,0 +1,330 @@
+@@ -0,0 +1,341 @@
 +//! ShellWiz's single-display session for an allocator-free framebuffer.
 +//! All positions include the title bar. The caller supplies drawing, pointer
 +//! hit tests and terminal commands. The session owns keyboard and window focus.
@@ -351,8 +406,10 @@ index 0000000..20eb38e
 +
 +mod calculator;
 +mod search;
++mod settings;
 +mod text;
 +pub use calculator::Calculator;
++pub use settings::{PAGES, Preferences, SettingsAction, SettingsPage, Speed};
 +pub use text::Text;
 +
 +#[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -364,15 +421,17 @@ index 0000000..20eb38e
 +    Calculator,
 +    Settings,
 +    Notes,
++    Applications,
 +}
 +
-+pub const APPS: [App; 6] = [
++pub const APPS: [App; 7] = [
 +    App::Welcome,
 +    App::Terminal,
 +    App::About,
 +    App::Calculator,
 +    App::Settings,
 +    App::Notes,
++    App::Applications,
 +];
 +const COUNT: usize = APPS.len();
 +pub const WIDTH: i32 = 1152;
@@ -386,7 +445,8 @@ index 0000000..20eb38e
 +            Self::About => "About",
 +            Self::Calculator => "Calculator",
 +            Self::Settings => "Settings",
-+            Self::Notes => "Notes",
++            Self::Notes => "NoteWiz",
++            Self::Applications => "Applications",
 +        }
 +    }
 +
@@ -440,8 +500,8 @@ index 0000000..20eb38e
 +    pub search: Text<30>,
 +    pub dark: bool,
 +    pub wallpaper: u8,
++    pub preferences: Preferences,
 +    pub terminal: Terminal,
-+    pub notes: Text<680>,
 +    pub calculator: Calculator,
 +}
 +
@@ -459,8 +519,9 @@ index 0000000..20eb38e
 +                Window::new(194, 136, 694, 420),
 +                Window::new(348, 150, 456, 340),
 +                Window::new(694, 74, 332, 480),
-+                Window::new(302, 116, 548, 410),
-+                Window::new(208, 92, 592, 456),
++                Window::new(160, 46, 832, 568),
++                Window::new(133, 50, 886, 560),
++                Window::new(234, 90, 684, 470),
 +            ],
 +            stack: APPS,
 +            start: false,
@@ -468,8 +529,8 @@ index 0000000..20eb38e
 +            search: Text::new(),
 +            dark: true,
 +            wallpaper: 0,
++            preferences: Preferences::default(),
 +            terminal: Terminal::default(),
-+            notes: Text::new(),
 +            calculator: Calculator::default(),
 +        };
 +        s.open(App::Welcome);
@@ -503,8 +564,22 @@ index 0000000..20eb38e
 +    /// Rotate out the activated app's old slot, restore it, then raise it.
 +    /// Filtering the stack for visibility gives the next focus after removal.
 +    pub fn open(&mut self, app: App) {
++        let destination = (app == App::Settings && self.start && !self.search.is_empty())
++            .then(|| {
++                PAGES
++                    .into_iter()
++                    .skip(1)
++                    .find(|page| page.find(self.search.as_str()).is_some())
++            })
++            .flatten();
 +        self.dismiss_start();
 +        let entry = &mut self.windows[app.index()];
++        if app == App::Settings && !entry.open {
++            self.preferences.navigate(SettingsPage::Home);
++        }
++        if let Some(page) = destination {
++            self.preferences.navigate(page);
++        }
 +        entry.open = true;
 +        entry.minimized = false;
 +        let at = self
@@ -638,10 +713,11 @@ index 0000000..20eb38e
 +        match key {
 +            0x84 => self.toggle_start(),
 +            0x85 => self.cycle(),
++            0x86..=0x88 if !self.preferences.hotkeys => return false,
 +            0x86 => self.open(App::Welcome),
 +            0x87 => self.open(App::Terminal),
 +            0x88 => self.open(App::Calculator),
-+            0x89 => self.open(App::Settings),
++            0x89 => self.apply_setting(SettingsAction::Page(SettingsPage::Home)),
 +            0x8a => {
 +                if self.start {
 +                    self.dismiss_start();
@@ -657,17 +733,7 @@ index 0000000..20eb38e
 +                    _ => self.terminal.input.edit(key),
 +                },
 +                Some(App::Calculator) => self.calculator.key(key),
-+                Some(App::Notes) => match key {
-+                    b'\r' | b'\n' => {
-+                        self.notes.push(b'\n');
-+                    }
-+                    _ => self.notes.edit(key),
-+                },
-+                Some(App::Settings) => match key {
-+                    b'1'..=b'3' => self.wallpaper = key - b'1',
-+                    b' ' | b'd' | b'D' => self.dark = !self.dark,
-+                    _ => {}
-+                },
++                Some(App::Settings) => self.settings_key(key),
 +                _ => {}
 +            },
 +        }
@@ -676,10 +742,10 @@ index 0000000..20eb38e
 +}
 diff --git a/freestanding/src/search.rs b/freestanding/src/search.rs
 new file mode 100644
-index 0000000..9228f65
+index 0000000..5fe64eb
 --- /dev/null
 +++ b/freestanding/src/search.rs
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,105 @@
 +//! Adapted from src/surfaces/search/rank.rs for ShellWiz's built-in catalog.
 +//! Searchable names are static lowercase ASCII. This keeps the original title,
 +//! keyword and one-edit priorities without allocating token lists per key.
@@ -696,7 +762,20 @@ index 0000000..9228f65
 +}
 +
 +pub(super) fn rank(query: &str, app: App) -> Option<MatchRank> {
++    if app == App::Settings
++        && query.trim().len() >= 3
++        && crate::PAGES
++            .into_iter()
++            .skip(1)
++            .any(|p| p.find(query).is_some())
++    {
++        return Some(MatchRank::Contains);
++    }
 +    let (label, aliases) = match app {
++        App::Applications => (
++            "applications",
++            "apps programs software catalog linux windows mac macos darwin compatibility native",
++        ),
 +        App::Welcome => ("welcome", "home getting started guide desktop shortcuts"),
 +        App::Terminal => ("terminal", "console shell kernelwiz command prompt termwiz"),
 +        App::About => ("about", "system information version kernel oswiz shellwiz"),
@@ -705,7 +784,7 @@ index 0000000..9228f65
 +            "settings",
 +            "display preferences desktop wallpaper theme dark light background",
 +        ),
-+        App::Notes => ("notes", "text editor notepad memo scratchpad"),
++        App::Notes => ("notewiz", "notes text editor notepad memo scratchpad"),
 +    };
 +    let mut lower = Text::<30>::new();
 +    for b in query.trim().bytes() {
@@ -770,6 +849,387 @@ index 0000000..9228f65
 +                    && a[first + 1] == b[first]
 +                    && a[first + 2..] == b[first + 2..])
 +        }
++    }
++}
+diff --git a/freestanding/src/settings.rs b/freestanding/src/settings.rs
+new file mode 100644
+index 0000000..943a065
+--- /dev/null
++++ b/freestanding/src/settings.rs
+@@ -0,0 +1,375 @@
++//! The freestanding backend for the controls in src/pages.rs. The guest only
++//! offers choices it can apply. A search result is a page, with its matched
++//! option alongside it, following src/pages.rs::meant and src/mark.rs.
++use crate::{App, Session, Text};
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
++#[repr(u8)]
++pub enum SettingsPage {
++    #[default]
++    Home,
++    Mouse,
++    Shortcuts,
++    Themes,
++    Desktop,
++    Taskbar,
++    Clock,
++    About,
++}
++
++pub const PAGES: [SettingsPage; 8] = [
++    SettingsPage::Home,
++    SettingsPage::Mouse,
++    SettingsPage::Shortcuts,
++    SettingsPage::Themes,
++    SettingsPage::Desktop,
++    SettingsPage::Taskbar,
++    SettingsPage::Clock,
++    SettingsPage::About,
++];
++
++impl SettingsPage {
++    pub const fn title(self) -> &'static str {
++        match self {
++            Self::Home => "Home",
++            Self::Mouse => "Mouse",
++            Self::Shortcuts => "Shortcuts",
++            Self::Themes => "Themes",
++            Self::Desktop => "Desktop",
++            Self::Taskbar => "Taskbar",
++            Self::Clock => "Date & time",
++            Self::About => "About this PC",
++        }
++    }
++
++    pub const fn group(self) -> &'static str {
++        match self {
++            Self::Home => "",
++            Self::Mouse => "Devices",
++            Self::Shortcuts => "Apps",
++            Self::Themes | Self::Desktop | Self::Taskbar => "Appearance",
++            Self::Clock => "Personal",
++            Self::About => "System",
++        }
++    }
++
++    /// The matching row label is also the destination for a Start deep link.
++    pub fn find(self, query: &str) -> Option<&'static str> {
++        let options: &[(&str, &str)] = match self {
++            Self::Home => &[("Home", "overview")],
++            Self::Mouse => &[
++                (
++                    "Pointer speed",
++                    "sensitivity cursor acceleration pointing mouse ps2",
++                ),
++                ("Main button", "primary handed right left buttons swap"),
++                ("Invert X", "reverse horizontal axis invert x left right"),
++                ("Invert Y", "reverse vertical axis invert y up down"),
++            ],
++            Self::Shortcuts => &[(
++                "Keyboard shortcuts",
++                "hotkeys key hot keys function keys bindings keyboard",
++            )],
++            Self::Themes => &[
++                ("Brightness", "color mode dark light"),
++                (
++                    "Accent color",
++                    "accent palette colours colors sky teal mint moss amber gold coral rose",
++                ),
++                ("Window corners", "rounded square border frame"),
++            ],
++            Self::Desktop => &[
++                (
++                    "Behind the icons",
++                    "wallpaper picture background silk lake dunes",
++                ),
++                ("Desktop icons", "icons shortcuts desktop files"),
++            ],
++            Self::Taskbar => &[
++                ("Alignment", "start button alignment left center position"),
++                ("Taskbar search", "search box hidden launcher"),
++            ],
++            Self::Clock => &[
++                ("Time format", "clock 12 24 hour hours am pm utc"),
++                ("Show date", "date month year day"),
++                ("Show seconds", "seconds timer"),
++            ],
++            Self::About => &[(
++                "About this PC",
++                "computer hardware system kernel kernelwiz shellwiz version ram cpu memory resolution architecture display",
++            )],
++        };
++        let mut lower = Text::<30>::new();
++        for b in query.trim().bytes() {
++            lower.push(b.to_ascii_lowercase());
++        }
++        let text = lower.as_str();
++        if text.is_empty() || self.title().eq_ignore_ascii_case(text) {
++            return Some(self.title());
++        }
++        let mut page = Text::<30>::new();
++        for b in self.title().bytes() {
++            page.push(b.to_ascii_lowercase());
++        }
++        options.iter().find_map(|&(row, aliases)| {
++            let matches = text.split_ascii_whitespace().all(|term| {
++                aliases
++                    .split_ascii_whitespace()
++                    .chain(page.as_str().split_ascii_whitespace())
++                    .any(|word| word.starts_with(term))
++                    || row.split_ascii_whitespace().any(|label| {
++                        label
++                            .as_bytes()
++                            .get(..term.len())
++                            .is_some_and(|s| s.eq_ignore_ascii_case(term.as_bytes()))
++                    })
++            });
++            matches.then_some(row)
++        })
++    }
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
++pub enum Speed {
++    Slow,
++    #[default]
++    Normal,
++    Fast,
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum SettingsAction {
++    Page(SettingsPage),
++    Search,
++    ClearSearch,
++    Dark(bool),
++    Accent(u8),
++    Corners(i32),
++    Wallpaper(u8),
++    Speed(Speed),
++    InvertX,
++    InvertY,
++    RightHand(bool),
++    ResetMouse,
++    Icons,
++    SearchButton,
++    Center(bool),
++    Twelve(bool),
++    Date,
++    Seconds,
++    Hotkeys,
++    Reset,
++    Open(App),
++}
++
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub struct Preferences {
++    pub page: SettingsPage,
++    pub searching: bool,
++    pub query: Text<24>,
++    pub speed: Speed,
++    pub invert_x: bool,
++    pub invert_y: bool,
++    pub right_primary: bool,
++    pub desktop_icons: bool,
++    pub show_search: bool,
++    pub centered: bool,
++    pub use_12_hours: bool,
++    pub show_date: bool,
++    pub show_seconds: bool,
++    pub hotkeys: bool,
++    pub corners: i32,
++    pub palette: u8,
++    remainder: (i32, i32),
++}
++
++impl Default for Preferences {
++    fn default() -> Self {
++        Self {
++            page: SettingsPage::Home,
++            searching: false,
++            query: Text::new(),
++            speed: Speed::Normal,
++            invert_x: false,
++            invert_y: false,
++            right_primary: false,
++            desktop_icons: true,
++            show_search: true,
++            centered: true,
++            use_12_hours: false,
++            show_date: true,
++            show_seconds: false,
++            hotkeys: true,
++            corners: 8,
++            palette: 1,
++            remainder: (0, 0),
++        }
++    }
++}
++
++impl Preferences {
++    pub fn navigate(&mut self, page: SettingsPage) {
++        self.page = page;
++        self.searching = false;
++        self.query.clear();
++    }
++
++    /// Apply to signed PS/2 deltas before constraining the pointer to the display.
++    /// Save both half pixels so moving one count at a time always works on Slow.
++    pub fn motion(&mut self, dx: i32, dy: i32) -> (i32, i32) {
++        let scale = match self.speed {
++            Speed::Slow => 1,
++            Speed::Normal => 2,
++            Speed::Fast => 4,
++        };
++        let axis = |v: i32, mirror: bool, rem: &mut i32| {
++            let scaled = v
++                .saturating_mul(if mirror { -scale } else { scale })
++                .saturating_add(*rem);
++            *rem = scaled % 2;
++            scaled / 2
++        };
++        (
++            axis(dx, self.invert_x, &mut self.remainder.0),
++            axis(dy, self.invert_y, &mut self.remainder.1),
++        )
++    }
++
++    /// Absolute tablets already report a display position. Their speed belongs
++    /// to the host. Mirror around the last pixel so the full area stays reachable.
++    pub fn absolute(&self, x: i32, y: i32) -> (i32, i32) {
++        let x = x.clamp(0, 1151);
++        let y = y.clamp(0, 719);
++        (
++            if self.invert_x { 1151 - x } else { x },
++            if self.invert_y { 719 - y } else { y },
++        )
++    }
++
++    pub fn buttons(&self, left: bool, right: bool) -> (bool, bool) {
++        if self.right_primary {
++            (right, left)
++        } else {
++            (left, right)
++        }
++    }
++
++    pub fn reset_mouse(&mut self) {
++        self.speed = Speed::Normal;
++        self.invert_x = false;
++        self.invert_y = false;
++        self.right_primary = false;
++        self.remainder = (0, 0);
++    }
++
++    // src/pages/themes.rs::THEMES, ordered as in the hosted palette chooser.
++    pub fn accent(&self, dark: bool) -> u32 {
++        const COLORS: [(u32, u32); 8] = [
++            (0x78baff, 0x1265b8),
++            (0x5adedf, 0x006a83),
++            (0x55e6bd, 0x006e52),
++            (0xacdb72, 0x487300),
++            (0xf9d363, 0x895f00),
++            (0xffb05f, 0xa84b00),
++            (0xff8a82, 0xb03b33),
++            (0xfb89c2, 0xa02c6a),
++        ];
++        let color = COLORS[usize::from(self.palette) % 8];
++        if dark { color.0 } else { color.1 }
++    }
++}
++
++impl Session {
++    /// Apply a control immediately. As in ShellWiz, clicking Settings behind
++    /// another window also raises it. App contents stay intact during a reset.
++    pub fn apply_setting(&mut self, action: SettingsAction) {
++        use SettingsAction as A;
++        self.open(App::Settings);
++        let p = &mut self.preferences;
++        match action {
++            A::Page(page) => p.navigate(page),
++            A::Search => p.searching = true,
++            A::ClearSearch => {
++                p.query.clear();
++                p.searching = false;
++            }
++            A::Dark(mode) => self.dark = mode,
++            A::Accent(i) if i < 8 => p.palette = i,
++            A::Corners(n) if matches!(n, 0 | 4 | 8) => p.corners = n,
++            A::Wallpaper(i) if i < 3 => self.wallpaper = i,
++            A::Speed(speed) => {
++                p.speed = speed;
++                p.remainder = (0, 0);
++            }
++            A::InvertX => {
++                p.invert_x = !p.invert_x;
++                p.remainder.0 = 0;
++            }
++            A::InvertY => {
++                p.invert_y = !p.invert_y;
++                p.remainder.1 = 0;
++            }
++            A::RightHand(right) => p.right_primary = right,
++            A::ResetMouse => p.reset_mouse(),
++            A::Icons => p.desktop_icons = !p.desktop_icons,
++            A::SearchButton => p.show_search = !p.show_search,
++            A::Center(value) => p.centered = value,
++            A::Twelve(value) => p.use_12_hours = value,
++            A::Date => p.show_date = !p.show_date,
++            A::Seconds => p.show_seconds = !p.show_seconds,
++            A::Hotkeys => p.hotkeys = !p.hotkeys,
++            A::Reset => {
++                *p = Preferences::default();
++                self.dark = true;
++                self.wallpaper = 0;
++            }
++            A::Open(app) => self.open(app),
++            _ => {}
++        }
++    }
++
++    pub(crate) fn settings_key(&mut self, key: u8) {
++        use SettingsAction as A;
++        use SettingsPage as P;
++        let p = &mut self.preferences;
++        if p.searching {
++            match key {
++                27 => self.apply_setting(A::ClearSearch),
++                13 | 10 => {
++                    if let Some(page) = PAGES
++                        .into_iter()
++                        .find(|page| page.find(p.query.as_str()).is_some())
++                    {
++                        p.navigate(page);
++                    }
++                }
++                _ => p.query.edit(key),
++            }
++            return;
++        }
++        let action = match key.to_ascii_lowercase() {
++            27 => A::Page(P::Home),
++            b'/' => A::Search,
++            b'1'..=b'3' => A::Wallpaper(key - b'1'),
++            b' ' | b'd' => A::Dark(!self.dark),
++            b'm' => A::Page(P::Mouse),
++            b't' => A::Page(P::Themes),
++            b'k' => A::Page(P::Shortcuts),
++            b'w' => A::Page(P::Desktop),
++            b'b' => A::Page(P::Taskbar),
++            b'h' => A::Page(P::Clock),
++            b'a' => A::Page(P::About),
++            b'x' if p.page == P::Mouse => A::InvertX,
++            b'y' if p.page == P::Mouse => A::InvertY,
++            b'r' if p.page == P::Mouse => A::ResetMouse,
++            b'l' if p.page == P::Mouse => A::RightHand(!p.right_primary),
++            b'-' if p.page == P::Mouse => A::Speed(Speed::Slow),
++            b'=' if p.page == P::Mouse => A::Speed(Speed::Normal),
++            b'+' if p.page == P::Mouse => A::Speed(Speed::Fast),
++            0x80 | 0x82 => A::Page(PAGES[(p.page as usize + PAGES.len() - 1) % PAGES.len()]),
++            0x81 | 0x83 | 9 => A::Page(PAGES[(p.page as usize + 1) % PAGES.len()]),
++            _ => return,
++        };
++        self.apply_setting(action);
 +    }
 +}
 diff --git a/freestanding/src/text.rs b/freestanding/src/text.rs
@@ -911,10 +1371,10 @@ index 0000000..8fc13cc
 +}
 diff --git a/freestanding/tests/session.rs b/freestanding/tests/session.rs
 new file mode 100644
-index 0000000..33cfe1e
+index 0000000..1fd240e
 --- /dev/null
 +++ b/freestanding/tests/session.rs
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,199 @@
 +use shellwiz_session::{APPS, App, Session, Text, WIDTH, WORK_HEIGHT};
 +use std::fmt::Write;
 +
@@ -935,8 +1395,9 @@ index 0000000..33cfe1e
 +        assert_eq!(s.visible().filter(|a| *a == app).count(), 1);
 +    }
 +    assert_eq!(s.visible().collect::<Vec<_>>(), APPS);
++    s.open(App::Notes);
 +    s.taskbar(App::Notes);
-+    assert_eq!(s.focused(), Some(App::Settings));
++    assert_eq!(s.focused(), Some(App::Applications));
 +    assert!(s.window(App::Notes).minimized);
 +    s.taskbar(App::Notes);
 +    s.taskbar(App::Terminal);
@@ -986,12 +1447,12 @@ index 0000000..33cfe1e
 +#[test]
 +fn start_filters_wraps_and_keeps_the_editor_input_private() {
 +    let mut s = Session::new();
-+    s.open(App::Notes);
++    s.open(App::Terminal);
 +    type_text(&mut s, "project");
 +    s.key(0x84);
 +    assert!(s.start);
 +    s.key(0x82);
-+    assert_eq!(APPS[s.selected], App::Notes);
++    assert_eq!(APPS[s.selected], App::Applications);
 +    s.key(0x83);
 +    assert_eq!(APPS[s.selected], App::Welcome);
 +    type_text(&mut s, "calculator");
@@ -999,13 +1460,19 @@ index 0000000..33cfe1e
 +    s.key(13);
 +    assert_eq!(s.focused(), Some(App::Calculator));
 +    assert!(!s.start && s.search.is_empty());
-+    assert_eq!(s.notes.as_str(), "project");
++    assert_eq!(s.terminal.input.as_str(), "project");
 +    for (query, expected) in [
 +        ("TeRmiNal", App::Terminal),
 +        ("command pro", App::Terminal),
 +        ("calcualtor", App::Calculator),
 +        ("wallpaper", App::Settings),
++        ("macos", App::Applications),
++        ("windows", App::Applications),
++        ("linux", App::Applications),
 +        ("text ed", App::Notes),
++        ("notes", App::Notes),
++        ("notepad", App::Notes),
++        ("notewiz", App::Notes),
 +        ("si", App::About),
 +    ] {
 +        s.start_search();
@@ -1027,7 +1494,7 @@ index 0000000..33cfe1e
 +}
 +
 +#[test]
-+fn terminal_and_notes_are_independent_bounded_fields() {
++fn terminal_and_text_fields_are_bounded() {
 +    let mut s = Session::new();
 +    s.key(0x87);
 +    type_text(&mut s, "statux");
@@ -1045,16 +1512,6 @@ index 0000000..33cfe1e
 +    assert_eq!(s.terminal.input.len(), 68);
 +    s.key(27);
 +    assert!(s.terminal.input.is_empty());
-+    s.open(App::Notes);
-+    type_text(&mut s, "one\rtwo!");
-+    s.key(8);
-+    s.close(App::Notes);
-+    s.open(App::Notes);
-+    assert_eq!(s.notes.as_str(), "one\ntwo");
-+    for _ in 0..720 {
-+        s.key(b'x');
-+    }
-+    assert_eq!(s.notes.len(), 680);
 +    assert_eq!(s.terminal.output.as_str(), "status ok\n");
 +    let mut limited = Text::<3>::new();
 +    assert!(!limited.push_str("abcd"));
@@ -1117,9 +1574,188 @@ index 0000000..33cfe1e
 +        assert_eq!(s.calculator.result.as_str(), "Error", "{input}");
 +    }
 +}
+diff --git a/freestanding/tests/settings.rs b/freestanding/tests/settings.rs
+new file mode 100644
+index 0000000..43a2266
+--- /dev/null
++++ b/freestanding/tests/settings.rs
+@@ -0,0 +1,173 @@
++use shellwiz_session::{
++    App, PAGES, Preferences, Session, SettingsAction as A, SettingsPage as P, Speed,
++};
++
++fn keys(s: &mut Session, text: &str) {
++    for key in text.bytes() {
++        assert!(!s.key(key));
++    }
++}
++
++#[test]
++fn start_and_settings_find_the_same_options() {
++    let mut s = Session::new();
++    for (query, expected) in [
++        ("invert y", P::Mouse),
++        ("reverse horizontal", P::Mouse),
++        ("pointer speed", P::Mouse),
++        ("window corners", P::Themes),
++        ("keyboard", P::Shortcuts),
++        ("clock", P::Clock),
++        ("taskbar search", P::Taskbar),
++        ("wallpaper", P::Desktop),
++        ("architecture", P::About),
++    ] {
++        s.start_search();
++        keys(&mut s, query);
++        assert!(s.matches(App::Settings), "{query}");
++        s.key(13);
++        assert_eq!(s.focused(), Some(App::Settings), "{query}");
++        assert_eq!(s.preferences.page, expected, "{query}");
++        s.key(0x89);
++        assert_eq!(s.preferences.page, P::Home);
++        s.key(b'/');
++        keys(&mut s, query);
++        assert!(s.preferences.searching);
++        s.key(13);
++        assert_eq!(s.preferences.page, expected, "{query}");
++        assert!(!s.preferences.searching);
++        assert!(s.preferences.query.is_empty());
++    }
++    s.key(b'/');
++    keys(&mut s, "unknown option");
++    s.key(13);
++    assert!(s.preferences.searching);
++    s.key(27);
++    assert!(!s.preferences.searching);
++    s.key(27);
++    for destination in PAGES.into_iter().skip(1).chain([P::Home]) {
++        s.key(0x83);
++        assert_eq!(s.preferences.page, destination);
++    }
++    s.key(0x82);
++    assert_eq!(s.preferences.page, P::About);
++}
++
++#[test]
++fn relative_motion_retains_single_counts_and_resets_fraction_per_axis() {
++    let mut s = Session::new();
++    let p = &mut s.preferences;
++    assert_eq!(p.motion(81, -32), (81, -32));
++    s.apply_setting(A::Speed(Speed::Slow));
++    assert_eq!(s.preferences.motion(-1, 1), (0, 0));
++    assert_eq!(s.preferences.motion(-1, 1), (-1, 1));
++    assert_eq!(s.preferences.motion(1, 1), (0, 0));
++    s.apply_setting(A::InvertX);
++    assert_eq!(s.preferences.motion(1, 1), (0, 1));
++    assert_eq!(s.preferences.motion(1, 0), (-1, 0));
++    s.apply_setting(A::InvertY);
++    s.apply_setting(A::Speed(Speed::Fast));
++    assert_eq!(s.preferences.motion(4, -3), (-8, 6));
++    s.apply_setting(A::Speed(Speed::Normal));
++    assert_eq!(s.preferences.motion(4, -3), (-4, 3));
++    s.apply_setting(A::ResetMouse);
++    assert_eq!(s.preferences.motion(4, -3), (4, -3));
++}
++
++#[test]
++fn position_and_button_transformations_can_be_reversed_without_the_mouse() {
++    let mut s = Session::new();
++    s.key(0x89);
++    keys(&mut s, "m");
++    assert_eq!(s.preferences.page, P::Mouse);
++    for (key, expected) in [
++        (b'x', (1151, 0)),
++        (b'y', (1151, 719)),
++        (b'x', (0, 719)),
++        (b'y', (0, 0)),
++    ] {
++        s.key(key);
++        assert_eq!(s.preferences.absolute(0, 0), expected);
++        assert_eq!(s.preferences.absolute(expected.0, expected.1), (0, 0));
++    }
++    keys(&mut s, "xy+l");
++    assert_eq!(s.preferences.absolute(1151, 719), (0, 0));
++    assert_eq!(s.preferences.absolute(i32::MAX, i32::MIN), (0, 719));
++    assert_eq!(s.preferences.motion(12, -5), (-24, 10));
++    assert_eq!(s.preferences.buttons(false, true), (true, false));
++    assert_eq!(s.preferences.buttons(true, false), (false, true));
++    s.key(0x89);
++    keys(&mut s, "mr");
++    assert_eq!(s.preferences.absolute(501, 614), (501, 614));
++    assert_eq!(s.preferences.motion(12, -5), (12, -5));
++    assert_eq!(s.preferences.buttons(false, true), (false, true));
++    assert_eq!(s.preferences.page, P::Mouse);
++}
++
++#[test]
++fn settings_apply_now_and_reset_without_touching_open_work() {
++    let mut s = Session::new();
++    let initial = s.preferences.clone();
++    s.open(App::Terminal);
++    keys(&mut s, "status");
++    for action in [
++        A::Dark(false),
++        A::Wallpaper(2),
++        A::Accent(6),
++        A::Corners(0),
++        A::Icons,
++        A::SearchButton,
++        A::Center(false),
++        A::Twelve(true),
++        A::Seconds,
++        A::Date,
++        A::Hotkeys,
++    ] {
++        s.apply_setting(action);
++    }
++    let p = &s.preferences;
++    assert!(!s.dark && s.wallpaper == 2);
++    assert_ne!(p.accent(true), initial.accent(true));
++    assert_ne!(p.accent(false), initial.accent(false));
++    assert_eq!(p.corners, 0);
++    assert!(!p.desktop_icons && !p.centered && !p.show_search);
++    assert!(p.use_12_hours && p.show_seconds && !p.show_date);
++    assert!(!p.hotkeys);
++    for key in 0x86..=0x88 {
++        s.key(key);
++    }
++    assert_eq!(s.focused(), Some(App::Settings));
++    s.apply_setting(A::Open(App::Applications));
++    assert_eq!(s.focused(), Some(App::Applications));
++    s.key(0x89);
++    assert_eq!(s.focused(), Some(App::Settings));
++    for action in [A::Corners(20), A::Wallpaper(255), A::Accent(37)] {
++        s.apply_setting(action);
++    }
++    assert_eq!(s.preferences.corners, 0);
++    assert_eq!(s.preferences.palette, 6);
++    assert_eq!(s.wallpaper, 2);
++    s.apply_setting(A::Reset);
++    assert_eq!(s.preferences, Preferences::default());
++    assert!(s.dark && s.wallpaper == 0);
++    assert_eq!(s.terminal.input.as_str(), "status");
++    s.key(0x88);
++    assert_eq!(s.focused(), Some(App::Calculator));
++}
++
++#[test]
++fn applications_and_notewiz_have_their_own_slots() {
++    let mut s = Session::new();
++    assert_eq!(App::Notes.title(), "NoteWiz");
++    assert_eq!(App::Applications.index(), 6);
++    for (app, frame) in [
++        (App::Notes, (133, 50, 886, 560)),
++        (App::Applications, (234, 90, 684, 470)),
++        (App::Settings, (160, 46, 832, 568)),
++    ] {
++        let w = s.window(app);
++        assert_eq!((w.x, w.y, w.w, w.h), frame);
++        s.open(app);
++        assert_eq!(s.focused(), Some(app));
++    }
++}
 diff --git a/freestanding/tests/surfaces/mod.rs b/freestanding/tests/surfaces/mod.rs
 new file mode 100644
-index 0000000..a5cde08
+index 0000000..c37b798
 --- /dev/null
 +++ b/freestanding/tests/surfaces/mod.rs
 @@ -0,0 +1,75 @@
@@ -1137,7 +1773,7 @@ index 0000000..a5cde08
 +        ("terminalz", App::Terminal, ""),
 +        ("termiNal", App::Terminal, ""),
 +        ("termial", App::Terminal, ""),
-+        ("notsa", App::Notes, ""),
++        ("notweiz", App::Notes, ""),
 +        ("about", App::Notes, ""),
 +        ("command pro", App::Terminal, "command prompt"),
 +        ("theme", App::Settings, "theme wallpaper"),

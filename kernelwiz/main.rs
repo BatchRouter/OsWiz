@@ -7,6 +7,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(feature = "desktop")]
 mod devices;
 #[cfg(feature = "desktop")]
+mod process;
+#[cfg(feature = "desktop")]
 mod session;
 use kernelwiz::{Abi, Call, PAGE, elf_text, span};
 
@@ -98,6 +100,10 @@ extern "C" fn dispatch(f: &mut Frame) -> u64 {
         Abi::Linux
     };
     CALLS.fetch_add(1, Ordering::Relaxed);
+    #[cfg(feature = "desktop")]
+    if process::active() {
+        return process::service(f);
+    }
     #[cfg(feature = "desktop")]
     if session::active() {
         return session::service(f);
@@ -214,7 +220,7 @@ extern "C" fn kmain() -> ! {
     }
     line!("OsWiz  /  KernelWiz 0.1.0  /  x86-64");
     #[cfg(feature = "desktop")]
-    line!("Standalone kernel   |   ShellWiz desktop   |   one CPU");
+    line!("Standalone kernel   |   lab desktop   |   one CPU");
     #[cfg(not(feature = "desktop"))]
     line!("Standalone kernel   |   serial lab   |   one CPU");
     if !suite() {

@@ -3,6 +3,8 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
+mod tablet;
+
 const WIDTH: usize = 1152;
 const HEIGHT: usize = 720;
 const VIDEO: usize = 0x4000_0000;
@@ -19,6 +21,12 @@ pub enum Event {
     Mouse {
         dx: i32,
         dy: i32,
+        left: bool,
+        right: bool,
+    },
+    Absolute {
+        x: i32,
+        y: i32,
         left: bool,
         right: bool,
     },
@@ -191,6 +199,11 @@ fn enable_input() -> bool {
     }
     MODIFIERS.store(0, Ordering::Relaxed);
     MOUSE_PACKET.store(0, Ordering::Relaxed);
+    // Let QEMU use absolute coordinates when its modern VirtIO tablet is present.
+    // Keep the keyboard on the i8042 in either mode.
+    if tablet::init() {
+        return true;
+    }
     // Defaults restore the standard three-byte packet format. Enable streaming.
     for cmd in [0xf6, 0xf4] {
         if !controller_write(STATUS, 0xd4)
@@ -205,6 +218,10 @@ fn enable_input() -> bool {
 
 pub fn init() -> bool {
     enable_video() && enable_input()
+}
+
+pub fn absolute_pointer() -> bool {
+    tablet::active()
 }
 
 fn keyboard(byte: u8) -> Option<Event> {
@@ -252,6 +269,7 @@ fn keyboard(byte: u8) -> Option<Event> {
         0x39 => b' ',
         0x3e if alt => 0x8a,
         0x3b..=0x3e => 0x86 + (code - 0x3b),
+        0x53 if extended => 127,
         0x4b => 0x80,
         0x4d => 0x81,
         0x48 => 0x82,
@@ -322,16 +340,18 @@ pub fn poll() -> Option<Event> {
             break;
         }
         let data = in8(DATA);
-        let event = if status & 0x20 != 0 {
+        let event = if status & 0x20 == 0 {
+            keyboard(data)
+        } else if !absolute_pointer() {
             mouse(data)
         } else {
-            keyboard(data)
+            None
         };
         if event.is_some() {
             return event;
         }
     }
-    None
+    tablet::poll()
 }
 
 fn cmos(index: u8) -> u8 {

@@ -15,7 +15,22 @@ fn main() {
         "cargo:rustc-link-arg-bin=kernelwiz=-T{}",
         base.join("kernel.ld").display()
     );
-    for name in ["linux", "darwin", "protect", "winentry"] {
+    if env::var_os("CARGO_FEATURE_DESKTOP").is_some() {
+        println!("cargo:rerun-if-env-changed=OSWIZ_APPS");
+        if let Some(dir) = env::var_os("OSWIZ_APPS") {
+            println!("cargo:rerun-if-changed={}", PathBuf::from(dir).display());
+        }
+    }
+    for name in [
+        "bridge",
+        "isolation",
+        "exception",
+        "spin",
+        "linux",
+        "darwin",
+        "protect",
+        "winentry",
+    ] {
         let obj = out.join(format!("{name}.o"));
         let src = base.join("probes").join(format!("{name}.S"));
         assert!(
