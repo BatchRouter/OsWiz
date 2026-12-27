@@ -26,11 +26,16 @@ tool="$PWD/out/mac-host/oswiz-mac"
 image="/absolute/path/to/Restore.ipsw"
 vm="/absolute/path/to/new/OsWiz.vm"
 
+"$tool" capabilities
 "$tool" inspect "$image"
 ```
 
 The build produces a locally signed executable with only the
 [virtualization entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.virtualization).
+The capabilities command calls [VZVirtualMachine.isSupported](https://developer.apple.com/documentation/virtualization/vzvirtualmachine/issupported)
+before starting AppKit. It prints `virtualization=supported` with exit 0 or
+`virtualization=unavailable` with exit 3. Other errors exit 1. This checks
+general virtualization support. Inspect the specific image separately.
 The inspect command uses [Apple's restore image API](https://developer.apple.com/documentation/virtualization/vzmacosrestoreimage)
 to find a supported hardware model and resource limits. It creates no VM.
 It complements the [portable digest check](../README.md#inspect-the-restore-image-offline).
@@ -79,17 +84,28 @@ reformats an existing disk. There is no snapshot or saved-RAM support.
 
 ```sh
 bash media/macos/host/test.sh
+# Require native Swift execution even on Linux.
+REQUIRE_SWIFT=1 bash media/macos/host/test.sh
 ```
 
-On Linux the script checks the entitlement and the unsupported-host guard.
-On Apple silicon it also builds, verifies the signature and checks malformed
-arguments, missing or linked media, a synthetic invalid IPSW and an incomplete
-bundle. No test supplies a valid OS image or starts a VM.
+With Swift installed, the script parses all production Swift files and
+compiles and runs the same command parser, file validation, bundle locking
+and identity storage used by the Mac app. The tests use temporary synthetic
+files and a one-byte disk sentinel to verify overwrite refusal. No test
+supplies a valid OS image or starts a VM.
 
-On the development PC, the shell checks passed under Ubuntu 24.04 WSL2 and
-tree-sitter-swift parsed both Swift files. This is syntax evidence only.
-The macOS SDK build, signing, actual restore and guest interaction remain
-unverified. On a Mac, check the guest version using `sw_vers`, confirm
+On Linux without Swift the script reports the skip and checks only the
+entitlement and unsupported-host guard unless `REQUIRE_SWIFT=1` is set.
+On Apple silicon the script also builds the app, verifies its signature,
+checks invalid arguments and probes host capability. Hosts without
+virtualization stop there. This includes [GitHub-hosted arm64 Mac runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners),
+which don't support nested virtualization. A capable Mac also exercises
+framework rejection of an invalid IPSW and refusal to boot a partial bundle.
+
+The portable suite and Linux guard passed under Ubuntu 24.04 x86-64 WSL2
+using Swift 6.0.3 in Swift 5 language mode. The full Mac sources passed
+Swift frontend parsing. The macOS SDK type check, signing, actual restore
+and guest interaction remain unverified. On a Mac, check the guest version using `sw_vers`, confirm
 keyboard and pointer input, verify a second boot fails while the first
 process holds the lock, then shut down and boot again to confirm persistence.
 Apple's [Virtualization sample](https://developer.apple.com/documentation/virtualization/running-macos-in-a-virtual-machine-on-apple-silicon)

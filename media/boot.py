@@ -39,7 +39,27 @@ def machine(qemu, iso, link=None, headless=False, mac_link=None):
     return cmd
 
 
-def verify(lines):
+HANDOFF = [
+    "KW_DISPLAY_FRAME bytes=3317760",
+    "KW_DESKTOP_UEFI_START",
+    "KW_OVMF_RESET slot=2 cs=f000 rip=fff0 bytes=4194304",
+    "KW_OVMF_PROTECTED first_write=0x80b000",
+    "KW_OVMF_LONG cr3=0x800000",
+    "KW_OVMF_PLATFORM pci=0x1237 pic=masked apic=0xfee000f0",
+    "KW_OVMF_CONFIG signature=QEMU revision=1 files=0 cpus=1",
+    "KW_OVMF_CPU present=0 next_selector=1",
+    "KW_DESKTOP_UEFI_RESUME",
+]
+
+
+def verify(lines, probe=False):
+    if probe:
+        handoff = [line for line in lines if line.startswith(("KW_DISPLAY_FRAME", "KW_OVMF_", "KW_DESKTOP_UEFI"))]
+        if handoff != HANDOFF:
+            raise RuntimeError("Unexpected or incomplete firmware handoff")
+        desktop = next((i for i, line in enumerate(lines) if "KWL_MAPPED ShellWiz Desktop" in line), -1)
+        if lines.index(HANDOFF[-1]) >= desktop:
+            raise RuntimeError("Expected the firmware handoff before the desktop mapped")
     order = iter(lines)
     for marker in MARKERS:
         if not any(marker in line for line in order):
@@ -62,7 +82,13 @@ def attach(vm, name, link, display, preview, failures):
                 vm.terminate()
 
 
-def run(iso, display=None, check=False, mac=None, setup=None):
+def run(iso, display=None, check=False, mac=None, setup=None, probe=False):
+    if probe:
+        if display or mac or setup:
+            raise ValueError("The UEFI discovery lab has no companion guests")
+        from uefi import require_backend
+        require_backend(subprocess.check_output([os.environ.get("QEMU", "qemu-system-x86_64"), "--version"],
+                                                text=True, timeout=15))
     if (display or mac or setup) and sys.platform != "linux":
         raise ValueError("Use Linux for the companion sockets")
     if (display and setup) or (check and (display or mac or setup)):
@@ -99,7 +125,7 @@ def run(iso, display=None, check=False, mac=None, setup=None):
                                                "KERNELWIZ_PANIC", "Kernel panic", "SVM_REJECT")):
                         raise RuntimeError("Guest failed during startup")
                     if check and "KWL_DESKTOP_DONE" in line:
-                        verify(lines)
+                        verify(lines, probe)
                         print("Verified the KernelWiz boot order, display, desktop and taskbar.")
                         return
                     if preview and line == "KWL_DESKTOP_INIT":
@@ -147,7 +173,10 @@ if __name__ == "__main__":
     mac.add_argument("--macos-socket", type=Path, help="Private SSH-forwarded VNC socket for the Mac guest")
     parser.add_argument("--windows-sha256", help="Expected digest of the original Windows ISO")
     parser.add_argument("--ovmf", type=Path, help="Directory holding the OVMF firmware pair")
+    parser.add_argument("--uefi-probe", action="store_true", help="Require the two-slot desktop firmware probe")
     args = parser.parse_args()
+    if args.uefi_probe and (args.macos_ssh or args.windows_socket or args.setup_preview or args.macos_socket):
+        parser.error("Use --uefi-probe alone or with --check")
     if args.setup_preview != bool(args.windows_sha256) or args.setup_preview != bool(args.ovmf):
         parser.error("Use --setup-preview, --windows-sha256 and --ovmf together")
     if os.name == "posix":
@@ -161,6 +190,6 @@ if __name__ == "__main__":
             with forward_screen(*args.macos_ssh) as (sock, _):
                 run(args.iso, args.windows_socket, False, sock, config)
         else:
-            run(args.iso, args.windows_socket, args.check, args.macos_socket, config)
-    except (OSError, RuntimeError, ValueError) as exc:
+            run(args.iso, args.windows_socket, args.check, args.macos_socket, config, args.uefi_probe)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))

@@ -1,6 +1,10 @@
 //! Experimental one-CPU monitor for trusted payloads in a disposable QEMU TCG VM.
 //! No host devices, real disks, real profiles or untrusted guest input.
+#[cfg(any(not(feature = "svm-media"), feature = "svm-uefi"))]
+mod duo;
 mod linux;
+#[cfg(not(feature = "svm-media"))]
+mod pair;
 mod projection;
 use super::Serial;
 #[cfg(feature = "svm-media")]
@@ -25,8 +29,7 @@ unsafe extern "C" {
 const M: usize = 1 << 20;
 const MEDIA: bool = cfg!(feature = "svm-media");
 const CONTROL: usize = if MEDIA { 384 * M } else { 96 * M };
-const IOPM: usize = CONTROL + 0x2000;
-const ROOT: usize = CONTROL + 0x5000;
+const CTL_BYTES: usize = 0xc000;
 const RAM: usize = if MEDIA { 512 * M } else { 128 * M };
 const LIMIT: usize = if MEDIA { 1472 * M } else { 256 * M };
 const START: usize = 0x100000;
@@ -87,6 +90,9 @@ fn dword(dst: &mut [u8], p: usize, v: u32) {
 struct Machine {
     ctl: &'static mut [u8],
     regs: [u64; 14],
+    control: usize,
+    backing: usize,
+    asid: u32,
 }
 impl Machine {
     fn reset(&mut self, entry: usize, linux: bool) {
@@ -99,7 +105,8 @@ impl Machine {
             0xc,
             VMRUN | SHUTDOWN | IOIO | if linux { 0 } else { HLT },
         );
-        qword(c, 0x40, IOPM as u64);
+        let root = self.control + 0x5000;
+        qword(c, 0x40, (self.control + 0x2000) as u64);
         c[0x2000..0x5000].fill(0xff);
         if linux {
             // The disposable L0 PIC, PIT and CMOS are lent to this trusted guest.
@@ -110,17 +117,17 @@ impl Machine {
                 c[0x2000 + port / 8] &= !(1 << (port % 8));
             }
         }
-        dword(c, 0x58, 1);
+        dword(c, 0x58, self.asid);
         c[0x5c] = 1; // Flush old ASIDs for each fresh guest.
         qword(c, 0x90, 1);
-        qword(c, 0xb0, ROOT as u64);
-        qword(c, 0x5000, (ROOT + 4096) as u64 | 7);
-        qword(c, 0x6000, (ROOT + 8192) as u64 | 7);
+        qword(c, 0xb0, root as u64);
+        qword(c, 0x5000, (root + 4096) as u64 | 7);
+        qword(c, 0x6000, (root + 8192) as u64 | 7);
         if MEDIA {
-            qword(c, 0x6008, (ROOT + 12288) as u64 | 7);
+            qword(c, 0x6008, (root + 12288) as u64 | 7);
         }
         for i in 0..LIMIT / (2 * M) {
-            qword(c, 0x7000 + i * 8, (RAM + i * 2 * M) as u64 | 0x87);
+            qword(c, 0x7000 + i * 8, (self.backing + i * 2 * M) as u64 | 0x87);
         }
         for off in [0x400, 0x410, 0x420, 0x430, 0x440, 0x450] {
             dword(c, off, if off == 0x410 { 0xa9b0010 } else { 0xc930018 });
@@ -143,7 +150,7 @@ impl Machine {
     fn enter(&mut self) -> u64 {
         // SAFETY: the aligned control pages and private backing were reserved at boot.
         // Firmware, I/O and saved CPU state are limited to this one disposable test.
-        unsafe { svm_enter(CONTROL, self.regs.as_mut_ptr()) };
+        unsafe { svm_enter(self.control, self.regs.as_mut_ptr()) };
         self.ctl[0x5c] = 0;
         get(self.ctl, EXIT)
     }
@@ -241,11 +248,17 @@ pub(super) fn run(info: usize) -> bool {
     }
     // SAFETY: each loader checked contiguous boot RAM and placed its module
     // below CONTROL. Both disjoint regions use the supervisor-only NX alias.
-    let ctl = unsafe { slice::from_raw_parts_mut((2048 * M + CONTROL) as *mut u8, 0x9000) };
+    let ctl = unsafe { slice::from_raw_parts_mut((2048 * M + CONTROL) as *mut u8, CTL_BYTES) };
     let ram = unsafe { slice::from_raw_parts_mut((2048 * M + RAM) as *mut u8, LIMIT) };
     set_msr(0xc0000080, msr(0xc0000080) | 1 << 12);
     set_msr(0xc0010117, (CONTROL + 4096) as u64);
-    let mut vm = Machine { ctl, regs: [0; 14] };
+    let mut vm = Machine {
+        ctl,
+        regs: [0; 14],
+        control: CONTROL,
+        backing: RAM,
+        asid: 1,
+    };
     if !vm.probe(ram) {
         line!("SVM_PROBE_FAILED");
         return false;
@@ -255,5 +268,9 @@ pub(super) fn run(info: usize) -> bool {
     }
     ram[START..START + 16].fill(0);
     Machine::tables(ram);
+    #[cfg(not(feature = "svm-media"))]
+    if matches!(file[7], 5 | 6) {
+        return pair::boot(vm, ram, file);
+    }
     linux::boot(&mut vm, ram, file)
 }

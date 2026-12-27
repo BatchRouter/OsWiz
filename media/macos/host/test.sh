@@ -11,8 +11,22 @@ assert plistlib.loads(Path("Virtualization.entitlements").read_bytes()) == {
 }
 PY
 
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+if command -v swiftc >/dev/null; then
+    swiftc -frontend -parse -swift-version 5 Portable.swift Bundle.swift Host.swift
+    swiftc -swift-version 5 -parse-as-library -module-cache-path "$scratch/modules" \
+        Portable.swift PortableTests.swift -o "$scratch/portable-tests"
+    "$scratch/portable-tests"
+elif [[ ${REQUIRE_SWIFT:-0} == 1 || $(uname -s) == Darwin ]]; then
+    echo 'Swift compiler required for native checks.' >&2
+    exit 1
+else
+    echo 'Swift compiler absent. Skipping portable Swift tests.'
+fi
+
 if [[ $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
-    if bash build.sh /unavailable 2>&1; then
+    if bash build.sh "$scratch/unavailable" 2>&1; then
         echo 'Unexpectedly accepted a non-Mac host.' >&2
         exit 1
     else
@@ -22,8 +36,6 @@ if [[ $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
     exit 0
 fi
 
-scratch=$(mktemp -d)
-trap 'rm -rf -- "$scratch"' EXIT
 bash build.sh "$scratch/bin"
 bin="$scratch/bin/oswiz-mac"
 expect_failure() {
@@ -32,6 +44,8 @@ expect_failure() {
     if "$bin" "$@" >"$scratch/log" 2>&1; then
         echo 'Unexpected success.' >&2
         exit 1
+    else
+        [[ $? == 1 ]]
     fi
     grep -F "$phrase" "$scratch/log"
 }
@@ -40,10 +54,15 @@ expect_failure 'nonempty regular file' inspect "$scratch/missing.ipsw"
 printf 'synthetic data' > "$scratch/fixture.ipsw"
 ln -s "$scratch/fixture.ipsw" "$scratch/link.ipsw"
 expect_failure 'nonempty regular file' inspect "$scratch/link.ipsw"
-if "$bin" inspect "$scratch/fixture.ipsw"; then
-    echo 'Unexpectedly accepted invalid media.' >&2
-    exit 1
+if "$bin" capabilities >"$scratch/capabilities"; then
+    grep -Fx 'virtualization=supported' "$scratch/capabilities"
+else
+    [[ $? == 3 ]]
+    grep -Fx 'virtualization=unavailable' "$scratch/capabilities"
+    echo 'Mac CLI checks passed. Skipping framework tests on this host.'
+    exit 0
 fi
+expect_failure 'oswiz-mac:' inspect "$scratch/fixture.ipsw"
 mkdir -m 700 "$scratch/incomplete"
 touch "$scratch/incomplete/.lock"
 expect_failure 'Installed.plist' boot "$scratch/incomplete"

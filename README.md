@@ -2,6 +2,8 @@
 
 [Bootable KernelWiz desktop CD](media/README.md) starts KernelWiz first. Its RAM-only Linux guest runs the upstream ShellWiz and FileWiz. The private builder can include a Windows DVD, an answer image and a macOS restore archive. Windows 11 Setup ran from the embedded DVD in a separate QEMU process and reached its license screen on ShellWiz. A second channel passed a simulated VNC handshake. The [Mac host helper](media/macos/host/README.md) still needs testing on Apple silicon.
 
+[Two guests under KernelWiz](docs/paired-guests.md) covers two independent Linux boots, eight cross-guest worker requests and a separate desktop test that enters UEFI in slot two and resumes the real ShellWiz environment. Firmware reaches CPU discovery. The Windows installer still needs the companion VM.
+
 [KernelWiz monitor lab](docs/monitor-lab.md) boots Linux inside a disposable KernelWiz VM using QEMU software virtualization. The [storage prototype](docs/storage-design.md) projects one folder into a read-only FAT16 volume and tests NTFS and ext4 image files. Windows Setup runs separately in QEMU.
 
 **The default viewer starts [the upstream ShellWiz desktop and 20 Wiz apps](docs/upstream-desktop.md).** These are real Linux programs in a temporary Ubuntu 24.04 environment under WSL 2. Open Settings or double-click the app shortcuts. Closing the viewer discards the session. Network and host files are unavailable to the apps.

@@ -25,3 +25,4 @@ codegen-units = 1
 desktop = []
 svm-lab = []
 svm-media = ["svm-lab"]
+svm-uefi = ["svm-media"]

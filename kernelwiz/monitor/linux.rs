@@ -1,16 +1,16 @@
 //! Trusted direct Linux boot for the TCG monitor lab. No firmware or persistent disk.
 use super::*;
 
-const IMAGE: usize = 16 * M;
+pub(super) const IMAGE: usize = 16 * M;
 const INITRD: usize = 224 * M;
-const PARAMS: usize = 0x90000;
+pub(super) const PARAMS: usize = 0x90000;
 const CMDLINE: usize = 0x20000;
 const CMD: &[u8] = b"quiet noapic nolapic nosmp acpi=off pci=off tsc=reliable clocksource=tsc no_timer_check i8042.nopnp i8042.noaux i8042.nokbd earlyprintk=serial,ttyS0,115200 console=ttyS0,115200 panic=-1 ";
 
 fn u32_at(src: &[u8], p: usize) -> usize {
     u32::from_le_bytes(src[p..p + 4].try_into().unwrap()) as usize
 }
-fn prepare(src: &[u8], ram: &mut [u8]) -> bool {
+pub(super) fn prepare(src: &[u8], ram: &mut [u8], slot: u8) -> bool {
     if src.len() < 16 {
         return false;
     }
@@ -26,7 +26,7 @@ fn prepare(src: &[u8], ram: &mut [u8]) -> bool {
         || bz[0x211] & 1 == 0
         || bz[0x236] & 1 == 0
         || !(cpio.starts_with(b"070701")
-            || (MEDIA && src[7] == 4 && cpio.starts_with(&[0x1f, 0x8b, 8])))
+            || (MEDIA && matches!(src[7], 4 | 7) && cpio.starts_with(&[0x1f, 0x8b, 8])))
     {
         return false;
     }
@@ -58,7 +58,10 @@ fn prepare(src: &[u8], ram: &mut [u8]) -> bool {
         1 => b"rdinit=/init oswiz.mode=smoke\0",
         2 => b"rdinit=/init oswiz.mode=console\0",
         3 => b"rdinit=/storage-start oswiz.mode=smoke\0",
-        4 if MEDIA => b"rdinit=/init rootfstype=ramfs oswiz.mode=desktop oswiz.link=1\0",
+        4 | 7 if MEDIA => b"rdinit=/init rootfstype=ramfs oswiz.mode=desktop oswiz.link=1\0",
+        5 if !MEDIA && slot == 1 => b"rdinit=/init oswiz.mode=pair oswiz.slot=1 nohz=off\0",
+        5 if !MEDIA && slot == 2 => b"rdinit=/init oswiz.mode=pair oswiz.slot=2 nohz=off\0",
+        6 if !MEDIA && slot == 1 => b"rdinit=/init oswiz.mode=firmware oswiz.slot=1 nohz=off\0",
         _ => return false,
     };
     let split = CMDLINE + CMD.len();
@@ -86,12 +89,25 @@ fn prepare(src: &[u8], ram: &mut [u8]) -> bool {
 }
 
 pub(super) fn boot(vm: &mut Machine, ram: &mut [u8], src: &[u8]) -> bool {
-    if !prepare(src, ram) {
+    #[cfg(feature = "svm-uefi")]
+    let (src, mut pending) = {
+        if src[7] != 7 || src.len() < 16 + duo::firmware::SIZE || !duo::supported() {
+            line!("KW_DESKTOP_UEFI_REJECT");
+            return false;
+        }
+        let (payload, flash) = src.split_at(src.len() - duo::firmware::SIZE);
+        (payload, Some(flash))
+    };
+    #[cfg(not(feature = "svm-uefi"))]
+    if src[7] == 7 {
+        return false;
+    }
+    if !prepare(src, ram, 0) {
         line!("SVM_REJECT linux image");
         return false;
     }
     #[cfg(feature = "svm-media")]
-    let mut display = if src[7] == 4 {
+    let mut display = if matches!(src[7], 4 | 7) {
         let Some(screen) = bridge::Screen::start() else {
             line!("KW_DISPLAY_REJECT");
             return false;
@@ -101,25 +117,32 @@ pub(super) fn boot(vm: &mut Machine, ram: &mut [u8], src: &[u8]) -> bool {
         None
     };
     vm.reset(IMAGE + 512, true);
+    #[cfg(feature = "svm-uefi")]
+    vm.init_fx();
     vm.regs[13] = PARAMS as u64;
-    // Only the virtual COM1 in this disposable QEMU process is forwarded.
-    // Forwarding its UART registers also preserves IRQ-driven console writes.
-    let mut lcr = 3;
-    let mut mcr = 0u8;
-    let mut line_buf = [0u8; 128];
-    let mut used = 0;
-    let mut stage = if src[7] == 3 { 0 } else { 1 };
+    let mut uart = Uart::new(src[7] == 3);
     line!("SVM_LINUX_ENTER ram_mib={} entry=0x1000200", LIMIT / M);
-    for serial in 1..=2000000u32 {
-        if vm.enter() != 0x7b {
+    // The interactive desktop polls the bridge for its entire lifetime.
+    // Keep the finite exit budget for all unattended lab payloads.
+    let budget = if MEDIA && matches!(src[7], 4 | 7) {
+        u64::MAX
+    } else {
+        2_000_000
+    };
+    for serial in 1..=budget {
+        #[cfg(feature = "svm-uefi")]
+        let reason = vm.switch();
+        #[cfg(not(feature = "svm-uefi"))]
+        let reason = vm.enter();
+        if reason != 0x7b {
             vm.detail();
             return false;
         }
         let c = &mut vm.ctl;
         let info = get(c, INFO1);
         let next = get(c, INFO2);
+        #[cfg(feature = "svm-media")]
         let port = (info >> 16) as usize;
-        let acc = get(c, RAX);
         let size = (info >> 4) & 7;
         if info & 12 != 0 || !matches!(size, 1 | 2 | 4) {
             vm.detail();
@@ -135,7 +158,62 @@ pub(super) fn boot(vm: &mut Machine, ram: &mut [u8], src: &[u8]) -> bool {
                 return false;
             }
             qword(c, RIP, next);
+            // Yield once after Linux has submitted its first actual frame.
+            #[cfg(feature = "svm-uefi")]
+            if port == 0x5744
+                && let Some(flash) = pending.take()
+            {
+                line!("KW_DESKTOP_UEFI_START");
+                if duo::firmware::exercise(duo::secondary(), flash).is_err() {
+                    line!("KW_DESKTOP_UEFI_FAILURE");
+                    return false;
+                }
+                line!("KW_DESKTOP_UEFI_RESUME");
+            }
             continue;
+        }
+        match uart.io(c) {
+            Err(()) => return false,
+            Ok(true) => {
+                line!("SVM_LINUX_OK io_exits={serial}");
+                return true;
+            }
+            Ok(false) => {}
+        }
+        qword(c, RIP, next);
+    }
+    line!("SVM_IO_LIMIT");
+    false
+}
+
+// Keep the UART parser and completion state private to each Linux guest.
+// Only the foreground guest can access the disposable QEMU UART.
+pub(super) struct Uart {
+    lcr: u8,
+    mcr: u8,
+    line_buf: [u8; 128],
+    used: usize,
+    stage: usize,
+}
+
+impl Uart {
+    pub(super) fn new(storage: bool) -> Self {
+        Self {
+            lcr: 3,
+            mcr: 0,
+            line_buf: [0; 128],
+            used: 0,
+            stage: if storage { 0 } else { 1 },
+        }
+    }
+
+    pub(super) fn io(&mut self, c: &mut [u8]) -> Result<bool, ()> {
+        let info = get(c, INFO1);
+        let port = (info >> 16) as usize;
+        let acc = get(c, RAX);
+        let size = (info >> 4) & 7;
+        if info & 12 != 0 || !matches!(size, 1 | 2 | 4) {
+            return Err(());
         }
         if info & 1 == 1 {
             let value = if (0x3f8..=0x3ff).contains(&port) {
@@ -150,16 +228,16 @@ pub(super) fn boot(vm: &mut Machine, ram: &mut [u8], src: &[u8]) -> bool {
                 RAX,
                 high | if value == 0xff { mask } else { value as u64 },
             );
-        } else if port == 0x3f8 && lcr & 0x80 == 0 && mcr & 16 == 0 {
+        } else if port == 0x3f8 && self.lcr & 0x80 == 0 && self.mcr & 16 == 0 {
             let b = acc as u8;
             crate::output(0x3f8, b);
             if b == b'\n' {
-                let text = &line_buf[..used];
+                let text = &self.line_buf[..self.used];
                 if text.starts_with(b"OSWIZ_FAIL")
                     || text.windows(12).any(|s| s == b"Kernel panic")
                     || text.windows(4).any(|s| s == b"BUG:")
                 {
-                    return false;
+                    return Err(());
                 }
                 let expected: [&[u8]; 4] = [
                     b"OSWIZ_STORAGE_OK ext4=linux ntfs=windows uid=1000",
@@ -167,30 +245,28 @@ pub(super) fn boot(vm: &mut Machine, ram: &mut [u8], src: &[u8]) -> bool {
                     b"OSWIZ_READY",
                     b"OSWIZ_DONE",
                 ];
-                if text == expected[stage] {
-                    stage += 1;
-                    if stage == 4 {
-                        line!("SVM_LINUX_OK io_exits={serial}");
-                        return true;
+                if expected.get(self.stage) == Some(&text) {
+                    self.stage += 1;
+                    if self.stage == 4 {
+                        self.used = 0;
+                        return Ok(true);
                     }
                 }
-                used = 0;
-            } else if b != b'\r' && used < line_buf.len() {
-                line_buf[used] = b;
-                used += 1;
+                self.used = 0;
+            } else if b != b'\r' && self.used < self.line_buf.len() {
+                self.line_buf[self.used] = b;
+                self.used += 1;
             }
         } else if (0x3f8..=0x3ff).contains(&port) {
             // Exclude the 8250 driver loopback probe from the visible transcript.
             if port == 0x3fc {
-                mcr = acc as u8;
+                self.mcr = acc as u8;
             }
             if port == 0x3fb {
-                lcr = acc as u8;
+                self.lcr = acc as u8;
             }
             crate::output(port as u16, acc as u8);
         }
-        qword(c, RIP, next);
+        Ok(false)
     }
-    line!("SVM_IO_LIMIT");
-    false
 }

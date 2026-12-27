@@ -14,7 +14,7 @@ output=$1
 mkdir -m 700 "$output"
 bin="$output/oswiz-mac"
 xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 \
-    -framework AppKit -framework Virtualization Bundle.swift Host.swift -o "$bin"
+    -framework AppKit -framework Virtualization Portable.swift Bundle.swift Host.swift -o "$bin"
 codesign --force --sign - --entitlements Virtualization.entitlements "$bin"
 codesign --verify --strict "$bin"
 printf 'Built %s\n' "$bin"

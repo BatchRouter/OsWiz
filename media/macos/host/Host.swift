@@ -2,33 +2,6 @@ import AppKit
 import Darwin
 import Virtualization
 
-enum Command {
-    case inspect(URL)
-    case install(URL, URL)
-    case boot(URL)
-
-    init(_ args: [String]) throws {
-        if args.count == 2 && args[0] == "boot" {
-            self = .boot(URL(fileURLWithPath: args[1]))
-            return
-        }
-        guard (args.count == 2 && args[0] == "inspect") ||
-              (args.count == 3 && args[0] == "install") else {
-            throw HostError("Usage: oswiz-mac inspect IMAGE.ipsw | install IMAGE.ipsw NEW_BUNDLE | boot BUNDLE")
-        }
-        let image = URL(fileURLWithPath: args[1])
-        guard image.pathExtension.lowercased() == "ipsw" else {
-            throw HostError("Supply a local Apple silicon restore image (.ipsw).")
-        }
-        try checkFile(image)
-        if args.count == 2 {
-            self = .inspect(image)
-        } else {
-            self = .install(image, URL(fileURLWithPath: args[2]))
-        }
-    }
-}
-
 func fail(_ error: Error) -> Never {
     FileHandle.standardError.write(Data("oswiz-mac: \(error.localizedDescription)\n".utf8))
     exit(1)
@@ -52,7 +25,13 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
         do {
             guard geteuid() != 0 else { throw HostError("Run as a regular Mac user.") }
             umask(0o077)
-            let host = Host(try Command(Array(CommandLine.arguments.dropFirst())))
+            let command = try Command(Array(CommandLine.arguments.dropFirst()))
+            if case .capabilities = command {
+                let supported = VZVirtualMachine.isSupported
+                print(supported ? "virtualization=supported" : "virtualization=unavailable")
+                exit(supported ? 0 : 3)
+            }
+            let host = Host(command)
             guard VZVirtualMachine.isSupported else {
                 throw HostError("Virtualization is unavailable on this Mac.")
             }
@@ -65,6 +44,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         switch command {
+        case .capabilities: exit(1) // Handled before starting AppKit.
         case .inspect(let source): load(source, destination: nil)
         case .install(let source, let destination): load(source, destination: destination)
         case .boot(let destination):

@@ -1,0 +1,54 @@
+import hashlib
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from scripts import paired
+import uefi
+
+
+class PairedTests(unittest.TestCase):
+    def test_strict_order_and_counts(self):
+        for uefi in (True, False):
+            events = paired.markers(uefi)
+            ok = "\n".join(events)
+            paired.validate(ok, 33, uefi)
+            for status, trace in [(35, ok), (33, ok + "\nOSWIZ_FAIL"), (33, ok + "\n" + events[-1]),
+                                  (33, "\n".join(reversed(events))), (33, ok.replace("OSWIZ_READY", "", 1)),
+                                  (33, ok.replace("slot=1", "slot=7"))]:
+                with self.assertRaises(RuntimeError):
+                    paired.validate(trace, status, uefi)
+
+    def test_double_guest_worker_results(self):
+        trace = "\n".join(paired.markers(False))
+        self.assertIn("KW_PAIR_RPC round=8 request=0x5aa50008 reply=0xcafe0040", trace)
+        self.assertEqual(trace.count("OSWIZ_READY"), 2)
+        with self.assertRaises(RuntimeError):
+            paired.validate(trace.replace("0xcafe0040", "0xcafe0008"), 33, False)
+
+    def test_backend(self):
+        paired.require_backend("QEMU emulator version 11.2.0 (build)")
+        for version in ("QEMU emulator version 8.2.2", "11.2.0", "QEMU emulator version 11.2.01"):
+            with self.assertRaises(ValueError):
+                paired.require_backend(version)
+
+    def test_local_module_bounds_and_firmware_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kernel, initrd, flash = root / "linux", root / "initrd", root / "TEST.fd"
+            k = bytearray(4096)
+            k[514:518] = b"HdrS"
+            kernel.write_bytes(k)
+            initrd.write_bytes(b"070701" + bytes(200))
+            pair = paired.pack(kernel, initrd)
+            self.assertEqual(pair[:8], b"OSWIZL2\x05")
+            with patch.object(uefi, "FIRMWARE", [(flash.name, 4, hashlib.sha256(b"test").hexdigest())]):
+                for invalid in [b"", b"bad!", b"extra"]:
+                    flash.write_bytes(invalid)
+                    with self.assertRaises(ValueError):
+                        paired.pack(kernel, initrd, root)
+                flash.write_bytes(b"test")
+                module = paired.pack(kernel, initrd, root)
+                self.assertEqual(module[:8], b"OSWIZL2\x06")
+                self.assertEqual(module[8:], pair[8:] + b"test")
