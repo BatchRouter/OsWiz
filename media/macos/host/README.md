@@ -6,9 +6,63 @@ desktop through the [Linux viewer](../README.md#open-the-linux-window).
 The Mac's native window works independently of that network path. This
 tool creates its own bundle, separate from Apple's sample app.
 
-For a combined OsWiz ISO, [import and verify the IPSW](IMPORT.md) using
-the standalone Swift importer on the Mac. It reads a local file directly.
-Use the resulting IPSW with the host below.
+## Launch from a combined OsWiz ISO
+
+On an Apple silicon Mac running macOS 14 or later, sign in to a regular
+graphical session and use a native arm64 terminal. Have Xcode 15 or
+matching command line tools selected. Review the [terms for the release](https://www.apple.com/legal/sla/).
+Keep the trusted OsWiz checkout separate from the ISO. The launcher
+compiles tools from the checkout and never executes code from the ISO.
+
+Choose a private local directory you own on a volume with hard link
+support. Reserve room for a full copy of the IPSW and the growing
+128 GiB sparse VM disk. Use absolute paths. Set `MAC_SHA` to the trusted
+SHA-256 of the **original IPSW**, recorded independently of the ISO.
+The SHA-256 of the complete ISO is a different value.
+
+```sh
+# From the checkout root on the Mac
+launcher="$PWD/media/macos/host/launch.sh"
+vm="/absolute/path/to/private/OsWiz.vm"
+iso="/absolute/path/to/Private.iso"
+bash "$launcher" setup "$vm" "$iso" "${MAC_SHA:?Set the original IPSW SHA-256}"
+```
+
+The script builds the host in a temporary directory, checks virtualization
+support and runs the [Swift importer](IMPORT.md). It verifies the IPSW
+before publishing it beside the new bundle as `OsWiz.vm.ipsw`. Apple’s
+framework then checks restore compatibility. The script never downloads
+an installer or supplies license responses. Apple’s installer or the
+guest may require network access during restore or activation.
+
+1. Type **INSTALL** to provision a new bundle. The launcher rehashes the
+   cached IPSW after the prompt before starting the restore. Keep the files
+   unchanged. Leave the terminal open until installation finishes.
+2. After installation and a successful bundle check, type **BOOT** to
+   open the native VM window. Complete Setup Assistant there. The optional
+   guest IP helper path printed by the launcher lasts for this session.
+   Shut down from the guest Apple menu before closing the terminal.
+
+Press Return at either prompt to stop. The launcher removes its temporary
+builds, keeping the cached IPSW and any VM data. Use the same `launcher`
+and `vm` variables for the following commands.
+
+| State | Next command |
+|---|---|
+| Import finished but installation has not started | `bash "$launcher" resume "$vm" "$MAC_SHA"` |
+| Installation finished, including after cancelling BOOT | `bash "$launcher" boot "$vm"` |
+| Complete installation needs [Recovery](#persistence-and-recovery) | `bash "$launcher" boot "$vm" --recovery` |
+
+`resume` verifies the cache before inspection and again after confirmation.
+It needs no ISO. `boot` checks the existing installation and starts it
+without requiring an ISO, cache or digest. It does not reinstall. If a
+failed restore left a partial VM directory, preserve it for diagnosis and
+choose a fresh path for setup. The launcher never overwrites an existing
+bundle or cache. An interrupted import may leave a hidden partial file,
+which cannot be used with `resume`.
+
+For the Linux viewer, see [Connect the correct guest to ShellWiz](#connect-the-correct-guest-to-shellwiz).
+The following manual build path also supports standalone IPSW files.
 
 ## Build and run on the Mac
 
@@ -100,7 +154,8 @@ login screen or Setup Assistant before interacting with the OS.
    Follow step 5 of the [companion instructions](../README.md#provision-once-on-the-mac).
    Avoid sharing the host's own screen. Do not expose port 5900 publicly.
 2. Use your existing trusted file transfer method to copy just
-   `out/mac-host/oswiz-guest-ip` into the guest. The app provides no file
+   `out/mac-host/oswiz-guest-ip` (or the launcher’s temporary helper path)
+   into the guest. The app provides no file
    sharing service. Run the following in a guest terminal from the folder
    containing the helper, replacing the example MAC address with the value
    printed by `boot` or the `mac_address` field from `check`.
@@ -156,6 +211,8 @@ next boot. The option cannot complete an interrupted installation.
 ## Checks and current limits
 
 ```sh
+# Test the launcher alone with synthetic files and mock commands.
+python3 -B media/macos/host/test_launch.py -v
 bash media/macos/host/test.sh
 # Require native Swift execution even on Linux.
 REQUIRE_SWIFT=1 bash media/macos/host/test.sh
@@ -172,8 +229,14 @@ the machine's interfaces. Linux [import tests](IMPORT.md#linux-test-build)
 also require the system OpenSSL development headers. No test supplies a
 valid OS image or starts a VM.
 
-On Linux without Swift the script reports the skip and checks only the
-entitlement and unsupported-host guard unless `REQUIRE_SWIFT=1` is set.
+The launcher tests use an unprivileged account and a private pseudo-terminal
+to exercise actual Bash prompts, cached-media hashing, cancellation, failure
+handling and existing-bundle reuse. They substitute mock platform commands,
+compilation, signing, importer and VM operations. The six cases passed under
+Ubuntu 24.04 WSL2. A real Mac launcher run remains unverified.
+
+On Linux without Swift the script still runs the launcher tests and checks
+the entitlement and unsupported-host guard unless `REQUIRE_SWIFT=1` is set.
 On Apple silicon the script also builds the app, verifies its signature,
 checks invalid arguments and probes host capability. Hosts without
 virtualization stop there. This includes [GitHub-hosted arm64 Mac runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners),

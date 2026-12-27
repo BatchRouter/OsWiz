@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 bash -n build.sh
+bash -n launch.sh
+python3 -B test_launch.py
 python3 - <<'PY'
 import plistlib
 from pathlib import Path

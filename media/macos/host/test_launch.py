@@ -1,0 +1,153 @@
+"""Run the Bash launcher against synthetic tools, files and a private terminal."""
+import hashlib
+import os
+from pathlib import Path
+import pty
+import subprocess
+import tempfile
+import unittest
+
+LAUNCHER = Path(__file__).resolve().with_name("launch.sh")
+SHA = hashlib.sha256(b"synthetic restore").hexdigest()
+
+# These files replace platform probes, compiler, signing and VM operations.
+# The launcher still runs the actual build.sh, argument handling and prompts.
+TOOL = r"""#!/bin/bash
+set -eu
+case ${0##*/} in
+    uname) if [[ $1 == -s ]]; then echo Darwin; else echo arm64; fi ;;
+    sw_vers) echo 14.6 ;;
+    xcode-select|codesign) exit 0 ;;
+    stat) echo 700 ;;
+    xcrun)
+        while [[ $1 != -o ]]; do shift; done
+        cp "$0" "$2"
+        chmod +x "$2" ;;
+    oswiz-import)
+        echo import >> "$LOG"
+        [[ $1 == "$ISO" && $2 == "$VM.ipsw" && $3 == --sha256 && $4 == "$SHA" ]]
+        [[ $FAIL != import ]]
+        printf 'synthetic restore' > "$2" ;;
+    oswiz-mac)
+        echo "$1" >> "$LOG"
+        [[ $1 != "$FAIL" ]] || exit 3
+        case $1 in
+            capabilities) [[ $# == 1 ]] ;;
+            inspect)
+                [[ $# == 2 && $2 == "$VM.ipsw" && -s $2 ]]
+                if [[ $FAIL == swap ]]; then echo changed > "$2"; fi ;;
+            install)
+                [[ $# == 3 && $2 == "$VM.ipsw" && $3 == "$VM" ]]
+                mkdir "$3"
+                [[ $FAIL != partial ]] || exit 4
+                echo ok > "$3/Installed.plist" ;;
+            check) [[ $# == 2 && $2 == "$VM" && -f $2/Installed.plist ]] ;;
+            boot)
+                [[ $2 == "$VM" && -f $2/Installed.plist ]]
+                if [[ $# == 3 ]]; then
+                    [[ $3 == --recovery ]]
+                    echo recovery >> "$LOG"
+                else
+                    [[ $# == 2 ]]
+                fi ;;
+            *) exit 5 ;;
+        esac ;;
+    *) exit 6 ;;
+esac
+"""
+
+
+@unittest.skipIf(os.geteuid() == 0, "Launcher requires an unprivileged user")
+class LaunchTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.iso = self.root / "private media.iso"
+        self.iso.write_bytes(b"fixture")
+        self.vm = self.root / "Mac $(touch injected).vm"
+        self.cache = Path(str(self.vm) + ".ipsw")
+        self.log = self.root / "log"
+        for name in ("uname", "sw_vers", "xcode-select", "codesign", "stat", "xcrun"):
+            program = self.root / name
+            program.write_text(TOOL)
+            program.chmod(0o700)
+
+    def launch(self, *args, answers="", expected="", success=False, fail="", tty=True):
+        self.log.write_text("")
+        env = dict(PATH=f"{self.root}:/usr/bin:/bin", HOME=str(self.root), TMPDIR=str(self.root),
+                   ISO=str(self.iso), VM=str(self.vm), LOG=str(self.log), SHA=SHA, FAIL=fail)
+        # Source the trusted script so only this test process has the mock PATH.
+        argv = ["/bin/bash", "-c", 'source "$1"; shift; launch_main "$@"',
+                "mock-launch", str(LAUNCHER), *args]
+        master, slave = pty.openpty()
+        try:
+            if answers:
+                os.write(master, answers.encode())
+            result = subprocess.run(argv, env=env, cwd=self.root, stdin=slave if tty else subprocess.DEVNULL,
+                                    capture_output=True, timeout=15, text=True)
+        finally:
+            os.close(slave)
+            os.close(master)
+        detail = result.stdout + result.stderr
+        self.assertEqual(result.returncode == 0, success, detail)
+        self.assertEqual(self.log.read_text().split(), expected.split(), detail)
+        self.assertFalse((self.root / "injected").exists())
+        self.assertEqual(list(self.root.glob("oswiz-launch.*")), [], detail)
+
+    def test_setup_and_existing_vm(self):
+        self.launch("setup", self.vm, self.iso, SHA.upper(), answers="INSTALL\nBOOT\n",
+                    expected="capabilities import inspect install check boot", success=True)
+        self.launch("setup", self.vm, self.iso, SHA)
+        self.iso.unlink()
+        self.cache.unlink()
+        self.launch("boot", self.vm, expected="capabilities check boot", success=True, tty=False)
+        self.launch("boot", self.vm, "--recovery", expected="capabilities check boot recovery", success=True)
+        self.launch("boot", self.vm, "--unexpected")
+        self.launch("boot", self.vm, fail="check", expected="capabilities check")
+
+    def test_cancel_rehash_resume(self):
+        self.launch("setup", self.vm, self.iso, SHA, answers="\n", expected="capabilities import inspect")
+        self.assertFalse(self.vm.exists())
+        self.launch("setup", self.vm, self.iso, SHA)
+        self.iso.unlink()
+        self.launch("resume", self.vm, "0" * 64, expected="capabilities")
+        self.launch("resume", self.vm, SHA, answers="INSTALL\n\n", expected="capabilities inspect install check")
+        self.assertTrue((self.vm / "Installed.plist").is_file())
+        self.launch("resume", self.vm, SHA)
+        self.launch("boot", self.vm, expected="capabilities check boot", success=True)
+
+    def test_failure_retains_partial_bundle(self):
+        self.launch("setup", self.vm, self.iso, SHA, answers="INSTALL\nBOOT\n", fail="partial",
+                    expected="capabilities import inspect install")
+        self.launch("resume", self.vm, SHA)
+        self.launch("boot", self.vm)
+        self.assertTrue(self.vm.is_dir())
+        self.assertTrue(self.cache.is_file())
+
+    def test_change_after_inspect(self):
+        self.launch("setup", self.vm, self.iso, SHA, answers="INSTALL\nBOOT\n", fail="swap",
+                    expected="capabilities import inspect")
+        self.assertFalse(self.vm.exists())
+        self.assertEqual(self.cache.read_bytes(), b"changed\n")
+
+    def test_stop_before_install(self):
+        self.launch("setup", self.vm, self.iso, SHA, tty=False)
+        self.launch("setup", self.vm, self.iso, "bad")
+        self.launch("setup", self.vm, self.iso, SHA, fail="capabilities", expected="capabilities")
+        self.launch("setup", self.vm, self.iso, SHA, fail="import", expected="capabilities import")
+        self.launch("setup", self.vm, self.iso, SHA, fail="inspect", expected="capabilities import inspect")
+        self.assertFalse(self.vm.exists())
+
+    def test_reject_links(self):
+        self.vm.symlink_to(self.root, target_is_directory=True)
+        self.launch("boot", self.vm)
+        self.launch("setup", self.vm, self.iso, SHA)
+        self.vm.unlink()
+        self.cache.symlink_to(self.iso)
+        self.launch("resume", self.vm, SHA)
+        self.launch("setup", self.vm, self.iso, SHA)
+
+
+if __name__ == "__main__":
+    unittest.main()

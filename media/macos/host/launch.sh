@@ -1,0 +1,131 @@
+#!/bin/bash
+# Keep the Mac's bundled Bash 3.2 supported. Never execute files from the ISO.
+set -euo pipefail
+umask 077
+
+usage() {
+    cat <<'EOF'
+Usage on Apple silicon, using absolute paths:
+  bash launch.sh setup NEW_BUNDLE PRIVATE_ISO IPSW_SHA256
+  bash launch.sh resume NEW_BUNDLE IPSW_SHA256
+  bash launch.sh boot EXISTING_BUNDLE [--recovery]
+Setup caches NEW_BUNDLE.ipsw. Resume rechecks that file before provisioning.
+Existing bundles are never overwritten. Only boot can start an existing VM.
+EOF
+}
+
+stop() {
+    printf 'OsWiz: %s\n' "$1" >&2
+    exit 2
+}
+
+confirm() {
+    local answer
+    printf 'Type %s to continue, or press Return to stop: ' "$1" >&2
+    if ! IFS= read -r answer || [[ $answer != "$1" ]]; then
+        stop 'Cancelled. Kept any imported media and VM files.'
+    fi
+}
+
+verify_cache() {
+    local file=$1 expected=$2 hash
+    [[ -f $file && -s $file && -O $file && ! -L $file ]] || stop 'Expected a private, regular IPSW.'
+    echo 'Checking the cached IPSW against the trusted SHA-256…'
+    hash=$(shasum -a 256 < "$file")
+    [[ ${hash%% *} == "$expected" ]] || stop 'Cached IPSW digest mismatch. Kept the file untouched.'
+}
+
+launch_main() (
+    local src action vm cache iso digest recovery parent version mode scratch host
+    src=$(cd -P -- "$(dirname -- "$BASH_SOURCE")" && pwd)
+    action=${1:-}
+    recovery=
+    case "$action" in
+        -h|--help) usage; exit 0 ;;
+        setup) [[ $# == 4 ]] || { usage >&2; exit 2; }; iso=$3; digest=$4 ;;
+        resume) [[ $# == 3 ]] || { usage >&2; exit 2; }; digest=$3 ;;
+        boot)
+            if [[ $# == 3 && ${3:-} == --recovery ]]; then
+                recovery=--recovery
+            elif [[ $# != 2 ]]; then
+                usage >&2; exit 2
+            fi ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    vm=$2
+    cache="$vm.ipsw"
+    [[ $vm == /* && $vm != */ && $vm != */. && $vm != */.. && $vm != *[[:cntrl:]]* ]] ||
+        stop 'Supply an absolute bundle path with no trailing slash.'
+    [[ $(uname -s) == Darwin && $(uname -m) == arm64 && $EUID != 0 ]] ||
+        stop 'Run in a regular user’s native arm64 terminal on an Apple silicon Mac.'
+    version=$(sw_vers -productVersion)
+    [[ $version =~ ^[0-9]+\. ]] && (( ${version%%.*} >= 14 )) || stop 'Requires macOS 14 or newer.'
+    xcode-select -p >/dev/null 2>&1 || stop 'Select an installed Xcode or Command Line Tools first.'
+
+    [[ ! -L $vm ]] || stop 'Refusing a symbolic link for the VM.'
+    if [[ $action == boot ]]; then
+        [[ -d $vm && -f $vm/Installed.plist && ! -L $vm/Installed.plist ]] ||
+            stop 'Expected a complete OsWiz VM. Preserve any interrupted restore and use a new bundle.'
+    else
+        [[ -t 0 ]] || stop 'Setup and resume require an interactive terminal.'
+        [[ ! -e $vm ]] || stop 'Bundle already exists. Use boot for a complete VM or choose a fresh path.'
+        [[ $digest =~ ^[0-9a-fA-F]{64}$ ]] || stop 'Supply the trusted SHA-256 of the original IPSW.'
+        digest=$(printf '%s' "$digest" | tr 'A-F' 'a-f')
+        parent=$(dirname -- "$vm")
+        [[ -d $parent && -O $parent && ! -L $parent ]] || stop 'Use a local directory you own.'
+        mode=$(stat -f '%Lp' "$parent")
+        [[ $mode =~ ^[0-7]{3,4}$ ]] && (( (8#$mode & 0022) == 0 )) ||
+            stop 'Use a directory without group or public write access.'
+        [[ ! -L $cache ]] || stop 'Refusing linked restore media.'
+        if [[ $action == setup ]]; then
+            [[ ! -e $cache ]] || stop 'Restore cache exists. Use resume to verify it or choose a new bundle path.'
+            [[ $iso == /* && -f $iso && -s $iso && ! -L $iso && $iso != *[[:cntrl:]]* ]] ||
+                stop 'Supply an absolute path to a regular local ISO.'
+        else
+            [[ -f $cache && -s $cache && -O $cache ]] || stop 'Expected a completed private IPSW import.'
+        fi
+    fi
+
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/oswiz-launch.XXXXXXXX")
+    trap 'rm -rf -- "$scratch"' EXIT
+    /bin/bash "$src/build.sh" "$scratch/bin"
+    host="$scratch/bin/oswiz-mac"
+    "$host" capabilities
+
+    if [[ $action == setup ]]; then
+        xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 \
+            "$src/Import.swift" -o "$scratch/bin/oswiz-import"
+        "$scratch/bin/oswiz-import" "$iso" "$cache" --sha256 "$digest"
+    elif [[ $action == resume ]]; then
+        verify_cache "$cache" "$digest"
+    fi
+
+    if [[ $action != boot ]]; then
+        "$host" inspect "$cache"
+        printf 'Install macOS into a new 128 GiB sparse VM at %s\n' "$vm"
+        echo 'Review the applicable Apple license and confirm you have enough local free space.'
+        confirm INSTALL
+        [[ ! -e $vm && ! -L $vm ]] || stop 'The bundle path changed.'
+        # A terminal prompt can stay open indefinitely. Recheck the bytes
+        # after confirmation, immediately before passing them to Apple.
+        verify_cache "$cache" "$digest"
+        "$host" install "$cache" "$vm"
+    fi
+
+    "$host" check "$vm"
+    if [[ $action != boot ]]; then
+        echo 'Installation completed. You can also use boot later without the ISO.'
+        confirm BOOT
+    fi
+    printf 'Guest IP helper available during this session at %s\n' "$scratch/bin/oswiz-guest-ip"
+    if [[ -n $recovery ]]; then
+        "$host" boot "$vm" --recovery
+    else
+        "$host" boot "$vm"
+    fi
+)
+
+if [[ $BASH_SOURCE == "$0" ]]; then
+    export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+    launch_main "$@"
+fi
