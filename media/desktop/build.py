@@ -57,10 +57,12 @@ def payload():
     for name in ("Xtigervnc", "xkbcomp", "xwininfo", "xprop", "xmessage", "openbox",
                  "xcompmgr", "dbus-run-session", "dbus-daemon", "dbus-uuidgen", "gsettings"):
         files[f"usr/bin/{name}"] = source(f"usr/bin/{name}")
-    # Upstream PR 123 head d8e2bf2b and its earlier candidate. The former
-    # has the same source tree as dev c2e39fc9. Never accept a moving head.
+    # Linux x64 release v0.1.17, PR 123 and the earlier preview.
+    # Pin the executable itself. A package digest alone does not bind
+    # a previously extracted staging tree to that package.
     shell = STAGE / "bin/shellwiz"
     if hashlib.sha256(shell.read_bytes()).hexdigest() not in {
+        "1435e9e87bf890e828924716f7006ad499b806489526b8dec47e895725c3d7cb",
         "c0d060c148ab162329099c09c3cd0468fb278231aac205b5bb4724fff850343c",
         "ccc5d00d5471ab94d64cf3b7554260500435ba74734fd1ec9d1589f0e11f4ab6",
     }:

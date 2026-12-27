@@ -12,13 +12,20 @@ installed or downloaded. It requires the following inputs.
 * Set `REAL_STAGE` to a new private directory containing the extracted
   `usr/` tree from both original Debian packages. Use `dpkg-deb -x` on
   each package into the same empty parent and set `REAL_STAGE` to its
-  `usr` directory. Do not run installer scripts. The tested packages were
-  [ShellWiz PR 123](https://github.com/BatchRouter/ShellWiz/actions/runs/52141576658)
-  at `d8e2bf2b5bdd653de59d83d9956a8f8bf9c2386e` (same tree as merged dev
-  `c2e39fc9`, package SHA-256 `b664cfa6d2e18985f330480d4b0494b4debe6b9277624c8ab522584ea7650991`)
-  and the FileWiz package pinned in `scripts/wiz-dev.json`. Both app binaries
-  are checked again. The earlier ShellWiz candidate `78903589` from
-  `scripts/stage-real.sh` also works if paired with that FileWiz build.
+  `usr` directory. Do not run installer scripts. Use the FileWiz package
+  pinned in `scripts/wiz-dev.json`. Both app binaries are checked again.
+* The [ShellWiz v0.1.17 Linux x64 prerelease](https://github.com/BatchRouter/ShellWiz/releases/tag/v0.1.17)
+  ships `shellwiz-linux-x64.deb` with SHA-256
+  `8f5933bf960b8e935406f5a5d3f234c2ab0ee3a520b9d3a88240c842da872f7d`.
+  Verify this before extraction. Its `usr/bin/shellwiz` has SHA-256
+  `1435e9e87bf890e828924716f7006ad499b806489526b8dec47e895725c3d7cb`.
+  The two older lab artifacts still work, including [PR 123](https://github.com/BatchRouter/ShellWiz/actions/runs/52141576658)
+  at `d8e2bf2b5bdd653de59d83d9956a8f8bf9c2386e` (package SHA-256
+  `b664cfa6d2e18985f330480d4b0494b4debe6b9277624c8ab522584ea7650991`)
+  and the earlier `78903589` candidate from `scripts/stage-real.sh`.
+  The version string alone cannot distinguish these builds. Rebuild the
+  desktop ISO to change the embedded executable. Previously authored
+  combined images retain the payload they were built with.
 * The pinned static x86-64 BusyBox at `$LAB/alpine/busybox`, Ubuntu Mesa
   llvmpipe with GLX and EGL, DejaVu, the X11 runtime, D-Bus, Python 3 and
   a C compiler. X11 headers can be system headers, the private extracted
