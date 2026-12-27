@@ -12,11 +12,15 @@ FILES = ("kernelwiz.bin", "linux.elf", "windows.exe", "macos.macho", "busybox")
 
 
 def command(data):
-    """Only numeric arguments and the fixed bundled programs cross the boundary."""
+    """Only fixed guest commands and bounded numeric applet arguments."""
     if len(data) > 112 or not data.endswith(b"\n"):
         return None
     if data in (b"linux\n", b"windows\n", b"mac\n"):
         return [data[:-1].decode("ascii")]
+    if data in (b"hwz hash --jobs 1 message.txt empty.txt\n",
+                b"hwz hash --jobs 1 --algorithm sha256 message.txt empty.txt\n",
+                b"hwz hash --jobs 1 --algorithm sha256 hwz\n"):
+        return data.decode("ascii").split()
     fields = data[:-1].split(b" ")
     if len(fields) < 3 or fields[0] != b"busybox":
         return None
@@ -33,17 +37,17 @@ def command(data):
     return None
 
 
-def launch(args):
+def launch(args, host):
     # No shell, guest-controlled paths, environment or stdin. Windows reads
-    # only its own adjacent kernel and the four local module files.
-    proc = subprocess.run([HOST / "whpwiz.exe", *args], cwd=HOST,
+    # only its own adjacent kernel and the local module files.
+    proc = subprocess.run([host / "whpwiz.exe", *args], cwd=host,
                           stdin=subprocess.DEVNULL, capture_output=True, timeout=12)
     if proc.returncode != 33 or b"\r\nKERNELWIZ_PASS\r\n" not in proc.stdout:
         raise RuntimeError(f"KernelWiz WHP exited with {proc.returncode}")
     return proc.stdout
 
 
-def serve(listener, done, accepted):
+def serve(listener, done, accepted, host=HOST):
     while not done.is_set():
         try:
             client, _ = listener.accept()
@@ -54,9 +58,9 @@ def serve(listener, done, accepted):
             try:
                 with client.makefile("rb") as request:
                     args = command(request.read(113))
-                if args is None:
+                if args is None or (args[0] == "hwz" and host == HOST):
                     continue
-                reply = launch(args)
+                reply = launch(args, host)
                 if reply.endswith(b"\r\nMODULE_DONE 0x100\r\n"):
                     client.sendall(reply)
                     if accepted is not None:
@@ -74,10 +78,12 @@ def bridge(run, accepted=None):
     if os.environ["OSWIZ_ACCEL"] != "whp":
         raise ValueError("Unknown guest CPU")
     staged = Path(os.environ.get("REAL_STAGE", Path(os.environ["LAB"]) / "real/desktop"))
-    for name in FILES:
-        if (HOST / name).read_bytes() != (staged / "lib/kernelwiz" / name).read_bytes():
+    extra = (staged / "lib/kernelwiz/hwz.tar").is_file()
+    host = HOST.with_name("whp-files") if extra else HOST
+    for name in FILES + (("hwz.tar",) if extra else ()):
+        if (host / name).read_bytes() != (staged / "lib/kernelwiz" / name).read_bytes():
             raise ValueError(f"WHP inputs disagree with the staged image for {name}")
-    if not launch(["selftest"]).endswith(b"\r\nOSWIZ_DONE\r\n"):
+    if not launch(["selftest"], host).endswith(b"\r\nOSWIZ_DONE\r\n"):
         raise RuntimeError("WHP boot self-test failed")
     endpoint = Path(run) / "whp.sock"
     done = threading.Event()
@@ -86,7 +92,7 @@ def bridge(run, accepted=None):
         endpoint.chmod(0o600)
         listener.listen(4)
         listener.settimeout(.2)
-        worker = threading.Thread(target=serve, args=(listener, done, accepted))
+        worker = threading.Thread(target=serve, args=(listener, done, accepted, host))
         worker.start()
         try:
             yield

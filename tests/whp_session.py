@@ -17,7 +17,17 @@ def main():
     with bridge(run, accepted):
         subprocess.run(["bash", "scripts/real-display.sh", ROOT / "scripts/real-session.sh", "modules"],
                        check=True, cwd=ROOT, timeout=220)
-    if accepted != ["linux", "windows", "mac", "busybox", "busybox"]:
+    expected = ["linux", "windows", "mac", "busybox", "busybox"]
+    stage = Path(os.environ.get("REAL_STAGE", Path(os.environ["LAB"]) / "real/desktop"))
+    if (stage / "lib/kernelwiz/hwz.tar").is_file():
+        import hashlib
+        import tarfile
+        expected.extend(["hwz"] * 3)
+        with tarfile.open(stage / "lib/kernelwiz/hwz.tar", "r:") as archive:
+            digest = hashlib.sha256(archive.extractfile("hwz").read()).hexdigest()
+        if (run / "module-hwz.txt").read_text() != f"{digest}  hwz\n":
+            raise RuntimeError("HashWiz failed to hash the complete executable")
+    if accepted != expected:
         raise RuntimeError(f"Unexpected WHP launch sequence {accepted}")
     print("WHP guest launches via TermWiz:", *accepted)
 

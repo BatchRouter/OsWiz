@@ -3,22 +3,27 @@ use super::{BUFFER, CAP, Frame, Image, Ordering, PID, R, USED, W, child_ram};
 use core::{arch::asm, ptr, sync::atomic::AtomicU64};
 
 type Result64 = Result<u64, i64>;
+mod files;
 static MASK: AtomicU64 = AtomicU64::new(0);
 static CLEAR_TID: AtomicU64 = AtomicU64::new(0);
+static PIPE_ACTION: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
-use kernelwiz::{BASE, PAGE, image::BRIDGE};
+use kernelwiz::{BASE, PAGE, image::LINUX_LIMIT};
 static ARENA: AtomicU64 = AtomicU64::new(0);
 
 pub fn reset(img: &Image) {
     // Keep an unmapped guard after the ELF image. Only the unused pages
-    // above it and below the ABI bridge are candidates for anonymous maps.
-    let first = img.pages[..BRIDGE / PAGE]
+    // above it and below the stack guard are candidates for anonymous maps.
+    let first = img.pages[..LINUX_LIMIT / PAGE]
         .iter()
         .rposition(|p| *p != 0)
         .map_or(0, |p| p + 2);
     ARENA.store(first as u64, Ordering::Relaxed);
     MASK.store(0, Ordering::Relaxed);
     CLEAR_TID.store(0, Ordering::Relaxed);
+    for word in &PIPE_ACTION {
+        word.store(0, Ordering::Relaxed);
+    }
 }
 
 fn read(img: &Image, address: u64) -> Result64 {
@@ -96,6 +101,71 @@ fn writev(img: &Image, f: &Frame) -> Result64 {
     Ok((end - start) as u64)
 }
 
+// The initial descriptors are an exhausted input pipe and two captured
+// output streams. Only nonblocking polling is supported without a scheduler.
+fn poll(img: &Image, f: &Frame) -> Result64 {
+    if f.ptr > 64 {
+        return Err(22);
+    }
+    if f.ptr != 0 {
+        img.range(f.fd, f.ptr * 8, R | W).ok_or(14)?;
+    }
+    let mut count = 0;
+    for i in 0..f.ptr {
+        let p = f.fd + i * 8;
+        let item = read(img, p)?;
+        let events = (item >> 32) as u16;
+        let result = match item as i32 {
+            ..0 => 0,
+            0 => 0x10,
+            1 | 2 => events & 4,
+            fd if img.files.has(fd as u64) => events & 5,
+            _ => 0x20,
+        };
+        store(img, p + 6, &result.to_le_bytes())?;
+        count += u64::from(result != 0);
+    }
+    if count == 0 && f.len as i32 != 0 {
+        return Err(38);
+    }
+    Ok(count)
+}
+
+fn signal_action(img: &Image, f: &Frame) -> Result64 {
+    if f.r10 != 8 || !matches!(f.fd, 1..=64) {
+        return Err(22);
+    }
+    let mut new = [0; 4];
+    if f.ptr != 0 {
+        if matches!(f.fd, 9 | 19) {
+            return Err(22);
+        }
+        img.range(f.ptr, 32, R).ok_or(14)?;
+        for (i, word) in new.iter_mut().enumerate() {
+            *word = read(img, f.ptr + 8 * i as u64)?;
+        }
+        // Only SIG_DFL and SIG_IGN on SIGPIPE. Faults still terminate the task.
+        if f.fd != 13 || new[0] > 1 {
+            return Err(38);
+        }
+    }
+    if f.len != 0 {
+        let mut old = [0u8; 32];
+        if f.fd == 13 {
+            for (slot, word) in old.as_chunks_mut::<8>().0.iter_mut().zip(&PIPE_ACTION) {
+                slot.copy_from_slice(&word.load(Ordering::Relaxed).to_le_bytes());
+            }
+        }
+        store(img, f.len, &old)?;
+    }
+    if f.ptr != 0 {
+        for (word, value) in PIPE_ACTION.iter().zip(new) {
+            word.store(value, Ordering::Relaxed);
+        }
+    }
+    Ok(0)
+}
+
 fn signal_mask(img: &Image, f: &Frame) -> Result64 {
     if f.r10 != 8 {
         return Err(22);
@@ -122,7 +192,7 @@ fn signal_mask(img: &Image, f: &Frame) -> Result64 {
 
 fn memory(img: &mut Image, f: &Frame) -> Result64 {
     let first = ARENA.load(Ordering::Relaxed) as usize;
-    let limit = BRIDGE / PAGE;
+    let limit = LINUX_LIMIT / PAGE;
     if first == 0 || first >= limit {
         return Err(12);
     }
@@ -149,7 +219,8 @@ fn memory(img: &mut Image, f: &Frame) -> Result64 {
     let begin = if mapping {
         // Only anonymous private read/write allocations. No fixed maps,
         // executable permission, file descriptors, shared pages or offsets.
-        if f.fd != 0 || f.r10 != 0x22 || f.r9 != 0 {
+        // MAP_STACK is a Linux hint. The allocation remains private and NX.
+        if f.fd != 0 || !matches!(f.r10, 0x22 | 0x20022) || f.r9 != 0 {
             return Err(22);
         }
         let free = img.pages[first..limit]
@@ -200,8 +271,10 @@ fn memory(img: &mut Image, f: &Frame) -> Result64 {
 
 pub fn extra(img: &mut Image, f: &Frame) -> Option<Result64> {
     Some(match f.nr {
+        0 | 2..=6 | 8 | 17 | 72 | 257 | 262 => files::service(img, f),
+        7 => poll(img, f),
+        13 => signal_action(img, f),
         9..=12 => memory(img, f),
-        72 if matches!(f.fd, 1 | 2) && f.ptr == 3 => Ok(1), // F_GETFL, O_WRONLY
         14 => signal_mask(img, f),
         16 if matches!(f.fd, 1 | 2) => Err(25), // the output capture is a pipe
         20 => writev(img, f),

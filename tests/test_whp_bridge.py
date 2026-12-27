@@ -34,7 +34,7 @@ class Requests(unittest.TestCase):
                 (host / "linux.elf").write_bytes(b"linux.elf")
                 with self.assertRaisesRegex(RuntimeError, "self-test"), bridge.bridge(root):
                     self.fail("incomplete self-test accepted")
-                launch.assert_called_once_with(["selftest"])
+                launch.assert_called_once_with(["selftest"], host)
                 self.assertFalse((root / "whp.sock").exists())
 
     def test_explicit_cpu_selection(self):
@@ -47,6 +47,10 @@ class Requests(unittest.TestCase):
             launch.assert_not_called()
 
     def test_allowed(self):
+        for args in ("hash --jobs 1 message.txt empty.txt",
+                     "hash --jobs 1 --algorithm sha256 message.txt empty.txt",
+                     "hash --jobs 1 --algorithm sha256 hwz"):
+            self.assertEqual(bridge.command(f"hwz {args}\n".encode()), ["hwz", *args.split()])
         for app in ("linux", "windows", "mac"):
             self.assertEqual(bridge.command((app + "\n").encode()), [app])
         for args in ("cal 2 2028", "seq 200", "factor 65535 2027"):
@@ -54,7 +58,8 @@ class Requests(unittest.TestCase):
             self.assertEqual(bridge.command(request), ["busybox", *args.split()])
 
     def test_refused(self):
-        for text in (b"", b"linux", b"mac\r\n", b"linux\nwindows\n",
+        for text in (b"hwz hash --jobs 1 /etc/passwd\n", b"hwz --help\n",
+                     b"", b"linux", b"mac\r\n", b"linux\nwindows\n",
                      b"selftest\n", b"windows.exe\n", b"linux foo\n",
                      b"busybox\n", b"busybox sh\n", b"busybox seq 1;ls\n",
                      b"busybox seq 201\n", b"busybox seq 0\n", b"busybox seq 5 5\n",
@@ -88,5 +93,5 @@ class Requests(unittest.TestCase):
                     stop.set()
                     worker.join(timeout=3)
                 self.assertFalse(worker.is_alive())
-                launch.assert_called_once_with(["mac"])
+                launch.assert_called_once_with(["mac"], bridge.HOST)
                 self.assertEqual(trace, ["mac"])

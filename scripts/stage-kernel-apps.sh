@@ -47,9 +47,28 @@ PYTHON
 fi
 terminal_icon=termwiz
 if [[ -f $tree/share/applications/com.batchrouter.TermWiz.desktop ]]; then terminal_icon=com.batchrouter.TermWiz; fi
+if [[ -n ${HASHWIZ_MODULE:-} ]]; then
+    (cd "$HASHWIZ_MODULE" && sha256sum --quiet -c SHA256SUMS)
+    install -m 644 "$HASHWIZ_MODULE/hwz.tar" "$guest/hwz.tar"
+    mkdir "$tree/share/doc/hashwiz/kernelwiz"
+    cp "$HASHWIZ_MODULE"/{LICENSE,NOTICE,Cargo.lock,README.md} "$tree/share/doc/hashwiz/kernelwiz/"
+    printf 'HashWiz CLI\tmusl\t796f4455235f6dfd1c77b053464cecbb31c08632\thwz.tar\t%s\n' \
+        "$(sha256sum "$guest/hwz.tar" | cut -d' ' -f1)" >> "$tree/share/doc/oswiz-suite/sources.tsv"
+    python3 - "$guest/profiles.json" <<'PYTHON'
+import json, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+settings = json.loads(path.read_text())
+settings["custom"].append(dict(name="HashWiz-CLI", exe="/opt/wiz/bin/runwiz", args=["hwz"]))
+path.write_text(json.dumps(settings))
+PYTHON
+fi
 # These sort after the real Wiz package entries, preserving their positions.
 while read -r order profile label; do
     if [[ $profile == BusyBox && ! -f $guest/busybox ]]; then continue; fi
+    if [[ $profile == HashWiz-CLI && ! -f $guest/hwz.tar ]]; then continue; fi
+    icon=$terminal_icon
+    if [[ $profile == HashWiz-CLI ]]; then icon=com.batchrouter.HashWiz; fi
     cat > "$tree/share/applications/zz-$order.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -57,7 +76,7 @@ Name=$label
 Comment=Run the $profile console example in a diskless KernelWiz guest
 Exec=termwiz --profile $profile
 TryExec=termwiz
-Icon=$terminal_icon
+Icon=$icon
 Terminal=false
 Categories=Utility;
 EOF
@@ -66,6 +85,7 @@ done <<'APPS'
 2 Windows-PE Win Temperatures
 3 Mac-MachO Mac Calendar
 4 BusyBox BusyBox
+5 HashWiz-CLI HashWiz CLI
 APPS
 (cd "$tree" && find bin lib share -type f ! -path share/doc/oswiz-suite/SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > share/doc/oswiz-suite/SHA256SUMS)
 mv -T "$tree" "$dest"

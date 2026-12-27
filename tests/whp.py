@@ -11,7 +11,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / "out/gui/whp"
 PROGRAMS = {"linux": "linux.elf", "mac": "macos.macho", "windows": "windows.exe",
-            "busybox": "busybox"}
+            "busybox": "busybox", "hwz": "hwz.tar"}
 
 
 def invoke(command, code, data=b""):
@@ -29,13 +29,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qemu", type=Path, required=True)
     parser.add_argument("--samples", type=int, default=5, choices=range(1, 26))
+    parser.add_argument("--files", action="store_true", help="use the boot filesystem profile")
     args = parser.parse_args()
-    print("KernelWiz image SHA256", hashlib.sha256((BASE / "kernelwiz.bin").read_bytes()).hexdigest())
+    base = BASE.with_name("whp-files") if args.files else BASE
+    print("KernelWiz image SHA256", hashlib.sha256((base / "kernelwiz.bin").read_bytes()).hexdigest())
     qemu = [args.qemu.resolve(), "-no-user-config", "-nodefaults", "-no-reboot",
             "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none",
             "-m", "64", "-smp", "1", "-accel", "tcg", "-cpu", "Nehalem",
-            "-device", "isa-debug-exit,iobase=0xf4,iosize=4", "-kernel", BASE / "kernelwiz.bin"]
-    runner = BASE / "whpwiz.exe"
+            "-device", "isa-debug-exit,iobase=0xf4,iosize=4", "-kernel", base / "kernelwiz.bin"]
+    runner = base / "whpwiz.exe"
     boot, _ = invoke([runner, "selftest"], 33)
     if not (boot.endswith(b"oswiz> poweroff\r\nOSWIZ_DONE\r\n") and
             boot.count(b"MEMORY_GUARD_OK") == 3 and boot.count(b"KERNELWIZ_PASS") == 2 and
@@ -45,10 +47,14 @@ def main():
     commands = ["linux", "windows", "mac", "busybox cal 12 2026", "busybox cal 2 2028",
                 "busybox factor 65535 2027", "busybox seq 5 5 50", "busybox seq 200",
                 "busybox expr 124 + 55", "busybox printf %08d 1234"]
+    if args.files:
+        commands += ["hwz hash --jobs 1 message.txt empty.txt",
+                     "hwz hash --jobs 1 --algorithm sha256 message.txt empty.txt",
+                     "hwz hash --jobs 1 --algorithm sha256 hwz"]
     for cmd in commands:
         program, *rest = cmd.split()
         host = [runner, program, *rest]
-        model = [*qemu, "-initrd", " ".join([str(BASE / PROGRAMS[program]), *rest])]
+        model = [*qemu, "-initrd", " ".join([str(base / PROGRAMS[program]), *rest])]
         times = [[], []]
         for n in range(args.samples):
             outputs = []
@@ -62,14 +68,14 @@ def main():
               f"WHP {statistics.median(times[0]):.1f} ms, TCG {statistics.median(times[1]):.1f} ms")
 
     # Use a private copy for alternate modules. Never replace the live runner's files.
-    with tempfile.TemporaryDirectory(dir=BASE.parent) as temp:
+    with tempfile.TemporaryDirectory(dir=base.parent) as temp:
         target = Path(temp)
         for name in ("whpwiz.exe", "kernelwiz.bin"):
-            shutil.copyfile(BASE / name, target / name)
+            shutil.copyfile(base / name, target / name)
         test = [target / "whpwiz.exe", "linux"]
         module = target / "linux.elf"
         for name in ("linux.elf", "windows.exe", "macos.macho"):
-            module.write_bytes((BASE / name).read_bytes()[:32])
+            module.write_bytes((base / name).read_bytes()[:32])
             if not invoke(test, 35)[0].endswith(b"MODULE_REJECT unsupported executable\r\n"):
                 raise RuntimeError(f"Failed to reject truncated {name}")
         print("WHP rejected truncated ELF, PE and Mach-O files")

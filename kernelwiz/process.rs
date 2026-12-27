@@ -35,10 +35,40 @@ pub fn active() -> bool {
 pub fn file_size(index: u64) -> u64 {
     APPS.get(index as usize).map_or(0, |file| file.len() as u64)
 }
-/// Run a single boot module. Only the executable bytes come from the module.
+/// Run a raw executable or the first file of a read-only boot archive.
 /// The kernel owns all status records. Never pass terminal control sequences
 /// or allow output from a previous task to escape through this channel.
-pub fn run_file(file: &[u8], command: &[u8]) -> bool {
+pub fn run_file(module: &'static [u8], command: &[u8]) -> bool {
+    let mut argv = [0u8; 255];
+    let mut files = kernelwiz::bootfs::Files::default();
+    let (file, command) = if module.get(257..263) == Some(b"ustar\0")
+        && !module.starts_with(b"\x7fELF")
+        && !module.starts_with(b"MZ")
+        && !module.starts_with(b"\xcf\xfa\xed\xfe")
+    {
+        let Some(archive) = kernelwiz::bootfs::Files::parse(module) else {
+            let _ = writeln!(Serial, "MODULE_REJECT invalid boot archive");
+            return false;
+        };
+        let Some(program) = archive.first() else {
+            return false;
+        };
+        let args = command
+            .iter()
+            .position(|&b| b == b' ')
+            .map_or(&[][..], |at| &command[at..]);
+        let n = program.name.len() + args.len();
+        if n > argv.len() {
+            let _ = writeln!(Serial, "MODULE_REJECT invalid process stack");
+            return false;
+        }
+        argv[..program.name.len()].copy_from_slice(program.name);
+        argv[program.name.len()..n].copy_from_slice(args);
+        files = archive;
+        (program.data, &argv[..n])
+    } else {
+        (module, command)
+    };
     // SAFETY: the boot module lies beyond memory_end. No other user task
     // runs while we populate the supervisor-only identity mapping.
     let ram = &raw mut child_ram;
@@ -47,6 +77,7 @@ pub fn run_file(file: &[u8], command: &[u8]) -> bool {
         return false;
     };
     if image.kind == Kind::Linux {
+        image.files = files;
         // SAFETY: this task has not started yet and the loader borrow ended.
         if image
             .linux_stack(file, unsafe { &mut *ram }, command)
@@ -60,7 +91,7 @@ pub fn run_file(file: &[u8], command: &[u8]) -> bool {
         Serial,
         "MODULE_START {:?} size={} ring=3",
         image.kind,
-        file.len()
+        module.len()
     );
     let result = execute(&mut image);
     let used = USED.load(Ordering::Relaxed);
@@ -209,6 +240,7 @@ pub fn service(f: &mut Frame) -> u64 {
 #[cfg(feature = "desktop")]
 pub fn self_test() -> bool {
     let mut img = Image {
+        files: Default::default(),
         kind: Kind::Linux,
         base: kernelwiz::BASE,
         entry: kernelwiz::BASE,

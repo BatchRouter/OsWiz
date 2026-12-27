@@ -5,7 +5,9 @@ pub const MACH_BASE: u64 = 0x1_0000_0000;
 pub const SIZE: usize = 512 * PAGE;
 pub const BRIDGE: usize = SIZE - 18 * PAGE;
 pub const LINUX_SP: usize = SIZE - 1024;
-pub const STACK: usize = SIZE - 16 * PAGE;
+// Static Rust binaries may put large I/O buffers on the initial stack.
+pub const STACK: usize = SIZE - 64 * PAGE;
+pub const LINUX_LIMIT: usize = STACK - PAGE;
 pub const R: u8 = 4;
 pub const W: u8 = 2;
 pub const X: u8 = 1;
@@ -16,6 +18,7 @@ pub enum Kind {
     Mac,
 }
 pub struct Image {
+    pub files: crate::bootfs::Files<'static>,
     pub kind: Kind,
     pub base: u64,
     pub entry: u64,
@@ -40,12 +43,18 @@ fn name(b: &[u8], i: usize) -> Option<&[u8]> {
 impl Image {
     fn new(kind: Kind) -> Self {
         let mut img = Self {
+            files: Default::default(),
             kind,
             base: if kind == Kind::Mac { MACH_BASE } else { BASE },
             entry: 0,
             pages: [0; 512],
         };
-        img.pages[STACK / PAGE..].fill(R | W);
+        let stack = if kind == Kind::Linux {
+            STACK
+        } else {
+            SIZE - 16 * PAGE
+        };
+        img.pages[stack / PAGE..].fill(R | W);
         img
     }
     pub fn range(&self, addr: u64, size: u64, need: u8) -> Option<core::ops::Range<usize>> {
@@ -71,7 +80,12 @@ impl Image {
     ) -> Option<()> {
         let offset = usize::try_from(addr.checked_sub(self.base)?).ok()?;
         let end = offset.checked_add(usize::try_from(len).ok()?)?;
-        if len == 0 || end > BRIDGE || file.len() > end - offset || !matches!(flags, 4..=6) {
+        let limit = if self.kind == Kind::Linux {
+            LINUX_LIMIT
+        } else {
+            BRIDGE
+        };
+        if len == 0 || end > limit || file.len() > end - offset || !matches!(flags, 4..=6) {
             return None;
         }
         let pages = &mut self.pages[offset / PAGE..=(end - 1) / PAGE];
@@ -100,6 +114,7 @@ impl Image {
             return None;
         }
         let off = u64at(b, 32)? as usize;
+        let mut tls = None;
         for ph in b.get(off..)?.get(..count * 56)?.as_chunks::<56>().0 {
             match u32at(ph, 0)? {
                 1 => {
@@ -117,8 +132,34 @@ impl Image {
                         u32at(ph, 4)?.try_into().ok()?,
                     )?;
                 }
-                2 | 3 | 7 => return None,
+                2 | 3 => return None,
+                7 if tls.is_none() => tls = Some(ph),
+                7 => return None,
                 _ => {}
+            }
+        }
+        // Static libc locates the TLS initializer via AT_PHDR and installs
+        // its own FS base. Only accept one readable, file-backed template.
+        if let Some(ph) = tls {
+            let addr = u64at(ph, 16)?;
+            let at = u64at(ph, 8)? as usize;
+            let size = u64at(ph, 32)? as usize;
+            let total = u64at(ph, 40)?;
+            let align = u64at(ph, 48)?;
+            if size as u64 > total
+                || total == 0
+                || total > LINUX_LIMIT as u64
+                || !align.is_power_of_two()
+                || align > PAGE as u64
+                || addr % align != at as u64 % align
+            {
+                return None;
+            }
+            let range = self.range(addr, total, R)?;
+            if range.end > LINUX_LIMIT
+                || mem.get(range.start..range.start + size)? != b.get(at..)?.get(..size)?
+            {
+                return None;
             }
         }
         Some(())

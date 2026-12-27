@@ -344,9 +344,10 @@ fn main() -> io::Result<std::process::ExitCode> {
         Some("windows") if request.len() == 1 => Some("windows.exe"),
         Some("mac") if request.len() == 1 => Some("macos.macho"),
         Some("busybox") if request.len() >= 2 => Some("busybox"),
+        Some("hwz") if request.len() >= 2 => Some("hwz.tar"),
         _ => {
             return Err(Error::other(
-                "Usage: whpwiz selftest | linux | windows | mac | busybox APPLET ARGS",
+                "Usage: whpwiz selftest | linux | windows | mac | busybox APPLET ARGS | hwz ARGS",
             ));
         }
     };

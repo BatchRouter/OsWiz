@@ -16,7 +16,13 @@ struct Program {
     file: &'static str,
     title: &'static str,
 }
-const APPS: [Program; 4] = [
+const APPS: [Program; 5] = [
+    Program {
+        id: "hwz",
+        kind: "Linux",
+        file: "hwz.tar",
+        title: "HashWiz CLI",
+    },
     Program {
         id: "linux",
         kind: "Linux",
@@ -184,7 +190,7 @@ fn main() -> io::Result<()> {
     let app = APPS
         .iter()
         .find(|app| app.id == id)
-        .ok_or_else(|| io::Error::other("Usage: runwiz linux | windows | mac | busybox"))?;
+        .ok_or_else(|| io::Error::other("Usage: runwiz linux | windows | mac | busybox | hwz"))?;
     let whp = match env::var("OSWIZ_ACCEL").as_deref() {
         Ok("whp") => true,
         Ok("tcg") | Err(env::VarError::NotPresent) => false,
@@ -194,6 +200,8 @@ fn main() -> io::Result<()> {
     let mut input = String::new();
     let mut args = if app.id == "busybox" {
         " cal 12 2026".to_owned()
+    } else if app.id == "hwz" {
+        " hash --jobs 1 message.txt empty.txt".to_owned()
     } else {
         String::new()
     };
@@ -201,11 +209,15 @@ fn main() -> io::Result<()> {
         println!(
             "\x1b[1;36m{}  /  {}  /  KernelWiz x86-64 ({cpu})\x1b[0m",
             app.title,
-            format_args!("{}{args}", app.file)
+            format_args!("{}{args}", if app.id == "hwz" { "hwz" } else { app.file })
         );
         let result = boot(app, &args, whp);
         if app.id == "busybox" {
             println!("Try a command and press Enter. Examples  cal 1 2027   factor 65535   seq 10");
+        } else if app.id == "hwz" {
+            println!(
+                "Read-only guest files. Type blake3 or sha256 for both samples, self for the executable."
+            );
         }
         match &result {
             Ok(text) => print!("{text}"),
@@ -229,6 +241,19 @@ fn main() -> io::Result<()> {
                     }
                     Err(_) => println!("No report to save."),
                 },
+                name if app.id == "hwz" => {
+                    args = match name {
+                        "blake3" => " hash --jobs 1 message.txt empty.txt",
+                        "sha256" => " hash --jobs 1 --algorithm sha256 message.txt empty.txt",
+                        "self" => " hash --jobs 1 --algorithm sha256 hwz",
+                        _ => {
+                            println!("Choose blake3, sha256 or self.");
+                            continue;
+                        }
+                    }
+                    .to_owned();
+                    break;
+                }
                 _ if app.id == "busybox" => {
                     if let Some(command) = applet(&input) {
                         args = format!(" {command}");

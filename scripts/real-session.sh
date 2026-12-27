@@ -230,24 +230,38 @@ if [[ $1 == modules ]]; then
     [[ -x /opt/wiz/bin/runwiz ]] || exit 1
     apps=(linux:463 windows:567 mac:671)
     if [[ -f /opt/wiz/lib/kernelwiz/busybox ]]; then apps+=(busybox:47); fi
+    if [[ -f /opt/wiz/lib/kernelwiz/hwz.tar ]]; then apps+=(hwz:151); fi
     for pair in "${apps[@]}"; do
         kind=${pair%:*}
         dismiss
         # On a cold Mesa start the first frame can follow the window map.
         if [[ $kind == linux ]]; then sleep 4; dismiss; fi
         x=383
-        if [[ $kind == busybox ]]; then x=489; fi
+        if [[ $kind == busybox || $kind == hwz ]]; then x=489; fi
         xdotool mousemove "$x" "${pair#*:}" sleep .35 click --repeat 2 --delay 130 1
         for _ in {1..100}; do
             win=$(xdotool search --onlyvisible --name '^TermWiz' 2>/dev/null | head -1 || true)
             [[ -n $win ]] && break
             sleep .15
         done
-        [[ -n $win && $(readlink "/proc/$(xdotool getwindowpid "$win")/exe") == /opt/wiz/bin/termwiz ]]
+        if [[ -z $win ]]; then
+            xwininfo -root -tree >"/output/$kind.tree"
+            echo "No TermWiz window for $kind" >&2
+            exit 1
+        fi
+        [[ $(readlink "/proc/$(xdotool getwindowpid "$win")/exe") == /opt/wiz/bin/termwiz ]]
         xdotool windowactivate --sync "$win"
         sleep 3
         if [[ $kind == busybox ]]; then
             xdotool type --delay 80 'factor 65535 2027'
+            xdotool key Return
+            sleep 2
+        fi
+        if [[ $kind == hwz ]]; then
+            xdotool type --delay 80 'sha256'
+            xdotool key Return
+            sleep 2
+            xdotool type --delay 80 'self'
             xdotool key Return
             sleep 2
         fi
