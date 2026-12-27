@@ -43,6 +43,8 @@ def install(opts):
                 args.append("--kvm")
             if opts.vnc_socket:
                 args.append("--vnc-socket")
+            if opts.wait_viewer:
+                args.append("--wait-viewer")
             cd.unchanged()
             return subprocess.run(args, check=False).returncode
 
@@ -56,7 +58,11 @@ def main(argv=None):
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("--kvm", action="store_true")
     parser.add_argument("--vnc-socket", action="store_true")
+    parser.add_argument("--wait-viewer", action="store_true",
+                        help="wait for a viewer on --vnc-socket before the DVD boot prompt")
     opts = parser.parse_args(argv)
+    if opts.wait_viewer and not opts.vnc_socket:
+        parser.error("--wait-viewer requires --vnc-socket")
     try:
         return install(opts)
     except (OSError, ValueError) as exc:

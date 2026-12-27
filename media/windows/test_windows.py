@@ -130,7 +130,7 @@ class MediaTests(unittest.TestCase):
                     "--setup-preview", "--vnc-socket"]
             with (patch.object(sys, "argv", argv), patch.object(guest, "initialize") as init,
                   patch.object(guest, "process") as proc, patch.object(guest, "wait_socket"),
-                  patch.object(guest, "check_state"), patch.object(Path, "chmod"),
+                  patch.object(guest, "check_state"), patch.object(guest, "pin_display", return_value=None),
                   patch.object(guest, "probe_boot") as probe, patch("sys.stdout")):
                 guest.main()
             self.assertEqual(init.call_args.args[2], image.read_bytes())

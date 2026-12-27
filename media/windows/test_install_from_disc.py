@@ -50,7 +50,8 @@ class PersistentInstallTests(unittest.TestCase):
                      "--state", str(self.state), "--sha256", "a" * 64]
 
     def test_persistent_handoff(self):
-        for slim, flags in [(True, []), (False, ["--kvm", "--vnc-socket"])]:
+        for slim, flags in [(True, []), (False, ["--kvm", "--vnc-socket"]),
+                            (True, ["--vnc-socket", "--wait-viewer"])]:
             disc = SyntheticDisc(self.path, slim)
 
             def run(args, check):
@@ -64,7 +65,7 @@ class PersistentInstallTests(unittest.TestCase):
                             "--locale": "fr-FR", "--image-index": "2"}
                 for opt, value in expected.items():
                     self.assertEqual(args[args.index(opt) + 1], value)
-                for opt in ("--kvm", "--vnc-socket"):
+                for opt in ("--kvm", "--vnc-socket", "--wait-viewer"):
                     self.assertEqual(opt in args, opt in flags)
                 self.assertEqual("--stock" in args, not slim)
                 staged = Path(args[args.index("--answer") + 1])
@@ -87,6 +88,7 @@ class PersistentInstallTests(unittest.TestCase):
             reject(self.args[1:])
             reject(["--inst"] + self.args[1:])
             reject(self.args + ["--setup-preview"])
+            reject(self.args + ["--wait-viewer"])
             reject(self.args[:-1] + ["b" * 64])
             disc.changed = True
             reject(self.args)

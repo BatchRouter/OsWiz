@@ -90,7 +90,9 @@ def verified_answer(path, expected):
     return data
 
 
-def command(iso_fd, probe, kvm, vnc_socket=False, iso_offset=0, iso_length=None):
+def command(iso_fd, probe, kvm, vnc_socket=False, iso_offset=0, iso_length=None, wait_viewer=False):
+    if wait_viewer and (probe or not vnc_socket):
+        raise ValueError("--wait-viewer requires a persistent --vnc-socket session")
     dvd = []
     if iso_fd is not None:
         raw = {"driver": "raw", "node-name": "dvd", "read-only": True, "offset": iso_offset,
@@ -119,7 +121,9 @@ def command(iso_fd, probe, kvm, vnc_socket=False, iso_offset=0, iso_length=None)
         ] if iso_fd is not None else ["-boot", "order=c"]),
         "-display", "none" if probe or vnc_socket else "sdl",
         *(["-vnc", "unix:screen.sock"] if vnc_socket else []),
-        *(["-no-reboot", "-qmp", "unix:control,server=on,wait=off"] if probe else []),
+        *(["-no-reboot"] if probe else []),
+        *(["-S"] if wait_viewer else []),
+        *(["-qmp", "unix:control,server=on,wait=off"] if probe or wait_viewer else []),
     ]
 
 
@@ -148,60 +152,130 @@ def process(args, state, **kwargs):
                 proc.wait()
 
 
-def probe_boot(vm, state, seconds):
+def pin_display(path):
+    """Keep the original inode alive until QEMU stops, even if its path changes."""
+    fd = os.open(path, os.O_PATH | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError("unexpected display socket")
+        os.chmod(f"/proc/self/fd/{fd}", 0o600)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+@contextmanager
+def virtual_machine(args, state, fds, vnc):
+    path = state / "screen.sock"
+    if vnc and os.path.lexists(path):
+        raise ValueError("display socket already exists")
+    pinned = None
+    try:
+        with process(args, state, pass_fds=fds) as vm:
+            if vnc:
+                wait_socket(vm, path)
+                pinned = pin_display(path)
+            yield vm
+    finally:
+        if pinned is not None:
+            # QEMU 8.2 can leave its Unix VNC socket behind on a clean exit.
+            # Only unlink our own socket in the checked private directory.
+            try:
+                if vm.poll() is not None and os.path.samestat(os.fstat(pinned), path.lstat()):
+                    path.unlink()
+            except FileNotFoundError:
+                pass
+            finally:
+                os.close(pinned)
+
+
+def qmp_message(stream):
+    data = stream.readline()
+    if not data:
+        raise RuntimeError("QEMU closed its control connection")
+    reply = json.loads(data)
+    if "error" in reply:
+        raise RuntimeError(reply["error"])
+    return reply
+
+
+def qmp_request(stream, cmd, **args):
+    stream.write(json.dumps({"execute": cmd, "arguments": args}).encode() + b"\n")
+    stream.flush()
+    while True:
+        reply = qmp_message(stream)
+        if "return" in reply:
+            return reply["return"]
+
+
+def start_when_viewed(stream):
+    # Announce readiness only after event delivery is enabled. A bare socket
+    # connection is not a viewer: wait for the full RFB initialization.
+    print("OSWIZ_WINDOWS_WAITING", flush=True)
+    while qmp_message(stream).get("event") != "VNC_INITIALIZED":
+        pass
+    qmp_request(stream, "cont")
+    print("OSWIZ_WINDOWS_CONNECTED", flush=True)
+
+
+def control_boot(vm, state, seconds, wait_viewer):
     wait_socket(vm, state / "control")
     with socket.socket(socket.AF_UNIX) as ctl:
         ctl.settimeout(45)
         ctl.connect(str(state / "control"))
         with ctl.makefile("rwb") as stream:
-            def request(cmd, **args):
-                stream.write(json.dumps({"execute": cmd, "arguments": args}).encode() + b"\n")
-                stream.flush()
-                while True:
-                    reply = json.loads(stream.readline())
-                    if "error" in reply:
-                        raise RuntimeError(reply["error"])
-                    if "return" in reply:
-                        return reply["return"]
-
-            print(json.loads(stream.readline())["QMP"]["version"], flush=True)
-            request("qmp_capabilities")
+            print(qmp_message(stream)["QMP"]["version"], flush=True)
+            qmp_request(stream, "qmp_capabilities")
+            if wait_viewer:
+                ctl.settimeout(None)
+                print("Private VNC socket", state / "screen.sock", flush=True)
+                start_when_viewed(stream)
+                return
             start = time.monotonic()
             for i in itertools.count(1):
                 time.sleep(max(0, start + i - time.monotonic()))
                 # Only a function key for the UEFI "press any key" prompt.
                 if i <= 25 and time.monotonic() - start <= 25:
-                    request("send-key", keys=[{"type": "qcode", "data": "f9"}])
+                    qmp_request(stream, "send-key", keys=[{"type": "qcode", "data": "f9"}])
                 if i in (5, 12, 24, 45, seconds) or i % 60 == 0:
                     name = f"boot-{i:04}.ppm" if seconds is not None else "preview.ppm"
-                    request("screendump", filename=name)
+                    qmp_request(stream, "screendump", filename=name)
                     reads = {(d.get("device") or d.get("node-name") or d.get("qdev")):
-                             d["stats"]["rd_bytes"] for d in request("query-blockstats")}
-                    print(name, request("query-status")["status"], "read bytes", reads, flush=True)
+                             d["stats"]["rd_bytes"] for d in qmp_request(stream, "query-blockstats")}
+                    print(name, qmp_request(stream, "query-status")["status"], "read bytes", reads, flush=True)
                 if i == seconds or (state / "stop").exists():
                     break
-            request("quit")
+            qmp_request(stream, "quit")
             vm.wait(timeout=15)
+
+
+def probe_boot(vm, state, seconds):
+    control_boot(vm, state, seconds, False)
 
 
 def launch(state, opts, fd=None):
     check_state(state)
     if opts.vnc_socket and os.path.lexists(state / "screen.sock"):
         raise ValueError("display socket already exists")
+    if opts.wait_viewer and os.path.lexists(state / "control"):
+        raise ValueError("control socket already exists")
     with process(["swtpm", "socket", "--tpm2", "--tpmstate", "dir=tpm",
                   "--ctrl", "type=unixio,path=tpm.sock,mode=0600", "--terminate"], state) as tpm:
         wait_socket(tpm, state / "tpm.sock")
         fds = () if fd is None else (fd,)
         probe = opts.probe_seconds or opts.setup_preview
-        args = command(fd, probe, opts.kvm, opts.vnc_socket, opts.iso_offset, opts.iso_length)
-        with process(args, state, pass_fds=fds) as vm:
-            if opts.vnc_socket:
-                wait_socket(vm, state / "screen.sock")
-                (state / "screen.sock").chmod(0o600)
+        args = command(fd, probe, opts.kvm, opts.vnc_socket, opts.iso_offset, opts.iso_length,
+                       opts.wait_viewer)
+        with virtual_machine(args, state, fds, opts.vnc_socket) as vm:
+            if opts.vnc_socket and not opts.wait_viewer:
                 print("Private VNC socket", state / "screen.sock", flush=True)
             if probe:
                 probe_boot(vm, state, opts.probe_seconds)
             else:
+                if opts.wait_viewer:
+                    control_boot(vm, state, None, True)
                 raise SystemExit(vm.wait())
 
 
@@ -221,18 +295,22 @@ def main():
     probe.add_argument("--probe-seconds", type=int)
     probe.add_argument("--setup-preview", action="store_true", help="probe until the state/stop file appears")
     parser.add_argument("--vnc-socket", action="store_true", help="use a private Unix VNC socket instead of SDL")
+    parser.add_argument("--wait-viewer", action="store_true",
+                        help="hold a persistent --vnc-socket VM at reset until a viewer initializes")
     parser.add_argument("--kvm", action="store_true")
     parser.add_argument("--image-index", type=int, default=1)
     parser.add_argument("--locale", default="en-US")
     parser.add_argument("--stock", action="store_true")
     opts = parser.parse_args()
+    if opts.wait_viewer and (not opts.vnc_socket or opts.setup_preview or opts.probe_seconds is not None):
+        parser.error("--wait-viewer requires --vnc-socket and cannot be used with a probe or preview")
     if opts.probe_seconds is not None and not 30 <= opts.probe_seconds <= 2400:
         parser.error("probe duration must be 30 to 2400 seconds")
     state = opts.state.absolute()
     if opts.boot:
         if (opts.iso or opts.sha256 or opts.ovmf or opts.probe_seconds or opts.setup_preview
                 or opts.iso_offset or opts.iso_length is not None or opts.answer):
-            parser.error("--boot accepts --state, --kvm and --vnc-socket")
+            parser.error("--boot accepts --state, --kvm, --vnc-socket and --wait-viewer")
         return launch(state, opts)
     if not (opts.iso and opts.iso.suffix.lower() == ".iso" and opts.sha256 and opts.ovmf):
         parser.error("--install requires --iso file.iso, --sha256 and --ovmf")

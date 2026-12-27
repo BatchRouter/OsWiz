@@ -59,3 +59,28 @@ python3 -B media/windows/install_from_disc.py --install --iso "$OUTER_ISO" \
 ```
 
 SDL and TCG are the defaults. Add `--kvm` for hardware acceleration or `--vnc-socket` for the private display socket. Press a key at the first optical boot prompt and review the license terms yourself. This command has no probe timeout. Keep the VM state after shutdown. For subsequent boots use `python3 -B media/windows/guest.py --boot --state "$STATE"` with the same acceleration and display options.
+
+## Open persistent Windows from ShellWiz
+
+Use two Linux terminals on the same host and account. In both, set `OUTER_ISO` to the trusted OsWiz ISO and `STATE` to a short absolute path under a private Linux directory. Keep the first terminal running until Windows shuts down normally. The two VMs run separately and share only the display and input stream.
+
+**First installation.** In terminal one, set `DVD_SHA256` to the trusted digest of the embedded Windows ISO and `OVMF` to the firmware directory. Use a new state path.
+
+```sh
+python3 -B media/windows/install_from_disc.py --install --iso "$OUTER_ISO" \
+  --sha256 "$DVD_SHA256" --state "$STATE" --ovmf "$OVMF" --vnc-socket --wait-viewer
+```
+
+**Later boots.** In terminal one, use the existing state after installation. No Windows DVD, answer file or firmware template is attached again. Append `--kvm` to the Windows command in both cases if using KVM.
+
+```sh
+python3 -B media/windows/guest.py --boot --state "$STATE" --vnc-socket --wait-viewer
+```
+
+**For either command**, wait for the exact line `OSWIZ_WINDOWS_WAITING` before starting terminal two. Socket creation alone is too early. If the Windows helper exits first, inspect its error. Launch the desktop and open **Windows** in ShellWiz.
+
+```sh
+python3 -B media/boot.py "$OUTER_ISO" --windows-socket "$STATE/screen.sock"
+```
+
+The Windows CPU starts when QEMU reports [VNC_INITIALIZED](https://github.com/qemu/qemu/blob/v8.2.2/qapi/ui.json#L718-L742). Terminal one prints `OSWIZ_WINDOWS_CONNECTED` after the guest resumes. The helper sends no keys. Focus the viewer, respond to the first DVD boot prompt and review the license and account screens yourself. Wait mode runs only once per launch and cannot be combined with a disposable probe or preview. Closing the viewer or desktop leaves the persistent VM running. Use Windows shutdown before closing its terminal.
