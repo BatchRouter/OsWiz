@@ -1,16 +1,16 @@
 # OsWiz
 
-**KernelWiz is the base of OsWiz.** The current build boots a standalone Rust kernel on one x86-64 CPU in QEMU. It has a live serial console, user-mode tasks, page protection and a few system calls. The VM has no drives, shared folders or network. No Linux, Windows or macOS guest image is involved.
+**The default viewer starts [the upstream ShellWiz desktop and 20 Wiz apps](docs/upstream-desktop.md).** These are real Linux programs in a temporary Ubuntu 24.04 environment under WSL 2. Open Settings or double-click the app shortcuts. Closing the viewer discards the session. Network and host files are unavailable to the apps.
 
-The [graphical build](docs/graphical.md) boots into a native freestanding port of ShellWiz with a taskbar, Start search, mouse and keyboard input, and six built-in windows. It runs one user-mode process. All state is temporary. There is no installer or general application loader. The [Linux reference lab](docs/linux-lab.md) is a separate comparison environment for Wine and the hosted desktop stack.
+KernelWiz is the intended standalone base. Its [graphical lab](docs/graphical.md) boots in QEMU and exercises display, input and small user programs. Its experimental desktop is separate from the upstream Linux session. [The runtime inventory](docs/suite-port.md) describes the work needed for the same upstream apps to run on KernelWiz.
 
-## Run it
+## Run the standalone kernel lab
 
 On x86-64 Linux or WSL2, use stable Rust, GNU binutils for x86-64, Python 3, Bash, GNU coreutils and QEMU system x86 with its Multiboot firmware. The build uses Rust's [freestanding target](https://doc.rust-lang.org/rustc/platform-support/x86_64-unknown-none.html).
 
 ```sh
 rustup target add x86_64-unknown-none
-# Desktop requires a sibling ShellWiz clone, Git, tar, patch and QEMU SDL.
+# Desktop requires a sibling ShellWiz clone, Git, tar, patch, LLVM 18 with LLD and QEMU SDL.
 CHECK_SESSION=1 bash scripts/build-desktop.sh
 bash scripts/desktop.sh
 

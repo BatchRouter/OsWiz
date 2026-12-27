@@ -1,0 +1,106 @@
+{
+  "ApiWiz": {
+    "sha": "81530b9f35c41826e12a0f0f821892266db1d8ca",
+    "run": 52105782472,
+    "artifact": 17974188626,
+    "archive_sha256": "4543d4e3bde550f3caff7d94092cd250fbba116f429e1b78391ab82e06306e08",
+    "deb": "apiwiz-linux-x64.deb",
+    "digest": "655fea2cd6c7f3d537a26a0320ed82d11ff5188b44f739433f9e79e913abf706"
+  },
+  "BenchWiz": {
+    "sha": "c8a1999fc838ca5a35e882377dc48eba4076be3a",
+    "run": 52105803850,
+    "artifact": 17975032507,
+    "archive_sha256": "14f60cc77e3ab815f79004b6d8df9e80cab2228577fa0dfec9afe3e7f0ec1f33",
+    "deb": "benchwiz-linux-x64.deb",
+    "digest": "9f508480d522394201579c3d1f394ba6baac7febbde9cd2283c6b338574395e6"
+  },
+  "CopyWiz": {
+    "sha": "19fe668adb765784ef611969f3d4d636d4a9abb2",
+    "run": 52105769590,
+    "artifact": 17974734510,
+    "archive_sha256": "b6b291eb9455912c5337b45204379721c2c6273e52fbf6ec7d28f5952800acde",
+    "deb": "copywiz-linux-x64.deb",
+    "digest": "de2fb747e81c9da226dac3201790257e23a31d07ade02d8e1c9dd2c716d7157a"
+  },
+  "GrepWiz": {
+    "sha": "647c68ee7b2f79cc9b1a5747d19ce647586d9725",
+    "run": 52105815903,
+    "artifact": 17975600116,
+    "archive_sha256": "eec79b0b58926418157cb4f0895a09e8f8626581bfd5986addc47585f5561f74",
+    "deb": "grepwiz-linux-x64.deb",
+    "digest": "a80068dc545c32cbf3ba46f1fd3d1e2145b73e542d628a6aff854bea91e63c80"
+  },
+  "HashWiz": {
+    "sha": "6dad8b8a11d09e6f8afa13ce5c4e979392d5dc48",
+    "run": 52105816144,
+    "artifact": 17974494272,
+    "archive_sha256": "1afd0b069d213f6611dcc0f8abc7027d46a905ae9b164c2817795ade9fb98b9c",
+    "deb": "hashwiz-linux-x64.deb",
+    "digest": "f4c9a3bde71e72c7b5709295cf153c7925d4a139742293e672de4cd6354bdbfe"
+  },
+  "McpWiz": {
+    "sha": "62f438acfd593e9958a9461fb85047a0865933f2",
+    "run": 52105792696,
+    "artifact": 17975186731,
+    "archive_sha256": "d400112c4addff2b7399799f9bcf7c77a73afb28824bda3cdf14304c837ce198",
+    "deb": "mcpwiz-linux-x64.deb",
+    "digest": "768ae5ad9bf4e6b21f3c717d54ed9fa7b80dd655a13640b1ebcddfc58d53435c"
+  },
+  "SearchWiz": {
+    "sha": "137a6bbf0c395179d4bce96cc425f863aff73b4a",
+    "run": 52105792346,
+    "artifact": 17974457583,
+    "archive_sha256": "163a4210977c4001cbcb80a64ba36da3fbe2b99012fc4ed75c32c5884a8919f5",
+    "deb": "searchwiz-linux-x64.deb",
+    "digest": "e2b55b05e53c12e9c3a46240b468e74c5fd610725d497c98a71f4f1bbb880d65"
+  },
+  "SortWiz": {
+    "sha": "205de7729c4f91416b74a1c23024df9aede310c9",
+    "run": 52105782038,
+    "artifact": 17974534466,
+    "archive_sha256": "539ed4e4a9fef6f4a705bf6db48472a4e6209f238b4c9c49cd6c3d1fce235f11",
+    "deb": "sortwiz-linux-x64.deb",
+    "digest": "c0e8693a770d3acc1dcc7e8757abb6355d3b97cf83418c6afb013834a85cc831"
+  },
+  "SpaceWiz": {
+    "sha": "db2092b5ae5605a7fa02fe58fe80440acdd08c7d",
+    "run": 52105782695,
+    "artifact": 17974608777,
+    "archive_sha256": "48a7200df926ac635fff263c38291ed54cf5e16ae926973cad1edcf7d9af4157",
+    "deb": "spacewiz-linux-x64.deb",
+    "digest": "11d957c5635d2e344e7999a882c1c97b524d3afe8fb59311766a1c1fcce3d9b4"
+  },
+  "StoreWiz": {
+    "sha": "164912cfa7a71e99fe05947a5c75115c10add355",
+    "run": 52105803761,
+    "artifact": 17975131374,
+    "archive_sha256": "a11772e5d0c64d27bea042edf335e78e0277d7743ff6705c9d80da3d330922a2",
+    "deb": "storewiz-linux-x64.deb",
+    "digest": "29c88db06b8651d1ca26f92c05971c55899578eed1706e04d739a0b475cbf8b3"
+  },
+  "TaskWiz": {
+    "sha": "3fed0bcde516a6e0c19c0f7e3e9eb1805c044152",
+    "run": 52105792429,
+    "artifact": 17975165462,
+    "archive_sha256": "0a9d6946ecdd4a1184a6fdd17c89f0aca68a32074ebc1342dc8ad493efade8f0",
+    "deb": "taskwiz-linux-x64.deb",
+    "digest": "7d44c309868b512955549621cd77b9089038d3381495c618ec30ab45492c500a"
+  },
+  "WatchWiz": {
+    "sha": "80cb28ba0414617cbaf41066b4778e2aef2a6545",
+    "run": 52105804353,
+    "artifact": 17974529757,
+    "archive_sha256": "7ecbcc85fe261191c75fd6f929966d625a713e14ee1c2e46c07671940a511340",
+    "deb": "watchwiz-linux-x64.deb",
+    "digest": "52bd29a0688866ed1a9bae6dab7f501d8e38dcf03ef1ee133a60b3474fca7046"
+  },
+  "ZipWiz": {
+    "sha": "a036f8f556416e215c31bb51d5138863b5aefac7",
+    "run": 52105771290,
+    "artifact": 17975225859,
+    "archive_sha256": "a61dd3edda5f22bb0cfd667059bf3275799d9cbce76561a0e535203e0e951ab1",
+    "deb": "zipwiz-linux-x64.deb",
+    "digest": "bb23d5675e6dea48eef4f360d64f2756151f3f3074e04cc9acf8103f67be5415"
+  }
+}
