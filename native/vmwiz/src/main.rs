@@ -29,6 +29,9 @@ use windows_sys::{
 struct Display {
     pixels: Mutex<Vec<u8>>,
     dims: rfb::Size,
+    damage: Mutex<Option<rfb::Damage>>,
+    drag: Mutex<Option<(i32, i32)>>,
+    wheel: Mutex<rfb::Wheel>,
     tx: Sender<Vec<u8>>,
     shell: bool,
 }
@@ -114,7 +117,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
                     SetCapture(hwnd);
                 }
-                let mask = (wp & 1) as u8 | ((wp & 2) << 1) as u8 | ((wp & 16) >> 3) as u8;
+                let mask = rfb::buttons(wp);
+                *d.drag.lock().unwrap() =
+                    (mask != 0).then_some((lp as i16 as i32, (lp >> 16) as i16 as i32));
                 pointer(d, hwnd, lp as i16 as i32, (lp >> 16) as i16 as i32, mask);
                 if matches!(msg, WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP) && mask == 0 {
                     ReleaseCapture();
@@ -127,17 +132,23 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     y: (lp >> 16) as i16 as i32,
                 };
                 ScreenToClient(hwnd, &mut p);
-                pointer(
-                    d,
-                    hwnd,
-                    p.x,
-                    p.y,
-                    if (wp >> 16) as i16 > 0 { 8 } else { 16 },
-                );
-                pointer(d, hwnd, p.x, p.y, 0);
+                let steps = d.wheel.lock().unwrap().steps((wp >> 16) as i16);
+                let buttons = rfb::buttons(wp);
+                for _ in 0..steps.unsigned_abs() {
+                    pointer(d, hwnd, p.x, p.y, buttons | if steps > 0 { 8 } else { 16 });
+                    pointer(d, hwnd, p.x, p.y, buttons);
+                }
                 0
             }
-            WM_KILLFOCUS => {
+            WM_CAPTURECHANGED | WM_KILLFOCUS => {
+                let drag = d.drag.lock().unwrap().take();
+                if let Some((x, y)) = drag {
+                    pointer(d, hwnd, x, y, 0);
+                }
+                if msg == WM_CAPTURECHANGED {
+                    return 0;
+                }
+                *d.wheel.lock().unwrap() = rfb::Wheel::default();
                 for sym in [0xffe1, 0xffe3, 0xffe9] {
                     key(d, sym, false);
                 }
@@ -150,7 +161,22 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 0
             }
             REDRAW => {
-                InvalidateRect(hwnd, null(), 0);
+                let pending = d.damage.lock().unwrap().take();
+                if let Some(region) = pending {
+                    let mut area = RECT::default();
+                    GetClientRect(hwnd, &mut area);
+                    if area.right > 0 && area.bottom > 0 {
+                        let rfb::Damage(x, y, right, bottom) =
+                            region.client(d.dims, (area.right as usize, area.bottom as usize));
+                        let dirty = RECT {
+                            left: x as i32,
+                            top: y as i32,
+                            right: right as i32,
+                            bottom: bottom as i32,
+                        };
+                        InvalidateRect(hwnd, &dirty, 0);
+                    }
+                }
                 0
             }
             WM_PAINT => {
@@ -231,6 +257,9 @@ fn run() -> io::Result<()> {
         .set(Display {
             pixels: Mutex::new(vec![0; dims.0 * dims.1 * 4]),
             dims,
+            damage: Mutex::new(None),
+            drag: Mutex::new(None),
+            wheel: Mutex::default(),
             tx,
             shell,
         })
@@ -254,7 +283,7 @@ fn run() -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
         let title = if shell {
-            w!("OsWiz  |  ShellWiz and Wiz apps  |  Linux (WSL 2)")
+            w!("OsWiz  |  ShellWiz on Linux (WSL 2)  |  VMWiz")
         } else {
             w!("KernelWiz lab  |  OsWiz  |  VMWiz")
         };
@@ -294,8 +323,16 @@ fn run() -> io::Result<()> {
             }
         });
         thread::spawn(move || {
-            let _ = rfb::stream(&mut reader, &d.pixels, &d.tx, dims, || {
-                PostMessageW(id as HWND, REDRAW, 0, 0);
+            let _ = rfb::stream(&mut reader, &d.pixels, &d.tx, dims, |rect| {
+                let mut pending = d.damage.lock().unwrap();
+                if let Some(old) = *pending {
+                    *pending = Some(old.include(rect));
+                } else {
+                    *pending = Some(rect);
+                    if PostMessageW(id as HWND, REDRAW, 0, 0) == 0 {
+                        *pending = None;
+                    }
+                }
             });
             PostMessageW(id as HWND, WM_CLOSE, 0, 0);
         });
