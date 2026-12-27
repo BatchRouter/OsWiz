@@ -80,7 +80,7 @@ def main():
     parser.add_argument("--initrd", type=Path, default=out / "oswiz.cpio")
     parser.add_argument("--monitor", type=Path, default=out / "monitor/kernelwiz-svm.bin")
     parser.add_argument("--ovmf", type=Path)
-    optical_probe.options(parser)
+    optical_probe.options(parser, manager=True)
     args = parser.parse_args()
     uefi = args.mode == "firmware"
     if uefi != bool(args.ovmf):
@@ -109,6 +109,8 @@ def main():
         print(output, end="", flush=True)
         validate(output, result.returncode, uefi, optical, args.reader)
         print("Verified ordered guest events and clean QEMU exit.")
+        if args.reader == "manager":
+            print("Verified the first 16 MiB of boot.wim reads and resumed Linux. Windows PE boot remains unverified.")
 
 
 if __name__ == "__main__":

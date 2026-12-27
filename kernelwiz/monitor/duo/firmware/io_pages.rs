@@ -4,7 +4,7 @@ use super::*;
 const PAGE: usize = 4096;
 const BASE: usize = FLASH + SIZE;
 const END: usize = BASE + 17 * PAGE;
-const _: () = assert!(END <= FLASH + 5 * M && END < if MEDIA { RAM } else { 1024 * M });
+const _: () = assert!(END <= FLASH + 5 * M && END < SLOT_END);
 
 pub(super) fn apic(vm: &mut Machine) {
     // SAFETY: the aligned region above ROM belongs exclusively to this
@@ -17,7 +17,7 @@ pub(super) fn apic(vm: &mut Machine) {
         dword(mem, off, 1 << 16);
     }
     // The unused low-GiB second directory is available as a PT because
-    // the firmware slot has at most 256 MiB and its PDPT[1] is clear.
+    // the firmware slot has at most 1 GiB and its PDPT[1] is clear.
     qword(vm.ctl, 0x9fb8, (CONTROL_B + 0x8000) as u64 | 7);
     qword(vm.ctl, 0x8000, BASE as u64 | 7);
     vm.ctl[0x5c] = 1;

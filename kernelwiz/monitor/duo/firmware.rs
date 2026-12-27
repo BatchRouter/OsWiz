@@ -14,7 +14,7 @@ const READER: bool = cfg!(feature = "svm-reader");
 pub(in crate::monitor) const SIZE: usize = 4 * M;
 const FLASH: usize = RAM_B + B_BYTES;
 pub(in crate::monitor) const FIRST_WRITE: u64 = 0x80b000;
-const _: () = assert!(FLASH + SIZE < 1024 * M);
+const _: () = assert!(FLASH + SIZE < SLOT_END);
 
 pub(in crate::monitor) fn exercise(mut vm: Machine, flash: &[u8]) -> Result<(), ()> {
     // SAFETY: this dedicated, aligned area is above both backing ranges.
@@ -24,8 +24,15 @@ pub(in crate::monitor) fn exercise(mut vm: Machine, flash: &[u8]) -> Result<(), 
     vm.reset(0xfff0, false);
     vm.init_fx();
     let c = &mut vm.ctl;
-    // Remove all desktop-sized RAM leaves before exposing the smaller
-    // firmware address space. The second GiB is absent in both profiles.
+    // Private slot 2 can be smaller or larger than ordinary Linux.
+    // In the manager profile fill the rest of the first page directory.
+    // The second GiB remains absent, leaving its page free for APIC.
+    #[cfg(all(feature = "svm-manager", not(feature = "svm-media")))]
+    {
+        for i in LIMIT / (2 * M)..B_BYTES / (2 * M) {
+            qword(c, 0x7000 + i * 8, (RAM_B + i * 2 * M) as u64 | 0x87);
+        }
+    }
     c[0x7000 + B_BYTES / (2 * M) * 8..0x9000].fill(0);
     qword(c, 0x6008, 0);
     // V_INTR_MASKING keeps the foreground Linux timer on the outer PIC
@@ -91,7 +98,7 @@ pub(in crate::monitor) fn exercise(mut vm: Machine, flash: &[u8]) -> Result<(), 
     }
     if disc {
         const WORK: usize = FLASH + 5 * M;
-        const _: () = assert!(WORK + 4 * M <= if MEDIA { RAM } else { 1024 * M });
+        const _: () = assert!(WORK + 4 * M <= SLOT_END);
         // SAFETY: L1 owns this reserved region above the ROM and MMIO
         // scratch pages. Neither guest has a mapping of this memory.
         let buf = unsafe { slice::from_raw_parts_mut((ALIAS + WORK) as *mut u8, 4 * M) };

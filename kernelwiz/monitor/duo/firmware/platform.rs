@@ -187,6 +187,10 @@ pub(super) fn enumerate(vm: &mut Machine) -> Result<(), ()> {
             }
             _ => return Err(()),
         }
+        #[cfg(feature = "svm-reader")]
+        if MANAGER && pc.reader.progress(vm)? {
+            return Ok(());
+        }
         vm.switch();
     }
     Err(())

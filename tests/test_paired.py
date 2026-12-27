@@ -27,6 +27,24 @@ class PairedTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             paired.validate(trace.replace("0xcafe0040", "0xcafe0008"), 33, False)
 
+    def test_manager_requires_file_reads_and_resume(self):
+        dvd = "KW_OPTICAL_OK catalog=22 lba=536 bytes=1037120 crc32=8c0dba77"
+        expected = paired.markers(True, dvd)
+        stop = "KW_EFI_STOP reader_reads=8 dvd_reads=287"
+        events = paired.optical_probe.reader_events("manager", dvd, expected, [stop])
+        full = "\n".join(events)
+        paired.validate(full, 33, True, dvd, "manager")
+        for marker in ["KW_EFI_TIMER vector=32", "KW_EFI_INPUT com1=space",
+                       "KW_EFI_COM1 Loading files...", "KW_EFI_WIM lba=10688 bytes=16777216 stop=prefix",
+                       "KW_OVMF_OK linux_resumed=1"]:
+            with self.assertRaises(RuntimeError):
+                paired.validate(full.replace(marker, ""), 33, True, dvd, "manager")
+        for mode in ("start", "load", None):
+            with self.assertRaises(RuntimeError):
+                paired.validate(full, 33, True, dvd, mode)
+        with self.assertRaises(RuntimeError):
+            paired.validate(full.replace("16777216", "1048576"), 33, True, dvd, "manager")
+
     def test_backend(self):
         paired.require_backend("QEMU emulator version 11.2.0 (build)")
         for version in ("QEMU emulator version 8.2.2", "11.2.0", "QEMU emulator version 11.2.01"):

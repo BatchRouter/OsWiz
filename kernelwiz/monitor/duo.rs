@@ -9,13 +9,30 @@ unsafe extern "C" {
 
 pub(super) const CONTROL_B: usize = CONTROL + M;
 pub(super) const RAM_B: usize = if MEDIA { 416 * M } else { 512 * M };
-const B_BYTES: usize = if MEDIA { 64 * M } else { LIMIT };
+// The serial loader requires session_ram (at least 1760 MiB). A
+// 1 GiB firmware slot plus its ROM and scratch ends below 1600 MiB.
+// The desktop's Linux backing starts at 512 MiB and retains its own limit.
+const MANAGER: bool = cfg!(feature = "svm-manager") && !MEDIA;
+const SLOT_END: usize = if MEDIA {
+    RAM
+} else if MANAGER {
+    1600 * M
+} else {
+    1024 * M
+};
+const B_BYTES: usize = if MANAGER {
+    1024 * M
+} else if MEDIA {
+    64 * M
+} else {
+    LIMIT
+};
 pub(super) const ALIAS: usize = 2048 * M;
 const _: () = assert!(CONTROL + CTL_BYTES <= CONTROL_B && CONTROL_B + CTL_BYTES < RAM);
 const _: () = assert!(if MEDIA {
     CONTROL_B + CTL_BYTES <= 400 * M && RAM_B >= 416 * M && RAM_B + B_BYTES + 5 * M <= RAM
 } else {
-    RAM + LIMIT < RAM_B && RAM_B + B_BYTES + 5 * M <= 1024 * M
+    RAM + LIMIT < RAM_B && RAM_B + B_BYTES + 5 * M <= SLOT_END
 });
 
 impl Machine {

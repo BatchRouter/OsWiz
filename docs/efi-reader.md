@@ -11,6 +11,7 @@ One simulated AMD CPU under QEMU 11.2.0 TCG on Windows ran all three stages. Thi
 | [Secure Boot capable OVMF lab](firmware-dvd.md) | DXE service table CRCs and the first SMI enable read. KernelWiz parses the optional DVD independently. | Actual SMM transitions, authenticated storage and TPM support |
 | `EFI_LAB=load` | Plain OVMF discovers both devices. A UEFI application opens the DVD loader, checks it, calls `LoadImage` and `UnloadImage` and returns control to Linux. | No attempt to run the loaded file in this build |
 | `EFI_LAB=start` | `StartImage` enters the Windows DVD bootstrap. Its COM1 prompt is observed. No key is supplied. EFI returns `0x8000000000000012` (timeout). Linux resumes. | Windows Boot Manager beyond the prompt, Windows PE, Setup and Windows kernel boot |
+| `EFI_LAB=manager` (serial only) | Boot Manager displays `Loading files...`, completes the first 16 MiB of sequential WIM reads and yields to Linux when KernelWiz stops that slot. | Windows PE startup and the remaining firmware requirements |
 
 The [separate Windows Setup viewer](../media/windows/README.md) reached the license page in another host VM. No Windows application windows have been exported from the KernelWiz firmware slot. The [macOS importer](../media/macos/host/IMPORT.md) can be tested with synthetic media on Linux. Native restore and display validation are still pending on Apple silicon.
 
@@ -23,11 +24,27 @@ The [separate Windows Setup viewer](../media/windows/README.md) reached the lice
 5. The first attempt returned `BlInitializeLibrary failed 0xc0000185`. An independent call to `GetTime` also returned a device error. The virtual CMOS implementation had allowed a write to clear the read-only valid-time bit in register D. Preserving that bit produced a valid date and let the same loader reach its actual prompt. The clock uses a fixed date for testing. The PM timer advances per read.
 6. The app logs to port `0xe9`. KernelWiz separately observes the exact COM1 prompt. The verifier requires the matching profile, file identity, nonzero reads from each device, expected return status and ordered Linux progress. An early error, an unloaded image, a lone print or a missing desktop cannot pass the prompt test. The status code 33 from QEMU denotes a completed serial experiment alone.
 
+## Boot Manager and Windows PE media
+
+The 256 MiB fixture first produced `0xc0000017` and a message about RAM disk allocation. In the serial manager profile only, slot 2 gets a separate 1 GiB at physical 512 MiB. Slot 1 keeps 256 MiB at physical 128 MiB. The existing serial entry guard requires the outer machine to supply at least 1,760 MiB. The highest byte of slot 2, its firmware, tables and scratch stays below 1,600 MiB. No host files are mapped into the guests.
+
+After the exact DVD prompt, the monitor offers one synthetic space per countdown dot for up to three dots. It stops sending keys on the first other character. A bounded series of simulated APIC timer pulses gives the firmware an opportunity to poll input. Interrupt injection is restricted to the configured timer vector, enabled interrupts, a clear interrupt shadow and an empty pending event. Timing depends on the fixture and does not provide a general clock or keyboard. One unassisted serial byte alone had previously timed out.
+
+This profile requires both the observed loading message and completed 1 MiB reads over the first 16 MiB of `sources/boot.wim` beginning at LBA 10688 on the pinned DVD. The first request must contain the WIM signature. Verify the file location independently with a local 7-Zip UDF reader and GNU dd. Both streams below produced SHA-256 `6cad04d5952a979513576dfef6e9965caf0812ce1d3d699f94a3c28f4674c0e0` on this DVD.
+
+```sh
+set -o pipefail
+7z x -so "$WINDOWS_ISO" sources/boot.wim | sha256sum
+dd if="$WINDOWS_ISO" bs=2048 skip=10688 count=538987776 iflag=count_bytes status=none | sha256sum
+```
+
+An exploratory firmware-only run recorded 514 consecutive full-size requests before Windows Boot Manager displayed `0xc0000225`. The trace omitted small transfers, including any final 19,712-byte remainder. It cannot certify the entire file transfer or show why startup failed. This result is independent of the bounded Linux resume test.
+
 ## Reproduce
 
 Use the [paired lab prerequisites](paired-guests.md), GCC, GNU ld with `i386pep`, Python 3 and the plain `OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd` from Ubuntu ovmf 2024.02-2ubuntu0.10. The exact firmware pins are in [uefi.py](../media/uefi.py). Use a trusted local Windows 11 Enterprise LTSC 2024 evaluation DVD with SHA-256 `67cec5865eaa037a72ddc633a717a10a2bed50778862267223ddb9c60ef5da68` inside a private OsWiz image. No automatic download is performed. Other DVD versions are outside this test.
 
-Set `KERNEL`, `QEMU`, `OVMF` and `COMBINED` to the Linux kernel, tested QEMU executable, firmware directory and private combined image. Use the same mode for every step. Choose `load` first or `start` to exercise the prompt.
+Set `KERNEL`, `QEMU`, `OVMF` and `COMBINED` to the Linux kernel, tested QEMU executable, firmware directory and private combined image. Use the same mode for every step. Choose `load` first, `start` to exercise the prompt or `manager` for the serial WIM read test.
 
 ```sh
 export EFI_LAB=start
@@ -39,7 +56,7 @@ python3 scripts/paired.py firmware --kernel "$KERNEL" \
   --reader "$EFI_LAB" --optical-iso "$COMBINED" --loader-sha256 "$loader"
 ```
 
-For the desktop use an existing [real ShellWiz initramfs](../media/README.md) as `DESKTOP_INITRD`. The image below uses the original combined image as a second, read-only source so no duplicate installer archive is needed.
+For the desktop set `EFI_LAB` to `load` or `start` and use an existing [real ShellWiz initramfs](../media/README.md) as `DESKTOP_INITRD`. The image below uses the original combined image as a second, read-only source so no duplicate installer archive is needed.
 
 ```sh
 UEFI_PROBE=1 bash media/build-kernel.sh
@@ -54,7 +71,7 @@ Omit `--check` for a visible desktop. The Windows prompt appears in the serial t
 
 ## Next tests
 
-A single simulated UART keystroke did not advance this loader. Build an independent test of the UEFI console input protocol and interrupt delivery. Require new DVD reads beyond the prompt before claiming further progress. Add and verify ACPI tables and GOP graphics, then test Windows PE in a larger isolated second slot. The current slot has 256 MiB in the serial test and 64 MiB with the desktop. No persistent installation belongs in these tests.
+Trace the last partial WIM request and verify a streaming digest before investigating the next Windows failure. Check the memory map, ACPI tables and GOP graphics independently. Measure the firmware clock and timer path. The current desktop has only 64 MiB free in its second slot and requires a separate layout before attempting the larger test. No persistent installation belongs in these tests.
 
 ## Technical references
 

@@ -1,8 +1,9 @@
 //! Bounded peripherals for the plain OVMF reader profile. No host input.
-//! The serial terminal observes the DVD prompt and never supplies a key.
+//! Only the serial manager probe sends input at the reviewed DVD prompt.
 use super::*;
 
 const START: bool = cfg!(feature = "svm-handoff");
+const LOADING: &[u8] = b"Loading files...";
 const PROMPT: &[u8] = b"Press any key to boot from CD or DVD";
 
 #[derive(Default)]
@@ -13,6 +14,13 @@ pub(super) struct Devices {
     pm1: u32,
     seen: usize,
     debug: usize,
+    pending: bool,
+    delivered: bool,
+    dots: u8,
+    prompt_ended: bool,
+    timer: bool,
+    windows: usize,
+    loading: usize,
 }
 
 impl Devices {
@@ -22,7 +30,9 @@ impl Devices {
         self.drives[1].configure(Some(cap));
         // Deterministic BCD 2026-01-01. Static time is only for this probe.
         self.cmos = [0, 0, 0, 0, 0, 0, 5, 1, 1, 0x26, 0x26, 2, 0, 128, 0, 0];
-        if START {
+        if MANAGER {
+            line!("KW_EFI_MANAGER dvd={cap} ram_mib=1024");
+        } else if START {
             line!("KW_EFI_HANDOFF dvd={cap}");
         } else {
             line!("KW_EFI_READER dvd={cap}");
@@ -46,6 +56,33 @@ impl Devices {
     }
 
     fn serial(&mut self, byte: u8) {
+        if MANAGER && self.seen == PROMPT.len() {
+            if !self.prompt_ended {
+                if byte == b'.' {
+                    // UART polling can discard the first keystroke. Permit
+                    // one space per countdown dot for at most three dots,
+                    // and retire input permanently on the first other byte.
+                    if self.dots < 3 {
+                        self.pending = true;
+                        self.dots += 1;
+                    }
+                } else {
+                    self.prompt_ended = true;
+                    self.pending = false;
+                }
+            }
+            if self.delivered && self.loading < LOADING.len() {
+                if byte == LOADING[self.loading] {
+                    self.loading += 1;
+                    if self.loading == LOADING.len() {
+                        line!("KW_EFI_COM1 Loading files...");
+                    }
+                } else {
+                    self.loading = usize::from(byte == LOADING[0]);
+                }
+            }
+            return;
+        }
         if !START || self.debug == 0 || self.seen == PROMPT.len() {
             return;
         }
@@ -85,11 +122,20 @@ impl Devices {
         Ok(())
     }
 
-    pub(super) fn input(&self, port: u64, width: u64, rtc: u8) -> Result<u32, ()> {
+    pub(super) fn input(&mut self, port: u64, width: u64, rtc: u8) -> Result<u32, ()> {
         match (port, width) {
             (0x6000..=0x607f, _) => self.drives[io_pages::drive(port, false)?].read(port, width),
             (0x604, 2 | 4) => Ok(self.pm1),
             (0x600 | 0x602, 2) => Ok(0),
+            (0x3fd, 1) if self.pending => Ok(0x61),
+            (0x3f8, 1) if self.com[3] & 0x80 == 0 && self.pending => {
+                self.pending = false;
+                if !self.delivered {
+                    line!("KW_EFI_INPUT com1=space");
+                    self.delivered = true;
+                }
+                Ok(32)
+            }
             (0x3fd, 1) => Ok(0x60),
             (0x3fe, 1) => Ok(0xb0),
             (0x3fa, 1) => Ok(0xc1),
@@ -103,7 +149,57 @@ impl Devices {
         }
     }
 
+    /// Model the first 25 timer pulses after the DVD prompt, without
+    /// host input. The cadence counts open interrupt windows in this
+    /// pinned TCG fixture only. It does not reflect elapsed time.
+    /// Require the firmware's enabled periodic APIC timer, an open
+    /// interrupt window and no pending injection on this stopped vCPU.
+    pub(super) fn progress(&mut self, vm: &mut Machine) -> Result<bool, ()> {
+        if self.drives[1].wim_bytes == blk::PREFIX {
+            if !self.timer
+                || !self.delivered
+                || self.loading != LOADING.len()
+                || self.drives[0].reads == 0
+            {
+                return Err(());
+            }
+            line!("KW_EFI_WIM lba=10688 bytes={} stop=prefix", blk::PREFIX);
+            return self.stop();
+        }
+        if (self.pending || self.delivered)
+            && self.windows < 6000
+            && get(vm.ctl, 0x570) & 512 != 0
+            && get(vm.ctl, 0x68) & 1 == 0
+        {
+            self.windows += 1;
+            if self.windows != 1 && !self.windows.is_multiple_of(250) {
+                return Ok(false);
+            }
+            // SAFETY: the serial prompt requires ECAM and APIC setup.
+            // Slot 2 is stopped. This private APIC shadow is page zero
+            // of the region immediately following its firmware.
+            let page = unsafe { slice::from_raw_parts((ALIAS + FLASH + SIZE) as *const u8, 4096) };
+            if get(page, 0x320) != 0x20020
+                || get(page, 0xf0) & 0x100 == 0
+                || get(page, 0x80) != 0
+                || get(vm.ctl, 0xa8) & (1 << 31) != 0
+            {
+                return Err(());
+            }
+            qword(vm.ctl, 0xa8, 0x80000020);
+
+            if !self.timer {
+                self.timer = true;
+                line!("KW_EFI_TIMER vector=32");
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) fn finish(&self, code: u32) -> Result<bool, ()> {
+        if MANAGER {
+            return Err(());
+        }
         let [a, b] = &self.drives;
         if self.debug == 0
             || a.reads == 0
@@ -116,6 +212,11 @@ impl Devices {
         {
             return Err(());
         }
+        self.stop()
+    }
+
+    fn stop(&self) -> Result<bool, ()> {
+        let [a, b] = &self.drives;
         line!("KW_EFI_STOP reader_reads={} dvd_reads={}", a.reads, b.reads);
         Ok(true)
     }

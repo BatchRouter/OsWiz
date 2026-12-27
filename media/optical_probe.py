@@ -7,8 +7,9 @@ DVD = "67cec5865eaa037a72ddc633a717a10a2bed50778862267223ddb9c60ef5da68"
 LOADER = "7cd32d9c2b3b976b3d4546b18d8f8bbdfc7093d83220729e8b7d624a1fafa2e8"
 
 
-def options(parser):
-    parser.add_argument("--reader", choices=("load", "start"), help="Require a matching EFI_LAB profile")
+def options(parser, manager=False):
+    modes = ("load", "start", "manager") if manager else ("load", "start")
+    parser.add_argument("--reader", choices=modes, help="Require a matching EFI_LAB profile")
     parser.add_argument("--optical-iso", type=Path, help="Local OsWiz ISO containing windows/setup.iso")
     parser.add_argument("--loader-sha256", help="Trusted digest of the x64 EFI file on that DVD")
 
@@ -48,16 +49,18 @@ def prepare(args, probe):
 def reader_events(mode, optical, original, actual):
     """Replace the secure DXE checkpoint with the plain firmware protocol."""
     import re
-    if mode not in ("load", "start") or not optical:
+    if mode not in ("load", "start", "manager") or not optical:
         raise RuntimeError("Missing UEFI lab profile or independent DVD inspection")
     pos = original.index("KW_OVMF_LONG cr3=0x800000") + 1
     end = original.index(optical, pos) + 1
     stop = [line for line in actual if line.startswith("KW_EFI_STOP ")]
     if len(stop) != 1 or not re.fullmatch(r"KW_EFI_STOP reader_reads=[1-9]\d* dvd_reads=[1-9]\d*", stop[0]):
         raise RuntimeError("Missing completed reads on both virtual disks")
+    profile = {"load": "KW_EFI_READER dvd=5112850432",
+               "start": "KW_EFI_HANDOFF dvd=5112850432",
+               "manager": "KW_EFI_MANAGER dvd=5112850432 ram_mib=1024"}
     events = [
-        optical,
-        ("KW_EFI_HANDOFF" if mode == "start" else "KW_EFI_READER") + " dvd=5112850432",
+        optical, profile[mode],
         "KW_OVMF_PLATFORM pci=0x29c0 pic=masked apic=0xfee000f0",
         "KW_OVMF_CONFIG signature=QEMU revision=1 files=0 cpus=1",
         "KW_OVMF_CPU present=0 next_selector=1",
@@ -70,7 +73,11 @@ def reader_events(mode, optical, original, actual):
         "EFI_READER_OK bytes=1037120 crc32=0x8c0dba77",
         "EFI_IMAGE_LOADED bytes=1298432 type=application",
     ]
-    if mode == "start":
+    if mode == "manager":
+        events += ["EFI_CALL_START", "KW_EFI_COM1 Press any key to boot from CD or DVD",
+                   "KW_EFI_TIMER vector=32", "KW_EFI_INPUT com1=space",
+                   "KW_EFI_COM1 Loading files...", "KW_EFI_WIM lba=10688 bytes=16777216 stop=prefix"]
+    elif mode == "start":
         events += ["EFI_CALL_START", "KW_EFI_COM1 Press any key to boot from CD or DVD",
                    "EFI_RETURN status=0x8000000000000012"]
     else:

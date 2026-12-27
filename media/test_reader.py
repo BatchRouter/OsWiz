@@ -32,9 +32,10 @@ def transcript(mode):
 
 class ReaderTests(unittest.TestCase):
     def test_require_matching_profile(self):
-        for mode, tag in [(None, b"ordinary"), ("load", b"KW_EFI_READER"), ("start", b"KW_EFI_HANDOFF")]:
+        for mode, tag in [(None, b"ordinary"), ("load", b"KW_EFI_READER"), ("start", b"KW_EFI_HANDOFF"),
+                          ("manager", b"KW_EFI_MANAGER")]:
             uefi.check_reader(tag, mode)
-            for wrong in {None, "load", "start"} - {mode}:
+            for wrong in {None, "load", "start", "manager"} - {mode}:
                 with self.assertRaises(ValueError):
                     uefi.check_reader(tag, wrong)
             with self.assertRaises(ValueError):

@@ -2,6 +2,9 @@
 use super::*;
 
 const IMAGE: &[u8; 1_474_560] = include_bytes!(concat!(env!("OUT_DIR"), "/reader.img"));
+// Only the independently reviewed DVD has this WIM extent.
+pub(super) const PREFIX: usize = 16 * M;
+const BOOT_WIM: usize = 10688 * 2048;
 const RO: u32 = 1 << 5;
 const BLOCK_SIZE: u32 = 1 << 6;
 
@@ -12,6 +15,7 @@ pub(super) struct Drive {
     status: u32,
     features: u32,
     pub(super) reads: u32,
+    pub(super) wim_bytes: usize,
     dvd: bool,
 }
 
@@ -65,6 +69,7 @@ impl Drive {
         // both device sources and the active Linux address space.
         let ram = unsafe { slice::from_raw_parts_mut((ALIAS + RAM_B) as *mut u8, B_BYTES) };
         let last = self.reads as u16;
+        let mut wim = 0;
         let next = if !self.dvd {
             kernelwiz::virtqueue::service(ram, self.pfn, last, IMAGE)
         } else {
@@ -82,12 +87,19 @@ impl Drive {
                         return None;
                     }
                 }
+                if MANAGER && at == BOOT_WIM + self.wim_bytes && len == M {
+                    if self.wim_bytes == 0 && !dst.starts_with(b"MSWIM\0\0\0") {
+                        return None;
+                    }
+                    wim = len;
+                }
                 Some(dst)
             })
         };
         if next != Some(last.wrapping_add(1)) {
             return Err(());
         }
+        self.wim_bytes += wim;
         self.reads += 1;
         Ok(())
     }
