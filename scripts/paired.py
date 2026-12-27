@@ -103,12 +103,15 @@ def main():
             nested.check(nested.machine(qemu, args.monitor, payload, nested.CPU + ",xsave=on"),
                          [nested.GUARD_OK, b"KW_PAIR_REJECT require=xsave-off,two-asids"], 35)
             return
-        result = subprocess.run(nested.machine(qemu, args.monitor, payload, CPU) + extra, timeout=180,
+        timeout = 1800 if args.reader == "wim" else 180
+        result = subprocess.run(nested.machine(qemu, args.monitor, payload, CPU) + extra, timeout=timeout,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         output = result.stdout.decode(errors="replace").replace("\r", "")
         print(output, end="", flush=True)
         validate(output, result.returncode, uefi, optical, args.reader)
         print("Verified ordered guest events and clean QEMU exit.")
+        if args.reader == "wim":
+            print("Verified the complete boot.wim transfer and Linux resume. Stopped before Windows PE startup.")
         if args.reader == "manager":
             print("Verified the first 16 MiB of boot.wim reads and resumed Linux. Windows PE boot remains unverified.")
 

@@ -207,6 +207,12 @@ fn check_pe(file: &[u8]) -> Option<()> {
 }
 
 fn crc32(bytes: &[u8]) -> u32 {
+    update_crc32(0, bytes)
+}
+
+/// Update the standard reflected CRC-32 across disjoint reads. Start at zero.
+/// A transfer checksum is independent of the host's whole-disc SHA-256 pin.
+pub fn update_crc32(previous: u32, bytes: &[u8]) -> u32 {
     static TABLE: [u32; 256] = {
         let mut table = [0; 256];
         let mut i = 0;
@@ -222,7 +228,7 @@ fn crc32(bytes: &[u8]) -> u32 {
         }
         table
     };
-    !bytes.iter().fold(!0u32, |crc, &b| {
+    !bytes.iter().fold(!previous, |crc, &b| {
         (crc >> 8) ^ TABLE[usize::from(crc as u8 ^ b)]
     })
 }
@@ -399,6 +405,12 @@ mod tests {
     fn fragmented_loader_crc_excludes_slack() {
         let mut dvd = fixture();
         assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+        for at in 0..=9 {
+            let (a, b) = b"123456789".split_at(at);
+            let first = update_crc32(0, a);
+            assert_eq!(update_crc32(first, &[]), first);
+            assert_eq!(update_crc32(first, b), 0xcbf4_3926);
+        }
         for count in [0, 1, 12] {
             put16(&mut dvd, CAT + 102, count);
             dvd[TAIL + 288] ^= 0xff;

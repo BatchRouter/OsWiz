@@ -66,7 +66,12 @@ fn settled() -> Option<u8> {
     }
     // Host file I/O can be delayed by WSL file sharing. Keep the wait
     // finite without rejecting a healthy drive during a short stall.
-    for _ in 0..5_000_000 {
+    let limit = if cfg!(feature = "svm-wim") {
+        50_000_000
+    } else {
+        5_000_000
+    };
+    for _ in 0..limit {
         let status = input(ALT_STATUS);
         if status == 0xff {
             return None;
@@ -89,6 +94,9 @@ fn phase(reason: u8, drq: u8) -> bool {
 }
 
 fn packet(cdb: [u8; 12], destination: &mut [u8]) -> bool {
+    if !matches!(destination.len(), 8 | 18 | 2048) {
+        return false;
+    }
     let [low, high] = (destination.len() as u16).to_le_bytes();
     output(FEATURE_ERROR, 0); // PIO, no overlap
     output(COUNT_LOW, low);
@@ -109,6 +117,15 @@ fn packet(cdb: [u8; 12], destination: &mut [u8]) -> bool {
     if !phase(2, DRQ) || input(COUNT_LOW) != low || input(COUNT_HIGH) != high {
         return false;
     }
+    #[cfg(feature = "svm-wim")]
+    // SAFETY: this is the same verified data-in phase as the scalar
+    // loop. RDI covers exactly the exclusive, even-length output slice.
+    // The WIM profile uses string I/O for the large sequential transfer.
+    unsafe {
+        asm!("cld","rep insw",in("dx") DATA,inout("rdi") destination.as_mut_ptr()=>_,
+             inout("rcx") destination.len()/2=>_,options(nostack));
+    }
+    #[cfg(not(feature = "svm-wim"))]
     for pair in destination.as_chunks_mut::<2>().0 {
         let word: u16;
         // SAFETY: L1 exclusively polls the emulated slave. The verified byte

@@ -30,7 +30,9 @@ impl Devices {
         self.drives[1].configure(Some(cap));
         // Deterministic BCD 2026-01-01. Static time is only for this probe.
         self.cmos = [0, 0, 0, 0, 0, 0, 5, 1, 1, 0x26, 0x26, 2, 0, 128, 0, 0];
-        if MANAGER {
+        if WHOLE_WIM {
+            line!("KW_EFI_FULL dvd={cap} ram_mib=1024");
+        } else if MANAGER {
             line!("KW_EFI_MANAGER dvd={cap} ram_mib=1024");
         } else if START {
             line!("KW_EFI_HANDOFF dvd={cap}");
@@ -149,13 +151,13 @@ impl Devices {
         }
     }
 
-    /// Model the first 25 timer pulses after the DVD prompt, without
+    /// Model a bounded series of timer pulses after the DVD prompt, without
     /// host input. The cadence counts open interrupt windows in this
     /// pinned TCG fixture only. It does not reflect elapsed time.
     /// Require the firmware's enabled periodic APIC timer, an open
     /// interrupt window and no pending injection on this stopped vCPU.
     pub(super) fn progress(&mut self, vm: &mut Machine) -> Result<bool, ()> {
-        if self.drives[1].wim_bytes == blk::PREFIX {
+        if self.drives[1].wim_bytes == blk::TARGET {
             if !self.timer
                 || !self.delivered
                 || self.loading != LOADING.len()
@@ -163,7 +165,19 @@ impl Devices {
             {
                 return Err(());
             }
-            line!("KW_EFI_WIM lba=10688 bytes={} stop=prefix", blk::PREFIX);
+            let crc = self.drives[1].wim_crc;
+            if crc != blk::CHECKSUM {
+                line!("KW_EFI_BAD_CRC crc={crc:08x}");
+                return Err(());
+            }
+            if WHOLE_WIM {
+                line!(
+                    "KW_EFI_WIM lba=10688 bytes={} crc32={crc:08x} stop=file",
+                    blk::TARGET
+                );
+            } else {
+                line!("KW_EFI_WIM lba=10688 bytes={} stop=prefix", blk::TARGET);
+            }
             return self.stop();
         }
         if (self.pending || self.delivered)
@@ -172,7 +186,10 @@ impl Devices {
             && get(vm.ctl, 0x68) & 1 == 0
         {
             self.windows += 1;
-            if self.windows != 1 && !self.windows.is_multiple_of(250) {
+            // The DVD countdown can advance in only four open windows per
+            // dot. Poll promptly during input, then reduce the tick rate.
+            let initial = self.windows < 24 && self.windows % 4 == 1;
+            if !initial && !self.windows.is_multiple_of(250) {
                 return Ok(false);
             }
             // SAFETY: the serial prompt requires ECAM and APIC setup.

@@ -12,6 +12,7 @@ One simulated AMD CPU under QEMU 11.2.0 TCG on Windows ran all three stages. Thi
 | `EFI_LAB=load` | Plain OVMF discovers both devices. A UEFI application opens the DVD loader, checks it, calls `LoadImage` and `UnloadImage` and returns control to Linux. | No attempt to run the loaded file in this build |
 | `EFI_LAB=start` | `StartImage` enters the Windows DVD bootstrap. Its COM1 prompt is observed. No key is supplied. EFI returns `0x8000000000000012` (timeout). Linux resumes. | Windows Boot Manager beyond the prompt, Windows PE, Setup and Windows kernel boot |
 | `EFI_LAB=manager` (serial only) | Boot Manager displays `Loading files...`, completes the first 16 MiB of sequential WIM reads and yields to Linux when KernelWiz stops that slot. | Windows PE startup and the remaining firmware requirements |
+| `EFI_LAB=wim` (serial only) | KernelWiz checks the entire 538,987,776-byte Windows PE file transfer against an independent CRC and resumes Linux. | Execution of the transferred environment |
 
 The [separate Windows Setup viewer](../media/windows/README.md) reached the license page in another host VM. No Windows application windows have been exported from the KernelWiz firmware slot. The [macOS importer](../media/macos/host/IMPORT.md) can be tested with synthetic media on Linux. Native restore and display validation are still pending on Apple silicon.
 
@@ -26,11 +27,11 @@ The [separate Windows Setup viewer](../media/windows/README.md) reached the lice
 
 ## Boot Manager and Windows PE media
 
-The 256 MiB fixture first produced `0xc0000017` and a message about RAM disk allocation. In the serial manager profile only, slot 2 gets a separate 1 GiB at physical 512 MiB. Slot 1 keeps 256 MiB at physical 128 MiB. The existing serial entry guard requires the outer machine to supply at least 1,760 MiB. The highest byte of slot 2, its firmware, tables and scratch stays below 1,600 MiB. No host files are mapped into the guests.
+The 256 MiB fixture first produced `0xc0000017` and a message about RAM disk allocation. In the two serial Boot Manager profiles, slot 2 gets a separate 1 GiB at physical 512 MiB. Slot 1 keeps 256 MiB at physical 128 MiB. The existing serial entry guard requires the outer machine to supply at least 1,760 MiB. The highest byte of slot 2, its firmware, tables and scratch stays below 1,600 MiB. No host files are mapped into the guests.
 
 After the exact DVD prompt, the monitor offers one synthetic space per countdown dot for up to three dots. It stops sending keys on the first other character. A bounded series of simulated APIC timer pulses gives the firmware an opportunity to poll input. Interrupt injection is restricted to the configured timer vector, enabled interrupts, a clear interrupt shadow and an empty pending event. Timing depends on the fixture and does not provide a general clock or keyboard. One unassisted serial byte alone had previously timed out.
 
-This profile requires both the observed loading message and completed 1 MiB reads over the first 16 MiB of `sources/boot.wim` beginning at LBA 10688 on the pinned DVD. The first request must contain the WIM signature. Verify the file location independently with a local 7-Zip UDF reader and GNU dd. Both streams below produced SHA-256 `6cad04d5952a979513576dfef6e9965caf0812ce1d3d699f94a3c28f4674c0e0` on this DVD.
+The `manager` profile requires both the observed loading message and completed 1 MiB reads over the first 16 MiB of `sources/boot.wim` beginning at LBA 10688 on the pinned DVD. The first request must contain the WIM signature. The `wim` variant checks the whole file, allowing the last sector to contain padding. It advances the CRC only for successful descriptor completions. A mismatch stops the test. The full-disc SHA-256 check remains mandatory in both cases. Verify the file location independently with a local 7-Zip UDF reader and GNU dd. Both streams below produced SHA-256 `6cad04d5952a979513576dfef6e9965caf0812ce1d3d699f94a3c28f4674c0e0` on this DVD.
 
 ```sh
 set -o pipefail
@@ -40,11 +41,13 @@ dd if="$WINDOWS_ISO" bs=2048 skip=10688 count=538987776 iflag=count_bytes status
 
 An exploratory firmware-only run recorded 514 consecutive full-size requests before Windows Boot Manager displayed `0xc0000225`. The trace omitted small transfers, including any final 19,712-byte remainder. It cannot certify the entire file transfer or show why startup failed. This result is independent of the bounded Linux resume test.
 
+A subsequent diagnostic build observed the final 20,480-byte request at LBA 273856, used the first 19,712 bytes and discarded 768 padding bytes. The entire 538,987,776-byte stream produced CRC32 `8fec27c3`, matching a separate host read. Windows Boot Manager then displayed `0xc0000225` and the monitor resumed Linux. Microsoft lists this status as [STATUS_NOT_FOUND](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55). It does not identify which object is missing. The checked-in `wim` test stops deliberately at the verified file transfer and requires no specific Windows error.
+
 ## Reproduce
 
 Use the [paired lab prerequisites](paired-guests.md), GCC, GNU ld with `i386pep`, Python 3 and the plain `OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd` from Ubuntu ovmf 2024.02-2ubuntu0.10. The exact firmware pins are in [uefi.py](../media/uefi.py). Use a trusted local Windows 11 Enterprise LTSC 2024 evaluation DVD with SHA-256 `67cec5865eaa037a72ddc633a717a10a2bed50778862267223ddb9c60ef5da68` inside a private OsWiz image. No automatic download is performed. Other DVD versions are outside this test.
 
-Set `KERNEL`, `QEMU`, `OVMF` and `COMBINED` to the Linux kernel, tested QEMU executable, firmware directory and private combined image. Use the same mode for every step. Choose `load` first, `start` to exercise the prompt or `manager` for the serial WIM read test.
+Set `KERNEL`, `QEMU`, `OVMF` and `COMBINED` to the Linux kernel, tested QEMU executable, firmware directory and private combined image. Use the same mode for every step. Choose `load` first, `start` to exercise the prompt `manager` for 16 MiB of Windows PE reads or `wim` for the full file. Both file tests are serial only. The full test allows up to 30 minutes in the outer VM.
 
 ```sh
 export EFI_LAB=start
@@ -71,7 +74,7 @@ Omit `--check` for a visible desktop. The Windows prompt appears in the serial t
 
 ## Next tests
 
-Trace the last partial WIM request and verify a streaming digest before investigating the next Windows failure. Check the memory map, ACPI tables and GOP graphics independently. Measure the firmware clock and timer path. The current desktop has only 64 MiB free in its second slot and requires a separate layout before attempting the larger test. No persistent installation belongs in these tests.
+Trace the next device and file lookups following the WIM transfer. Check the memory map, ACPI tables and GOP graphics independently. Measure the firmware clock and timer path. The current desktop assigns only 64 MiB to its second slot and requires a separate layout before attempting the larger test. No persistent installation belongs in these tests.
 
 ## Technical references
 

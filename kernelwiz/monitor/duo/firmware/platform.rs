@@ -177,7 +177,14 @@ pub(super) fn enumerate(vm: &mut Machine) -> Result<(), ()> {
     let mut pc = Pc::default();
     #[cfg(feature = "svm-reader")]
     pc.reader.initialize()?;
-    for _ in 0..if READER { 500_000 } else { 60_000 } {
+    let budget = if WHOLE_WIM {
+        1_800_000
+    } else if READER {
+        500_000
+    } else {
+        60_000
+    };
+    for _ in 0..budget {
         match get(vm.ctl, EXIT) {
             0x400 => pc.fault(vm)?,
             0x7b => {

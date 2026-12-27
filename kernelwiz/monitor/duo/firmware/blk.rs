@@ -3,7 +3,8 @@ use super::*;
 
 const IMAGE: &[u8; 1_474_560] = include_bytes!(concat!(env!("OUT_DIR"), "/reader.img"));
 // Only the independently reviewed DVD has this WIM extent.
-pub(super) const PREFIX: usize = 16 * M;
+pub(super) const TARGET: usize = if WHOLE_WIM { 538_987_776 } else { 16 * M };
+pub(super) const CHECKSUM: u32 = if WHOLE_WIM { 0x8fec27c3 } else { 0xdce9a2af };
 const BOOT_WIM: usize = 10688 * 2048;
 const RO: u32 = 1 << 5;
 const BLOCK_SIZE: u32 = 1 << 6;
@@ -16,6 +17,7 @@ pub(super) struct Drive {
     features: u32,
     pub(super) reads: u32,
     pub(super) wim_bytes: usize,
+    pub(super) wim_crc: u32,
     dvd: bool,
 }
 
@@ -70,6 +72,7 @@ impl Drive {
         let ram = unsafe { slice::from_raw_parts_mut((ALIAS + RAM_B) as *mut u8, B_BYTES) };
         let last = self.reads as u16;
         let mut wim = 0;
+        let mut crc = self.wim_crc;
         let next = if !self.dvd {
             kernelwiz::virtqueue::service(ram, self.pfn, last, IMAGE)
         } else {
@@ -87,11 +90,18 @@ impl Drive {
                         return None;
                     }
                 }
-                if MANAGER && at == BOOT_WIM + self.wim_bytes && len == M {
+                // Count consecutive requests only, beginning at the WIM header.
+                // Exclude the last sector's padding from the file checksum.
+                if MANAGER
+                    && at == BOOT_WIM + self.wim_bytes
+                    && self.wim_bytes < TARGET
+                    && (len == M || (self.wim_bytes != 0 && TARGET - self.wim_bytes < M))
+                {
                     if self.wim_bytes == 0 && !dst.starts_with(b"MSWIM\0\0\0") {
                         return None;
                     }
-                    wim = len;
+                    wim = len.min(TARGET - self.wim_bytes);
+                    crc = kernelwiz::eltorito::update_crc32(crc, &dst[..wim]);
                 }
                 Some(dst)
             })
@@ -100,6 +110,7 @@ impl Drive {
             return Err(());
         }
         self.wim_bytes += wim;
+        self.wim_crc = crc;
         self.reads += 1;
         Ok(())
     }

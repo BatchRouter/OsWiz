@@ -9,6 +9,7 @@ mod io_pages;
 mod platform;
 #[cfg(feature = "svm-reader")]
 mod reader;
+const WHOLE_WIM: bool = MANAGER && cfg!(feature = "svm-wim");
 const READER: bool = cfg!(feature = "svm-reader");
 
 pub(in crate::monitor) const SIZE: usize = 4 * M;

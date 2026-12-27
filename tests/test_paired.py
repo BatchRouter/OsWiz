@@ -45,6 +45,19 @@ class PairedTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             paired.validate(full.replace("16777216", "1048576"), 33, True, dvd, "manager")
 
+    def test_full_wim_needs_file_length_and_checksum(self):
+        dvd = "KW_OPTICAL_OK catalog=22 lba=536 bytes=1037120 crc32=8c0dba77"
+        stop = "KW_EFI_STOP reader_reads=8 dvd_reads=760"
+        events = paired.optical_probe.reader_events("wim", dvd, paired.markers(True, dvd), [stop])
+        full = "\n".join(events)
+        paired.validate(full, 33, True, dvd, "wim")
+        for a,b in [("538987776", "538968064"), ("8fec27c3", "dce9a2af"),
+                    ("stop=file", "stop=prefix"), ("Loading files...", "error")]:
+            with self.assertRaises(RuntimeError):
+                paired.validate(full.replace(a,b), 33, True, dvd, "wim")
+        with self.assertRaises(RuntimeError):
+            paired.validate(full, 33, True, dvd, "manager")
+
     def test_backend(self):
         paired.require_backend("QEMU emulator version 11.2.0 (build)")
         for version in ("QEMU emulator version 8.2.2", "11.2.0", "QEMU emulator version 11.2.01"):
