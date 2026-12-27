@@ -11,7 +11,8 @@ if [[ ${1:-} == --prepare ]]; then
     cd "$runtime"
     packages=(bubblewrap tigervnc-standalone-server openbox xcompmgr x11-apps
               x11-utils xdotool x11-xkb-utils x11-xserver-utils xfonts-base
-              xauth xdg-utils xterm mesa-utils dbus-x11 fonts-inter)
+              xauth xdg-utils xterm mesa-utils dbus-x11 fonts-inter
+              gsettings-desktop-schemas)
     LC_ALL=C apt-get -s --no-install-recommends install "${packages[@]}" >dependencies.log
     mapfile -t missing < <(awk '/^Inst / {print $2}' dependencies.log)
     if ((${#missing[@]})); then
@@ -21,10 +22,23 @@ if [[ ${1:-} == --prepare ]]; then
     apt-get download "${packages[@]}"
     mkdir -p root
     for package in ./*.deb; do dpkg-deb -x "$package" root; done
+    glib-compile-schemas root/usr/share/glib-2.0/schemas
     exit 0
 fi
 launcher=${1:?Pass a Bash session script and optional arguments}
 shift
+graphics=()
+case ${OSWIZ_RENDERER:-software} in
+    software) ;;
+    d3d12)
+        [[ -c /dev/dxg && -r /usr/lib/wsl/lib/libd3d12.so ]] || {
+            echo 'WSL GPU support unavailable. Use the software profile.' >&2
+            exit 1
+        }
+        graphics=(--dev-bind /dev/dxg /dev/dxg --setenv OSWIZ_RENDERER d3d12)
+        ;;
+    *) echo 'Unknown renderer' >&2; exit 2 ;;
+esac
 run=${REAL_RUN:-$real/run}
 stage=${REAL_STAGE:-$real/desktop}
 [[ -f $launcher && -d $stage ]] || { echo "Missing desktop session script or staged Wiz apps" >&2; exit 1; }
@@ -73,6 +87,14 @@ desktop() {
     compositor=$!
     sleep .15
     kill -0 "$compositor" || { tail -30 /output/compositor.log >&2; exit 1; }
+    if [[ ${OSWIZ_RENDERER:-} == d3d12 ]]; then
+        # Keep Xvnc on its regular backend. Only clients use the WSL GPU.
+        unset LIBGL_ALWAYS_SOFTWARE
+        export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/usr/lib/wsl/lib" GALLIUM_DRIVER=d3d12
+        timeout 15 glxinfo -B > /output/renderer.txt 2>&1
+        grep -q 'Accelerated: yes' /output/renderer.txt
+        grep -q '^OpenGL renderer string: D3D12 ' /output/renderer.txt
+    fi
     echo SHELLWIZ_DISPLAY_READY
     exec bash /session.sh "$@"
 }
@@ -114,11 +136,11 @@ exec "$root/usr/bin/bwrap" \
     --ro-bind "$launcher" /session.sh --bind "$run" /output \
     --setenv HOME /home/wiz --setenv USER wiz --setenv LOGNAME wiz \
     --setenv XDG_RUNTIME_DIR /run/user/1000 --setenv XDG_SESSION_TYPE x11 \
-    --setenv XDG_CURRENT_DESKTOP ShellWiz --setenv LANG C.UTF-8 \
+    --setenv XDG_CURRENT_DESKTOP Wiz:GNOME --setenv LANG C.UTF-8 \
     --setenv DISPLAY :71 --setenv XCURSOR_THEME Adwaita \
     --setenv PATH /opt/wiz/bin:/usr/bin:/bin \
     --setenv XDG_DATA_DIRS /opt/wiz/share:/runtime/usr/share:/usr/share \
     --setenv XDG_CONFIG_DIRS /etc/xdg --setenv LIBGL_ALWAYS_SOFTWARE 1 \
     --setenv LD_LIBRARY_PATH /opt/wiz/lib:/runtime/usr/lib/x86_64-linux-gnu \
     --setenv WINIT_UNIX_BACKEND x11 --setenv GDK_BACKEND x11 \
-    --chdir /home/wiz -- /system-bin/bash -c "$(declare -f setup desktop); setup \"\$@\"" setup "$@" </dev/null
+    "${graphics[@]}" --chdir /home/wiz -- /system-bin/bash -c "$(declare -f setup desktop); setup \"\$@\"" setup "$@" </dev/null

@@ -227,11 +227,17 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 }
 fn run() -> io::Result<()> {
     let mut args = std::env::args().skip(1);
-    let shell = match (args.next().as_deref(), args.next()) {
-        (None | Some("--shellwiz"), None) => true,
-        (Some("--kernelwiz"), None) => false,
-        _ => return Err(io::Error::other("Usage: vmwiz [--shellwiz | --kernelwiz]")),
+    let profile = match (args.next().as_deref(), args.next()) {
+        (None | Some("--shellwiz"), None) => "shellwiz",
+        (Some("--shellwiz-gpu"), None) => "shellwiz-gpu",
+        (Some("--kernelwiz"), None) => "kernelwiz",
+        _ => {
+            return Err(io::Error::other(
+                "Usage: vmwiz [--shellwiz | --shellwiz-gpu | --kernelwiz]",
+            ));
+        }
     };
+    let shell = profile != "kernelwiz";
     let root = std::env::current_dir()?;
     if !root.join("scripts/viewer.py").is_file() {
         return Err(io::Error::other("Start VMWiz in the OsWiz checkout."));
@@ -239,19 +245,22 @@ fn run() -> io::Result<()> {
     let mut child = Command::new("wsl.exe")
         .args(["-d", "Ubuntu-24.04", "--cd"])
         .arg(root)
-        .args([
-            "--",
-            "bash",
-            "out/gui/bridge.sh",
-            if shell { "shellwiz" } else { "kernelwiz" },
-        ])
+        .args(["--", "bash", "out/gui/bridge.sh", profile])
         .creation_flags(0x08000000)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
     let mut reader = child.stdout.take().unwrap();
     let mut writer = child.stdin.take().unwrap();
-    let dims = rfb::handshake(&mut reader, &mut writer)?;
+    let dims = rfb::handshake(&mut reader, &mut writer).map_err(|error| {
+        if profile == "shellwiz-gpu" {
+            io::Error::other(format!(
+                "GPU session failed. Try --shellwiz for software rendering. {error}"
+            ))
+        } else {
+            error
+        }
+    })?;
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     DISPLAY
         .set(Display {
@@ -282,7 +291,9 @@ fn run() -> io::Result<()> {
         if RegisterClassW(&wc) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let title = if shell {
+        let title = if profile == "shellwiz-gpu" {
+            w!("OsWiz  |  ShellWiz on Linux (WSL 2)  |  D3D12  |  VMWiz")
+        } else if shell {
             w!("OsWiz  |  ShellWiz on Linux (WSL 2)  |  VMWiz")
         } else {
             w!("KernelWiz lab  |  OsWiz  |  VMWiz")

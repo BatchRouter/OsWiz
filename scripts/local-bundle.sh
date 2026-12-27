@@ -20,7 +20,12 @@ hash=$(sha256sum "$dest/desktop.tar.gz" | cut -d' ' -f1)
 {
     printf '#!/usr/bin/env bash\nset -euo pipefail\numask 077\nexpected=%q\n' "$hash"
     cat <<'END'
-[[ ${1:-} == shellwiz && $(id -u) != 0 ]] || exit 2
+[[ $(id -u) != 0 ]] || exit 2
+case ${1:-} in
+    shellwiz) export OSWIZ_RENDERER=software ;;
+    shellwiz-gpu) export OSWIZ_RENDERER=d3d12 ;;
+    *) exit 2 ;;
+esac
 printf '%s  desktop.tar.gz\n' "$expected" | sha256sum --quiet -c -
 LAB=$(mktemp -d /var/tmp/oswiz.XXXXXXXX)
 export LAB
@@ -28,7 +33,7 @@ trap 'rm -rf -- "$LAB"' EXIT
 mkdir "$LAB/real"
 tar --no-same-owner -xzf desktop.tar.gz -C "$LAB/real"
 (cd "$LAB/real/desktop" && sha256sum --quiet -c share/doc/oswiz-suite/SHA256SUMS)
-python3 scripts/real-viewer.py
+python3 -B scripts/real-viewer.py
 END
 } > "$dest/out/gui/bridge.sh"
 echo "$hash  desktop.tar.gz" > "$dest/SHA256SUMS"

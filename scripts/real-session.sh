@@ -5,6 +5,25 @@ set -euo pipefail
 export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share XDG_CACHE_HOME=$HOME/.cache
 export GSETTINGS_BACKEND=keyfile
 mkdir -p "$HOME/.local/state" "$HOME/Desktop"
+# Use ShellWiz's built-in Silk background instead of the distribution's
+# missing default GNOME image. Changes in Settings last for this session.
+mkdir -p "$XDG_CONFIG_HOME/ShellWiz"
+printf '%s\n' '{"mode":"ours"}' >"$XDG_CONFIG_HOME/ShellWiz/wallpaper.json"
+mouse=org.gnome.desktop.peripherals.mouse
+gsettings get "$mouse" natural-scroll >/dev/null
+# The private X server uses absolute coordinates. Only map buttons and
+# wheel direction here. Never apply pointer acceleration to coordinates.
+apply_buttons() {
+    local primary='1 2 3' wheel='4 5'
+    if [[ $(gsettings get "$mouse" left-handed) == true ]]; then primary='3 2 1'; fi
+    if [[ $(gsettings get "$mouse" natural-scroll) == true ]]; then wheel='5 4'; fi
+    # This Xtigervnc display advertises ten buttons. Keep the others intact.
+    xmodmap -e "pointer = $primary $wheel 6 7 8 9 10"
+}
+apply_buttons
+gsettings monitor "$mouse" | while read -r name _; do
+    case "$name" in natural-scroll:|left-handed:) apply_buttons ;; esac
+done >/output/buttons.log 2>&1 &
 if [[ -f /opt/wiz/lib/kernelwiz/profiles.json ]]; then
     # This file lives only in the synthetic home. Keep normal TermWiz tabs
     # on their standard profile and add the named program profiles.
@@ -30,6 +49,70 @@ done
 xprop -name 'ShellWiz Desktop' >/dev/null
 xwininfo -root -tree > /output/windows.txt
 echo SHELLWIZ_SESSION_STARTED
+if [[ ${1:-} == pointer-check ]]; then
+    # Observe packets from the external RFB client, without moving the
+    # pointer ourselves. Never touch an existing viewer or host display.
+    for pair in 100:120 1280:680 350:680 350:150 12:12 1420:870 710:400; do
+        x=${pair%:*}
+        y=${pair#*:}
+        echo "$pair" >> /output/wanted
+        for _ in {1..120}; do
+            actual=$(xdotool getmouselocation --shell | awk 'NR <= 2' | paste -sd ' ')
+            if [[ $actual == "X=$x Y=$y" ]]; then break; fi
+            sleep .05
+        done
+        [[ $actual == "X=$x Y=$y" ]] || { echo "Wanted $pair, received $actual" >&2; exit 1; }
+        echo "$actual" >> /output/received
+    done
+    exit 0
+fi
+if [[ ${1:-} == shell-check ]]; then
+    # Use the installed shell's own screenshot probe in the synthetic home.
+    mkdir -p "$HOME/evidence"
+    cd "$HOME"
+    timeout 90 shellwiz --render > /output/panels.log 2>&1
+    for panel in closed start quick calendar network mixer trayapps notifications settings; do
+        image="evidence/linux-$panel.png"
+        [[ -s $image ]] || { echo "Missing $panel" >&2; exit 1; }
+        cp "$image" /output/
+    done
+    # Send read-only page requests to the actual running session as well.
+    : >/output/pages.txt
+    for page in display keyboard sound network themes mouse; do
+        shellwiz --settings "$page"
+        sleep 1
+        xwininfo -name Settings | grep 'Map State: IsViewable' >/dev/null
+        kill -0 "$shell"
+        echo "$page" >>/output/pages.txt
+    done
+    if [[ ${OSWIZ_RENDERER:-} == d3d12 ]]; then
+        # Confirm actual taskbar and background clients loaded the WSL driver.
+        for title in 'ShellWiz Desktop' 'Settings'; do
+            id=$(xdotool search --onlyvisible --name "^$title$" | head -1)
+            pid=$(xdotool getwindowpid "$id")
+            [[ $(readlink "/proc/$pid/exe") == /opt/wiz/bin/shellwiz ]]
+            grep -q 'libd3d12core.so' "/proc/$pid/maps"
+            echo "$title loaded D3D12" >>/output/renderer.txt
+        done
+    fi
+    echo SHELLWIZ_PANELS_VERIFIED
+    sleep 3
+    for choice in true false; do
+        gsettings set "$mouse" left-handed "$choice"
+        gsettings set "$mouse" natural-scroll "$choice"
+        expected='1 2 3 4 5'
+        if [[ $choice == true ]]; then expected='3 2 1 5 4'; fi
+        for _ in {1..50}; do
+            actual=$(xmodmap -pp | awk '$1 ~ /^[1-5]$/ {print $2}' | paste -sd ' ')
+            if [[ $actual == "$expected" ]]; then break; fi
+            sleep .1
+        done
+        echo "X11 pointer buttons $actual"
+        [[ $actual == "$expected" ]] || exit 1
+    done
+    echo SHELLWIZ_BUTTONS_VERIFIED
+    exit 0
+fi
 if [[ ${1:-} == file-check ]]; then
     # Drive FileWiz's own upstream verification mode against synthetic files.
     mkdir -p "$HOME/Documents/Project"/{src,evidence}

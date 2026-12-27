@@ -2,23 +2,23 @@
 
 VMWiz starts the full Linux ShellWiz executable with `--session`. The app paints its own desktop, Settings, menu, taskbar and icons. Each shortcut is an executable desktop entry in an ephemeral home. The desktop 20-app inventory is drawn from [the Linux staging recipe](real-apps.md). SearchWiz also provides the FindWiz compatibility command. StartWiz opens Setup. LoginWiz is staged without sign-in configuration or activation. The two documentation sites and build dependencies are not separate desktop apps.
 
-This profile uses Ubuntu 24.04 under WSL 2, X11, Openbox, xcompmgr, a session bus and software OpenGL. There is no hardware GPU acceleration in this profile. Apps see WSL resources and a temporary home. The guest has no network access, host drives, shared clipboard or log-in permissions. Its session ends when the viewer closes. Do not save anything important here. Online services, real drive operations, authentication, host settings and installation workflows are outside these tests.
+This profile uses Ubuntu 24.04 under WSL 2, X11, Openbox, xcompmgr, a session bus and software OpenGL by default. The optional WSL GPU profile accelerates supported OpenGL clients. Apps see WSL resources and a temporary home. The guest has no network access, host drives, shared clipboard or log-in permissions. Its session ends when the viewer closes. Do not save anything important here. Online services, real drive operations, authentication, host settings and installation workflows are outside these tests.
 
 ## Build in a Linux checkout or in WSL
 
-Use a normal Ubuntu 24.04 x86-64 account with unprivileged user namespaces, an up-to-date signed apt package index, GitHub CLI access to public Actions artifacts, and the [application prerequisites](real-apps.md). Prepare a private build directory on a Linux filesystem. Downloads are explicit and use the exact source pins, not moving branches.
+Use a normal Ubuntu 24.04 x86-64 account with unprivileged user namespaces, an up-to-date signed apt package index, GitHub CLI access to public Actions artifacts, the Ubuntu libglib2.0-bin utilities and the [application prerequisites](real-apps.md). Prepare a private build directory on a Linux filesystem. Downloads are explicit and use the exact source pins, not moving branches.
 
 ```bash
 export LAB=$(mktemp -d)
 mkdir -p "$LAB/real"
 bash scripts/real-display.sh --prepare
-gh run download 52108819329 -R BatchRouter/ShellWiz -n files-linux-x64 -D "$LAB/packages"
+gh run download 52113453225 -R BatchRouter/ShellWiz -n files-linux-x64 -D "$LAB/packages"
 python3 scripts/real-apps.py --download --out "$LAB/real/suite" --dev-packages "$LAB/actions"
 bash scripts/stage-real.sh "$LAB/packages/shellwiz-linux-x64.deb"
 bash scripts/configure-viewer.sh
 ```
 
-[ShellWiz candidate run 52108819329](https://github.com/BatchRouter/ShellWiz/actions/runs/52108819329) produced the Linux package for [PR #123](https://github.com/BatchRouter/ShellWiz/pull/123) at head b97247a. It reports 0.1.17. This is a development artifact. The build also accepts the prior [dev run 52103830508](https://github.com/BatchRouter/ShellWiz/actions/runs/52103830508) when downloaded separately and staged with SHELLWIZ_PROFILE=dev. The assembly script compares the DEB digest before extraction. It selects only the shell, desktop metadata, artwork and notices. No package hooks run. The user session does not replace a host taskbar or register a login session.
+[ShellWiz candidate run 52113453225](https://github.com/BatchRouter/ShellWiz/actions/runs/52113453225) produced the Linux package for [PR #123](https://github.com/BatchRouter/ShellWiz/pull/123) at head 7890358. It reports 0.1.17. This is a development artifact. The build also accepts the prior [dev run 52103830508](https://github.com/BatchRouter/ShellWiz/actions/runs/52103830508) when downloaded separately and staged with SHELLWIZ_PROFILE=dev. The assembly script compares the DEB digest before extraction. It selects only the shell, desktop metadata, artwork and notices. No package hooks run. The user session does not replace a host taskbar or register a login session.
 
 [Development pins](../scripts/wiz-dev.json) identify GitHub run, artifact, source commit, archive checksum and inner DEB checksum. The [FileWiz candidate](https://github.com/BatchRouter/FileWiz/actions/runs/52112571834) includes both desktop entries. OsWiz preserves the launcher content, using the same desktop filename as the source fallback to keep shortcut order stable. The other [pinned tools](real-apps.md) include a verified ExeWiz archive and locked StartWiz and DiskWiz builds. Omit `--dev-packages` for the release baseline plus four source builds. Development artifacts expire. Retain the verified cache for replay or review a new run before refreshing the lock. A package job succeeding is separate from the full multi-platform workflow or release approval. The source manifest and staged file checksums are in `$LAB/real/desktop/share/doc/oswiz-suite`. The ExeWiz desktop entry points to its relocated installation at /opt/wiz. No application binary is patched.
 
@@ -30,14 +30,21 @@ From the same checkout on Windows, with WSL distribution Ubuntu-24.04 and the Ru
 cargo run --manifest-path native/vmwiz/Cargo.toml --release --locked -- --shellwiz
 ```
 
-The Windows viewer relays RFB over the child process pipes to a private per-session Unix socket. It does not listen on a TCP port. It maps the client area to the 1440 × 900 framebuffer. For the [independent kernel lab](graphical.md), build its diskless image and use `--kernelwiz`. Set OUT and QEMU before running configure-viewer.sh if using custom paths for that lab.
+For client GPU rendering, use `--shellwiz-gpu` instead of `--shellwiz`. This explicitly gives the isolated session access to the WSL /dev/dxg device. It needs the host-supplied WSL D3D12 libraries, a compatible Windows graphics driver and [Mesa D3D12](https://docs.mesa3d.org/drivers/d3d12.html). The bridge checks glxinfo for an accelerated D3D12 renderer before starting the shell. Use the software profile when that check fails or to keep the GPU device out of the session. No Windows feature or driver changes are made. The X server and RFB presentation still use a software path. The standalone KernelWiz guests do not use this GPU path.
 
-Three independent tests run inside fresh private Linux sessions. The first opens each program directly and requires a titled window owned by the launched PID. The second dismisses the first-use wizard and double-clicks each shortcut at the recorded coordinates, checks the window title and records its process executable. The coordinates apply to this 1440 × 900 layout and set of entries. The third uses the upstream FileWiz verification mode to test browsing, sorting, filtering, tabs, navigation and previews in a synthetic project.
+The Windows viewer relays RFB over the child process pipes to a private per-session Unix socket. It does not listen on a TCP port. It maps the client area to the 1440 Ãƒâ€” 900 framebuffer. For the [independent kernel lab](graphical.md), build its diskless image and use `--kernelwiz`. Set OUT and QEMU before running configure-viewer.sh if using custom paths for that lab.
+
+The session uses the Wiz:GNOME identifier from [ShellWiz's session source](https://github.com/BatchRouter/ShellWiz/blob/7890358929c9877767e15000daefdc8ab362a258/src/linux/session.rs) with the GNOME settings schemas in a private keyfile. ShellWiz draws its own Silk wallpaper. A session-local watcher maps the left-handed and natural scrolling preferences to the private X11 mouse buttons. Position packets stay absolute. Device-specific acceleration, touchscreen input and the upstream Wayland window manager are outside this X11 test.
+
+The viewer accumulates [fractional wheel deltas](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-mousewheel), tracks pressed buttons across wheel events, and releases a captured drag on focus loss. It accepts raw rectangles and [RFB CopyRect](https://www.rfc-editor.org/rfc/rfc6143#section-7.7.2), combines changed regions and invalidates their outward-scaled bounds. This is a software presentation path. No frame rate or acceleration claim follows from the functional tests.
+
+Set OSWIZ_RENDERER=d3d12 in the test environment to exercise the GPU profile. The shell check then requires the D3D12 runtime in the actual desktop and Settings processes. Four checks run inside fresh private Linux sessions. The first opens each program directly and requires a titled window owned by the launched PID. The second dismisses the first-use wizard and double-clicks each shortcut at the recorded coordinates, checks the window title and records its process executable. The coordinates apply to this 1440 Ãƒâ€” 900 layout and set of entries. The third uses the upstream FileWiz verification mode to test browsing, sorting, filtering, tabs, navigation and previews in a synthetic project. The fourth uses ShellWiz's --render probe for nine panel images. It sends six Settings requests to the running taskbar, verifies that Settings is visible and checks the X11 button map after switching both preferences on and off. The separate pointer test checks the observed position of seven RFB movements, including reversals on each axis.
 
 ```bash
-for test in verify shortcuts file-check; do
+for test in verify shortcuts file-check shell-check; do
     REAL_RUN="$LAB/real/$test" bash scripts/real-display.sh "$PWD/scripts/real-session.sh" "$test"
 done
+python3 tests/session_pointer.py
 ```
 
 A visible window confirms a launch. It does not certify every app feature. [KernelWiz](graphical.md) still lacks the Linux loader, graphics stack and services to host these programs itself.
