@@ -1,0 +1,13 @@
+#!/bin/sh
+[ "$$" = 1 ] && [ -f /etc/kw-desktop ] || exit 2
+export PATH=/bin:/usr/bin
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/shm
+mount -t tmpfs tmpfs /dev/shm
+hostname oswiz
+echo KWL_DESKTOP_INIT
+/session || echo KWL_DESKTOP_FAIL
+while :; do sleep 3600; done

@@ -1,6 +1,14 @@
 #![no_std]
 //! Small, testable subset of two x86-64 system call conventions.
 use core::ops::Range;
+pub mod acpi;
+pub mod bootfs;
+pub mod efi;
+pub mod eltorito;
+pub mod events;
+pub mod folder;
+pub mod image;
+pub mod paths;
 
 pub const BASE: u64 = 0x400000;
 pub const PAGE: usize = 4096;
@@ -135,3 +143,4 @@ mod tests {
         assert!(elf_text(&b).is_none());
     }
 }
+pub mod virtqueue;
