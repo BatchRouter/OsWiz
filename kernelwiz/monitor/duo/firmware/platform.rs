@@ -91,6 +91,10 @@ impl Pc {
             // Deterministic 24-bit ACPI PM timer, stepped per read. This
             // exercises delay loops only. It does not measure host time.
             (0x608, 4) if self.board.ready() => {
+                #[cfg(feature = "svm-nt")]
+                if self.nt.armed {
+                    return Ok(self.nt.pm(self.tick));
+                }
                 self.tick = (self.tick + if READER { 1024 } else { 128 }) & 0x00ff_ffff;
                 Ok(self.tick)
             }
@@ -219,6 +223,16 @@ pub(super) fn enumerate(vm: &mut Machine) -> Result<(), ()> {
         match get(vm.ctl, EXIT) {
             #[cfg(feature = "svm-nt")]
             0x400 if pc.exited && (0xfec00000..0xfec01000).contains(&get(vm.ctl, INFO2)) => {
+                if pc.nt.access(vm)? {
+                    // Remove the private APIC mapping created in io_pages::apic.
+                    // Flush translations before trapping the next timer access.
+                    qword(vm.ctl, 0x8000, 0);
+                    vm.ctl[0x5c] = 1;
+                    pc.nt.arm()?;
+                }
+            }
+            #[cfg(feature = "svm-nt")]
+            0x400 if pc.nt.armed && (0xfee00000..0xfee01000).contains(&get(vm.ctl, INFO2)) => {
                 if pc.nt.access(vm)? {
                     pc.reader.stop()?;
                     return Ok(());

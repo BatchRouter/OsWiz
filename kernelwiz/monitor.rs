@@ -7,6 +7,8 @@ mod linux;
 mod optical;
 #[cfg(not(feature = "svm-media"))]
 mod pair;
+#[cfg(feature = "svm-nt")]
+mod ports;
 mod projection;
 use super::Serial;
 #[cfg(feature = "svm-media")]

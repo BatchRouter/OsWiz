@@ -72,6 +72,8 @@ Set `EFI_LAB=nt` for this opt-in experiment. It uses the paired Linux test image
 3. At a nested page fault in the I/O APIC window, the [probe](../kernelwiz/monitor/duo/firmware/nt.rs) checks CPL 0, long mode, four-level paging, a high kernel instruction pointer and the fault direction. It decodes a bounded 32-bit memory move and checks the guest virtual address against the physical address reported by the CPU model. Unsupported accesses fail the test.
 4. The [image check](../kernelwiz/bootstage.rs) walks guest page tables and requires an executable mapping and section inside an AMD64 PE32+ image exporting the exact module name `ntoskrnl.exe`. It checks both the initial selector write and the later read of the first masked redirection entry. This identifies executing code in the pinned test. It provides no signature verification or attestation. See Microsoft's [PE format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format).
 5. The [I/O APIC register model](../kernelwiz/ioapic.rs) exposes ID 1 and 24 initially masked pins, following the [QEMU register layout](https://github.com/qemu/qemu/blob/v11.2.0/hw/intc/ioapic.c). The guest must read the version, ID and pin 0 in sequence. The model stores state only. It cannot deliver interrupts yet.
+6. KernelWiz replaces the private local APIC page with trapped timer registers and flushes nested translations. After checking the outer virtual [PIIX4 function](https://github.com/qemu/qemu/blob/v11.2.0/hw/acpi/piix4.c), it uses the [ACPI power management clock](https://github.com/qemu/qemu/blob/v11.2.0/hw/acpi/core.c) at 3,579,545 Hz for both clocks. The [timer model](../kernelwiz/timer.rs) implements the [divider](https://github.com/qemu/qemu/blob/v11.2.0/hw/intc/apic.c) and [one-shot and periodic counts](https://github.com/qemu/qemu/blob/v11.2.0/hw/intc/apic_common.c). Sampling must occur at least once per 24-bit wrap, about 4.69 seconds. This is a short calibration probe.
+7. The test requires a masked periodic counter at divide-by-one with an initial count of 0xffffffff, two decreasing count reads with a PM timer sample in between, and a zero count write from the identified NT kernel. The local timer stays masked during the measured interval. The test stops there and resumes Linux. It does not inject a timer interrupt.
 
 Expected evidence includes these lines in order, followed by two positive read counts, the TSC adjustment, `OSWIZ_DONE` and `KW_OVMF_OK linux_resumed=1`. The host also requires QEMU status 33.
 
@@ -80,10 +82,11 @@ EFI_EXIT_BOOT_SERVICES
 KW_NT_EXIT callback=1
 KW_NT_PCI bridge=8086 config=private
 KW_NT_EXEC image=ntoskrnl.exe cpl=0 device=ioapic
-KW_NT_IOAPIC version=0x20 id=1 pins=24 stop=pin0-read
+KW_NT_IOAPIC version=0x20 id=1 pins=24 pin0=masked
+KW_NT_CLOCK pm=24bit lapic=decreasing masked=1 stop=timer-disabled
 ```
 
-An exploratory run allowed the guest to continue past these accesses. It timed out without a Windows PE or Setup milestone. The cause remains open. This test proves early kernel activity only.
+An exploratory run with a different clock source continued past the initial timer programming and timed out without a Windows PE or Setup milestone. The cause remains open. This test proves early kernel activity only.
 
 ## Reproduce
 
@@ -116,7 +119,7 @@ Omit `--check` for a visible desktop. The Windows prompt appears in the serial t
 
 ## Next tests
 
-Trace the wait after controller discovery, test real interrupt delivery and require a Windows PE userspace signal before claiming a complete boot. Test timer behavior across repeated launches. The current desktop assigns only 64 MiB to its second slot and requires a separate layout before attempting the larger test. No persistent installation belongs in these tests.
+Trace the wait after timer calibration, test real interrupt delivery and require a Windows PE userspace signal before claiming a complete boot. Test timer behavior across repeated launches. The current desktop assigns only 64 MiB to its second slot and requires a separate layout before attempting the larger test. No persistent installation belongs in these tests.
 
 ## Technical references
 

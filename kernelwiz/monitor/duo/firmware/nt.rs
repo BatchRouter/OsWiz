@@ -1,17 +1,38 @@
 //! Opt-in checkpoint after the firmware notification has returned.
-//! Configuration only. No interrupt delivery or Windows installer actions.
+//! Register and timer probes only. No interrupt delivery or Windows installer actions.
 use super::*;
+use crate::monitor::ports;
 use kernelwiz::bootstage::{Stage, identify};
 
 #[derive(Default)]
 pub(super) struct Probe {
     controller: kernelwiz::ioapic::IoApic,
     bridge: bool,
+    pub(super) armed: bool,
+    port: u16,
+    timer: kernelwiz::timer::Timer,
+    measured: bool,
+    previous: Option<u32>,
+    sampled: bool,
+    armed_periodic: bool,
     identified: bool,
     version: bool,
     id: bool,
 }
 impl Probe {
+    pub(super) fn arm(&mut self) -> Result<(), ()> {
+        self.port = ports::pm_base().ok_or(())?;
+        self.timer = kernelwiz::timer::Timer::new(ports::port_in(self.port));
+        self.armed = true;
+        Ok(())
+    }
+
+    pub(super) fn pm(&mut self, base: u32) -> u32 {
+        self.timer.advance(ports::port_in(self.port));
+        self.sampled = true;
+        self.timer.pm(base)
+    }
+
     pub(super) fn bridge(&mut self) {
         if !self.bridge {
             self.bridge = true;
@@ -48,6 +69,48 @@ impl Probe {
         let op = kernelwiz::bootstage::device_access(ram, cr3, ip, &regs, gpa, info & 2 != 0)
             .ok_or(())?;
         let offset = (gpa & 0xfff) as usize;
+        if (0xfee00000..0xfee01000).contains(&gpa) {
+            self.timer.advance(ports::port_in(self.port));
+            let mut done = false;
+            match op.transfer {
+                Transfer::Store(value) => {
+                    self.timer.write(offset, value).ok_or(())?;
+                    if matches!(offset, 0x380 | 0x320 | 0x3e0) && !(offset == 0x380 && value == 0) {
+                        self.armed_periodic = self.timer.read(0x380) == Some(u32::MAX)
+                            && self.timer.read(0x3e0) == Some(11)
+                            && self.timer.read(0x320) == Some(0x300ff);
+                        self.previous = None;
+                        self.sampled = false;
+                    }
+                    if offset == 0x380 && value == 0 && self.measured && self.armed_periodic {
+                        if identify(ram, cr3, ip) != Some(Stage::Ntoskrnl) {
+                            return Err(());
+                        }
+                        done = true;
+                    }
+                }
+                Transfer::Load(i) => {
+                    let value = self.timer.read(offset).ok_or(())?;
+                    if offset == 0x390 && self.armed_periodic {
+                        if self.previous.is_some_and(|last| last > value) && self.sampled {
+                            self.measured = true;
+                        }
+                        self.previous = Some(value);
+                        self.sampled = false;
+                    }
+                    match i {
+                        0 => qword(vm.ctl, RAX, value as u64),
+                        4 => qword(vm.ctl, 0x5d8, value as u64),
+                        _ => vm.regs[SLOTS[i]] = value as u64,
+                    }
+                }
+            }
+            qword(vm.ctl, RIP, op.next_ip);
+            if done {
+                line!("KW_NT_CLOCK pm=24bit lapic=decreasing masked=1 stop=timer-disabled");
+            }
+            return Ok(done);
+        }
         let selector = self.controller.selector();
         if !self.identified {
             if offset != 0
@@ -67,7 +130,7 @@ impl Probe {
                 match (offset, selector, value) {
                     (0x10, 1, 0x0017_0020) => self.version = true,
                     (0x10, 0, 0x0100_0000) if self.version => self.id = true,
-                    (0x10, 0x10, 0x0001_0000) if self.id => {
+                    (0x10, 0x10, 0x0001_0000) if self.id && !self.armed => {
                         if identify(ram, cr3, ip) != Some(Stage::Ntoskrnl) {
                             return Err(());
                         }
@@ -84,7 +147,7 @@ impl Probe {
         }
         qword(vm.ctl, RIP, op.next_ip);
         if done {
-            line!("KW_NT_IOAPIC version=0x20 id=1 pins=24 stop=pin0-read");
+            line!("KW_NT_IOAPIC version=0x20 id=1 pins=24 pin0=masked");
         }
         Ok(done)
     }

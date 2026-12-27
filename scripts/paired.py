@@ -135,7 +135,7 @@ def main():
             print("Observed the Windows loader's ExitBootServices notification and Linux resume.")
             print("Windows kernel entry and Setup are unverified.")
         if args.reader == "nt":
-            print("Observed early ntoskrnl.exe execution, I/O APIC access and Linux resume.")
+            print("Observed ntoskrnl.exe, I/O APIC access, a decreasing local timer and Linux resume.")
             print("Stopped during hardware discovery. Windows PE startup and Setup remain unverified.")
         if args.reader == "wim":
             print("Verified the complete boot.wim transfer and Linux resume. Stopped before Windows PE startup.")

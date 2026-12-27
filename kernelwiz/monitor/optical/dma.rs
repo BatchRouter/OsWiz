@@ -5,21 +5,7 @@ use super::*;
 use crate::Serial;
 use core::fmt::Write;
 
-fn port_in(port: u16) -> u32 {
-    let v: u32;
-    // SAFETY: gated QEMU test with the synthetic PIIX3 IDE controller.
-    unsafe {
-        asm!("in eax, dx",in("dx") port,out("eax") v,options(nostack));
-    }
-    v
-}
-
-fn port_out(port: u16, v: u32) {
-    // SAFETY: callers select the virtual IDE function or its bus-master port.
-    unsafe {
-        asm!("out dx, eax",in("dx") port,in("eax") v,options(nostack));
-    }
-}
+use crate::monitor::ports::{port_in, port_out};
 
 fn cfg(reg: u32) -> u32 {
     port_out(0xcf8, 0x80000900 | reg);

@@ -113,7 +113,8 @@ def reader_events(mode, optical, original, actual):
         if mode == "nt":
             events += ["KW_NT_EXIT callback=1", "KW_NT_PCI bridge=8086 config=private",
                        "KW_NT_EXEC image=ntoskrnl.exe cpl=0 device=ioapic",
-                       "KW_NT_IOAPIC version=0x20 id=1 pins=24 stop=pin0-read"]
+                       "KW_NT_IOAPIC version=0x20 id=1 pins=24 pin0=masked",
+                       "KW_NT_CLOCK pm=24bit lapic=decreasing masked=1 stop=timer-disabled"]
         else:
             events.append("KW_EFI_EXIT stop=exit-notify")
     elif mode in ("manager", "wim"):

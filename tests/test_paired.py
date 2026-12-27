@@ -90,7 +90,8 @@ class PairedTests(unittest.TestCase):
         full = "\n".join(trace)
         paired.validate(full, 33, True, dvd, "nt")
         for marker in ("KW_NT_DMA", "KW_EFI_NT", "EFI_EXIT_BOOT_SERVICES", "KW_NT_EXIT",
-                       "KW_NT_PCI", "ntoskrnl.exe", "cpl=0", "KW_NT_IOAPIC", "pin0-read",
+                       "KW_NT_PCI", "ntoskrnl.exe", "cpl=0", "KW_NT_IOAPIC", "pin0=masked",
+                       "KW_NT_CLOCK", "pm=24bit", "lapic=decreasing", "timer-disabled",
                        "KW_EFI_STOP", "KW_EFI_TSC", "KW_OVMF_OK"):
             with self.subTest(marker=marker), self.assertRaises(RuntimeError):
                 paired.validate(full.replace(marker, "missing"), 33, True, dvd, "nt")
