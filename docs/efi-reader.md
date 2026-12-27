@@ -98,6 +98,20 @@ Microsoft documents [0x5C as HAL_INITIALIZATION_FAILED](https://learn.microsoft.
 
 The debugger read the exported stop record from the paused disposable VM. The normal `nt` test intentionally stops earlier, so its successful exit indicates working calibration and Linux resume only. Neither diagnostic boot reached Windows PE userspace. Keep the Windows media, machine state and diagnostic memory private.
 
+### Locating the failure
+
+The kernel's CodeView record identified the matching `ntkrnlmp.pdb` on the [Microsoft public symbol server](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/microsoft-public-symbols). DbgHelp resolved the exported `KeBugCheckEx` address with zero displacement. A read-only sample of the original startup stack contained adjacent return sites in `KeBugCheckEx`, `HalpInitializeTimers`, `HalpTimerInitSystem`, and the HAL initialization path. A separate boot reproduced those sites. The later page fault was in `RtlpxVirtualUnwind` on an exception stack with the 0x5C record already populated.
+
+The strongest lead is timer initialization. Nearby stack values also resolved to local APIC timer routines and `HalpTimerReadTimerPairWithLatencyLimit`. These are sampled addresses. A full unwind is still needed. The sample cannot prove which clock, threshold or instruction caused the failure.
+
+| Disposable clock experiment | Result after the EFI handoff |
+|---|---|
+| Slow the PM and local APIC clocks together by a factor of 64 | Same 0x5C and all four parameters |
+| Advance the pair one PM tick per sampled register access | 30 local APIC counter reads, 447,503 PM reads, same stop |
+| Drive the timestamp counter, PM timer and local APIC from one synthetic timeline, advancing faster on repeated PM polling | 29 local APIC counter reads, 7,052 PM reads, same stop and timer initialization sites |
+
+These are diagnostic builds only. Some boots stopped earlier with SVM shutdown before the EFI handoff and are excluded from the table. The first attempt to handle timestamp reads also stopped on exit 0x6E. In the successful trace of the reads, this TCG configuration reported the RDTSCP instruction at that exit. Reaching the same failure with different timing models rules out each tested change as a sufficient fix. It does not rule out a timing fault. The normal clock remains unchanged.
+
 ## Reproduce
 
 Use the [paired lab prerequisites](paired-guests.md), GCC, GNU ld with `i386pep`, Python 3 and the plain `OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd` from Ubuntu ovmf 2024.02-2ubuntu0.10. The exact firmware pins are in [uefi.py](../media/uefi.py). Use a trusted local Windows 11 Enterprise LTSC 2024 evaluation DVD with SHA-256 `67cec5865eaa037a72ddc633a717a10a2bed50778862267223ddb9c60ef5da68` inside a private OsWiz image. No automatic download is performed. Other DVD versions are outside this test.
@@ -129,7 +143,7 @@ Omit `--check` for a visible desktop. The Windows prompt appears in the serial t
 
 ## Next tests
 
-Identify which HAL device failed to initialize, compare its discovery and configuration against a working VM, test actual interrupt delivery and require a Windows PE userspace signal before claiming a complete boot. The current desktop assigns only 64 MiB to its second slot and requires a separate layout before attempting the larger test. No persistent installation belongs in these tests.
+Compare the registered timer sources, initialization results and clock selection against a working VM with the same DVD. Test actual interrupt delivery and require a Windows PE userspace signal inside slot 2 before claiming a complete boot. Test timer behavior across repeated launches. The current desktop assigns only 64 MiB to its second slot and requires a separate layout before attempting the larger test. No persistent installation belongs in these tests.
 
 ## Technical references
 
