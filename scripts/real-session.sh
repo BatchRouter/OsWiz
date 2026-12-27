@@ -37,6 +37,8 @@ for entry in /opt/wiz/share/applications/*.desktop; do
     # Keep the same slot for the source and GitHub package versions.
     filename=${entry##*/}
     if [[ $filename == com.batchrouter.FileWiz.desktop ]]; then filename=filewiz.desktop; fi
+    if [[ $filename == com.batchrouter.KeyWiz.desktop ]]; then filename=keywiz.desktop; fi
+    if [[ $filename == com.batchrouter.TermWiz.desktop ]]; then filename=termwiz.desktop; fi
     install -m 700 "$entry" "$HOME/Desktop/$filename"
 done
 shellwiz --session >/output/shell.log 2>&1 &
@@ -155,7 +157,7 @@ if [[ ${1:-} == verify ]]; then
     exit "$failed"
 fi
 # Only used with the synthetic 1440x900 desktop and its pinned launchers.
-if [[ ${1:-} == shortcuts || ${1:-} == modules ]]; then
+if [[ ${1:-} == shortcuts || ${1:-} == key-check || ${1:-} == modules ]]; then
 # The Settings title can be present before the first frame maps. Wait
 # for its actual X11 map state before minimizing the first-use wizard.
 welcome_visible() {
@@ -181,6 +183,49 @@ dismiss() {
 }
 dismiss
 sleep 2
+if [[ ${1:-} == key-check ]]; then
+    keywiz --self-check
+    keywiz --version > /output/hotkeys.txt
+    check_key() {
+        local key=$1 title=$2 program=$3 win= pid
+        if xdotool search --onlyvisible --name "^$title" >/dev/null 2>&1; then exit 1; fi
+        xdotool key --clearmodifiers "ctrl+alt+$key"
+        for _ in {1..70}; do
+            win=$(xdotool search --onlyvisible --name "^$title" 2>/dev/null | head -1 || true)
+            [[ -n $win ]] && break
+            sleep .1
+        done
+        [[ -n $win ]] || { echo "No window for Ctrl+Alt+$key" >&2; exit 1; }
+        pid=$(xdotool getwindowpid "$win")
+        [[ $(readlink "/proc/$pid/exe") == "/opt/wiz/bin/$program" ]]
+        echo "Ctrl+Alt+$key opened $title via /opt/wiz/bin/$program" >> /output/hotkeys.txt
+        sleep 1
+        timeout 5 xdotool windowactivate --sync "$win" key alt+F4
+        sleep 1
+    }
+    # On Linux this opens the built-in Shortcuts page.
+    check_key k Settings shellwiz
+    check_key f FileWiz filewiz
+    # Exercise the real KeyWiz file format in the disposable home. ShellWiz
+    # should pick it up without a restart and unregister the old binding.
+    config="$XDG_CONFIG_HOME/KeyWiz"
+    grep -Eq '^Open FileWiz +Ctrl \+ Alt \+ F +active$' "$config/runtime.txt"
+    printf '%s\n' '{"bindings":{"file_wiz":{"ctrl":true,"alt":true,"shift":false,"key":66}}}' > "$config/shortcuts.json"
+    for _ in {1..70}; do
+        if grep -Eq '^Open FileWiz +Ctrl \+ Alt \+ B +active$' "$config/runtime.txt"; then break; fi
+        sleep .1
+    done
+    # Wait for the new global key grab before checking both chords.
+    grep -Eq '^Open FileWiz +Ctrl \+ Alt \+ B +active$' "$config/runtime.txt"
+    xdotool key --clearmodifiers ctrl+alt+f
+    sleep 1
+    if xdotool search --onlyvisible --name '^FileWiz' >/dev/null 2>&1; then exit 1; fi
+    echo "Old Ctrl+Alt+f binding inactive after live remap" >> /output/hotkeys.txt
+    check_key b FileWiz filewiz
+    kill -0 "$shell"
+    cat /output/hotkeys.txt
+    exit 0
+fi
 if [[ $1 == modules ]]; then
     [[ -x /opt/wiz/bin/runwiz ]] || exit 1
     apps=(linux:463 windows:567 mac:671)

@@ -15,7 +15,7 @@ spec.loader.exec_module(suite)
 class Packages(unittest.TestCase):
     def test_pins_match_known_apps(self):
         pins = json.loads(SCRIPT.with_name("wiz-dev.json").read_text())
-        self.assertTrue(pins and pins.keys() <= suite.RELEASES.keys() | {"FileWiz"})
+        self.assertTrue(pins and pins.keys() <= suite.RELEASES.keys() | {"FileWiz", "KeyWiz"})
         for project, pin in pins.items():
             self.assertRegex(pin["sha"], r"^[a-f0-9]{40}$")
             for key in ("archive_sha256", "digest"):

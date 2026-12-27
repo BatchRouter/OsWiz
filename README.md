@@ -4,6 +4,8 @@
 
 [Run console programs from ShellWiz](docs/upstream-desktop.md#start-diskless-kernelwiz-programs-from-shellwiz) in separate diskless KernelWiz guests. KernelWiz is the intended standalone base. Its [graphical lab](docs/graphical.md) boots in QEMU and exercises display, input and small user programs. Its experimental desktop is separate from the upstream Linux session. [The runtime inventory](docs/suite-port.md) describes the work needed for the same upstream apps to run on KernelWiz.
 
+On Windows x64, the [hardware-assisted guest profile](docs/whp.md) uses the Windows Hypervisor Platform to boot the serial kernel directly for each console program. Run VMWiz with `--shellwiz-whp` after staging that profile. The Linux desktop uses Mesa D3D12 separately. QEMU TCG remains available for comparison and for hosts without hardware support.
+
 ## Run the standalone kernel lab
 
 On x86-64 Linux or WSL2, use stable Rust, GNU binutils for x86-64, Python 3, Bash, GNU coreutils and QEMU system x86 with its Multiboot firmware. The build uses Rust's [freestanding target](https://doc.rust-lang.org/rustc/platform-support/x86_64-unknown-none.html).

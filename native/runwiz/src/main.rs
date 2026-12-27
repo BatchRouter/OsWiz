@@ -2,9 +2,12 @@
 //! Accept only the reviewed read-only files in this bundle, never an arbitrary path.
 use std::{
     env, fs,
-    io::{self, Write},
+    io::{self, Read, Write},
+    net::Shutdown,
+    os::unix::net::UnixStream,
     path::Path,
     process::{Command, Stdio},
+    time::Duration,
 };
 
 struct Program {
@@ -84,7 +87,23 @@ fn report<'a>(serial: &'a [u8], kind: &str, size: u64) -> Option<&'a str> {
         .then_some(value)
 }
 
-fn boot(app: &Program, args: &str) -> io::Result<String> {
+fn hardware(app: &Program, args: &str, size: u64) -> io::Result<String> {
+    let mut pipe = UnixStream::connect("/output/whp.sock")?;
+    pipe.set_read_timeout(Some(Duration::from_secs(16)))?;
+    pipe.set_write_timeout(Some(Duration::from_secs(2)))?;
+    writeln!(pipe, "{}{}", app.id, args)?;
+    pipe.shutdown(Shutdown::Write)?;
+    let mut data = Vec::new();
+    pipe.take(16385).read_to_end(&mut data)?;
+    if data.len() > 16384 {
+        return Err(io::Error::other("WHP serial limit exceeded"));
+    }
+    report(&data, app.kind, size)
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::other("WHP guest did not return a complete report"))
+}
+
+fn boot(app: &Program, args: &str, whp: bool) -> io::Result<String> {
     let root = env::current_exe()?
         .parent()
         .unwrap()
@@ -92,6 +111,9 @@ fn boot(app: &Program, args: &str) -> io::Result<String> {
         .unwrap()
         .join("lib/kernelwiz");
     let size = fs::metadata(root.join(app.file))?.len();
+    if whp {
+        return hardware(app, args, size);
+    }
     // Bound the wall time separately from the kernel's task watchdog.
     // No disk, network, display, clipboard, host console input or guest OS image.
     let response = Command::new("/usr/bin/timeout")
@@ -162,7 +184,13 @@ fn main() -> io::Result<()> {
     let app = APPS
         .iter()
         .find(|app| app.id == id)
-        .ok_or_else(|| io::Error::other("Usage: runwiz linux | windows | mac"))?;
+        .ok_or_else(|| io::Error::other("Usage: runwiz linux | windows | mac | busybox"))?;
+    let whp = match env::var("OSWIZ_ACCEL").as_deref() {
+        Ok("whp") => true,
+        Ok("tcg") | Err(env::VarError::NotPresent) => false,
+        _ => return Err(io::Error::other("Unknown guest CPU")),
+    };
+    let cpu = if whp { "WHP hardware" } else { "QEMU TCG" };
     let mut input = String::new();
     let mut args = if app.id == "busybox" {
         " cal 12 2026".to_owned()
@@ -171,11 +199,11 @@ fn main() -> io::Result<()> {
     };
     loop {
         println!(
-            "\x1b[1;36m{}  /  {}  /  KernelWiz x86-64 (QEMU TCG)\x1b[0m",
+            "\x1b[1;36m{}  /  {}  /  KernelWiz x86-64 ({cpu})\x1b[0m",
             app.title,
             format_args!("{}{args}", app.file)
         );
-        let result = boot(app, &args);
+        let result = boot(app, &args, whp);
         if app.id == "busybox" {
             println!("Try a command and press Enter. Examples  cal 1 2027   factor 65535   seq 10");
         }

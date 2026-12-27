@@ -45,6 +45,8 @@ settings["custom"].append(dict(name="BusyBox", exe="/opt/wiz/bin/runwiz", args=[
 path.write_text(json.dumps(settings))
 PYTHON
 fi
+terminal_icon=termwiz
+if [[ -f $tree/share/applications/com.batchrouter.TermWiz.desktop ]]; then terminal_icon=com.batchrouter.TermWiz; fi
 # These sort after the real Wiz package entries, preserving their positions.
 while read -r order profile label; do
     if [[ $profile == BusyBox && ! -f $guest/busybox ]]; then continue; fi
@@ -55,7 +57,7 @@ Name=$label
 Comment=Run the $profile console example in a diskless KernelWiz guest
 Exec=termwiz --profile $profile
 TryExec=termwiz
-Icon=termwiz
+Icon=$terminal_icon
 Terminal=false
 Categories=Utility;
 EOF

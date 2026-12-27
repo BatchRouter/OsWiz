@@ -7,9 +7,10 @@ import tempfile
 import time
 
 from viewer import relay
+from whp import bridge
 
 root = Path(os.environ["LAB"]) / "real"
-with tempfile.TemporaryDirectory(prefix="viewer-", dir=root) as run:
+with tempfile.TemporaryDirectory(prefix="viewer-", dir=root) as run, bridge(run):
     endpoint = Path(run) / "display.sock"
     with subprocess.Popen(
         ["bash", "scripts/real-display.sh", str(Path("scripts/real-session.sh").resolve()), "live"],

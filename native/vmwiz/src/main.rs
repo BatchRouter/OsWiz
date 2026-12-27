@@ -230,10 +230,11 @@ fn run() -> io::Result<()> {
     let profile = match (args.next().as_deref(), args.next()) {
         (None | Some("--shellwiz"), None) => "shellwiz",
         (Some("--shellwiz-gpu"), None) => "shellwiz-gpu",
+        (Some("--shellwiz-whp"), None) => "shellwiz-whp",
         (Some("--kernelwiz"), None) => "kernelwiz",
         _ => {
             return Err(io::Error::other(
-                "Usage: vmwiz [--shellwiz | --shellwiz-gpu | --kernelwiz]",
+                "Usage: vmwiz [--shellwiz | --shellwiz-gpu | --shellwiz-whp | --kernelwiz]",
             ));
         }
     };
@@ -253,7 +254,11 @@ fn run() -> io::Result<()> {
     let mut reader = child.stdout.take().unwrap();
     let mut writer = child.stdin.take().unwrap();
     let dims = rfb::handshake(&mut reader, &mut writer).map_err(|error| {
-        if profile == "shellwiz-gpu" {
+        if profile == "shellwiz-whp" {
+            io::Error::other(format!(
+                "WHP or D3D12 startup failed. Try --shellwiz-gpu for QEMU, or --shellwiz for software rendering. {error}"
+            ))
+        } else if profile == "shellwiz-gpu" {
             io::Error::other(format!(
                 "GPU session failed. Try --shellwiz for software rendering. {error}"
             ))
@@ -291,7 +296,9 @@ fn run() -> io::Result<()> {
         if RegisterClassW(&wc) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let title = if profile == "shellwiz-gpu" {
+        let title = if profile == "shellwiz-whp" {
+            w!("OsWiz  |  ShellWiz on Linux (WSL 2)  |  D3D12  |  KernelWiz guests on WHP")
+        } else if profile == "shellwiz-gpu" {
             w!("OsWiz  |  ShellWiz on Linux (WSL 2)  |  D3D12  |  VMWiz")
         } else if shell {
             w!("OsWiz  |  ShellWiz on Linux (WSL 2)  |  VMWiz")

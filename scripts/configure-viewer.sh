@@ -11,7 +11,9 @@ mkdir -p out/gui
     printf 'export LAB=%q OUT=%q QEMU=%q\n' "$LAB" "${OUT:-$PWD/out}" "${QEMU:-qemu-system-x86_64}"
     if [[ -n ${REAL_STAGE:-} ]]; then printf 'export REAL_STAGE=%q\n' "$REAL_STAGE"; fi
     cat <<'END'
+export OSWIZ_ACCEL=tcg
 case ${1:-shellwiz} in
+    shellwiz-whp) OSWIZ_RENDERER=d3d12 OSWIZ_ACCEL=whp exec python3 scripts/real-viewer.py 2>> "$LAB/real/launch.log" ;;
     shellwiz) OSWIZ_RENDERER=software exec python3 scripts/real-viewer.py 2>> "$LAB/real/launch.log" ;;
     shellwiz-gpu) OSWIZ_RENDERER=d3d12 exec python3 scripts/real-viewer.py 2>> "$LAB/real/launch.log" ;;
     kernelwiz) exec python3 scripts/viewer.py 2>> "$LAB/real/launch.log" ;;

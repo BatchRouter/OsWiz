@@ -11,8 +11,14 @@ viewer=${2:?Pass the Windows VMWiz executable}
 (cd "$stage" && sha256sum --quiet -c share/doc/oswiz-suite/SHA256SUMS)
 mkdir "$dest"
 mkdir -p "$dest/scripts" "$dest/out/gui"
-cp scripts/{real-display.sh,real-session.sh,real-viewer.py,viewer.py} "$dest/scripts/"
+cp scripts/{real-display.sh,real-session.sh,real-viewer.py,viewer.py,whp.py} "$dest/scripts/"
 cp "$viewer" "$dest/VMWiz.exe"
+if [[ -n ${WHPWIZ:-} ]]; then
+    mkdir "$dest/out/gui/whp"
+    install -m 755 "$WHPWIZ" "$dest/out/gui/whp/whpwiz.exe"
+    cp "$stage/lib/kernelwiz"/{kernelwiz.bin,linux.elf,windows.exe,macos.macho,busybox} "$dest/out/gui/whp/"
+    (cd "$dest" && sha256sum out/gui/whp/* >WHP-SHA256SUMS)
+fi
 tar -cf - --owner=0 --group=0 --numeric-owner \
     --transform='flags=r;s,^\./,desktop/,' -C "$stage" . \
     -C "$LAB/real" xruntime/root | gzip -1 > "$dest/desktop.tar.gz"
@@ -21,7 +27,11 @@ hash=$(sha256sum "$dest/desktop.tar.gz" | cut -d' ' -f1)
     printf '#!/usr/bin/env bash\nset -euo pipefail\numask 077\nexpected=%q\n' "$hash"
     cat <<'END'
 [[ $(id -u) != 0 ]] || exit 2
+export OSWIZ_ACCEL=tcg
 case ${1:-} in
+    shellwiz-whp)
+        sha256sum --quiet -c WHP-SHA256SUMS
+        export OSWIZ_RENDERER=d3d12 OSWIZ_ACCEL=whp ;;
     shellwiz) export OSWIZ_RENDERER=software ;;
     shellwiz-gpu) export OSWIZ_RENDERER=d3d12 ;;
     *) exit 2 ;;

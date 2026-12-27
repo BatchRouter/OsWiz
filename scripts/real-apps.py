@@ -78,8 +78,8 @@ RELEASES = {
 SOURCES = {
     "FileWiz": ("df6776f67ea54b67d71fe6551a5d3d351fc6060a",
         "a7f0b368d4aab0dc3cb6ddd0b8987cbaaf149dd3d826f0212259191909a86590"),
-    "KeyWiz": ("dbc13215499bda81fa8cd4030c45511dab057846",
-        "2cbb69bc6e5783e3cfda77d2dbce380c6333d82d8779f8010faeacd7a7e633af"),
+    "KeyWiz": ("25b943f3905a1272e9d7da30b2797a85df059ee4",
+        "65f7b67a9c5007564862d4a370df670eb66c8f858cff9ea7f7d71fceb7cb1f8b"),
     "BootWiz": ("eaee7fa44a6bc97d76201e578a6c6ed38d900c21",
         "26a1117abbfc278952af8f8ef73ee276716d26fd769700b78565252490506910"),
     "LoginWiz": ("00f88732f8ab80422033a1ea065d16d0e51324d9",
@@ -272,7 +272,7 @@ def stage_release(root, files, inputs, dev=None):
             unpack_setup(file, usr)
         else:
             unpack_tar(file, usr, name)
-        if name in EXTRA:
+        if name in EXTRA and name in inputs:
             launcher(usr, inputs[name], name)
         if name == "DiskWiz":
             install(inputs[name] / "docs/assets/diskwiz.svg", usr / "share/pixmaps/diskwiz.svg")
@@ -350,7 +350,7 @@ def inventory(root, dev=None):
         records.append(f"{name}\tdev-{row['run']}\t{row['sha']}\t{row['deb']}\t{row['digest']}")
     records += [f"{name}\tsource\t{rev}\t{name}-{rev}.tar.gz\t{sha}"
                 for name, (rev, sha) in SOURCES.items()
-                if name not in PROGRAMS or (root / "src" / name).exists()]
+                if (root / "src" / name).is_dir()]
     if dev:
         for name, (rev, sha) in DEV_SOURCE.items():
             records.append(f"{name}\tdev-source\t{rev}\t{name}-{rev}.tar.gz\t{sha}")
@@ -487,7 +487,7 @@ def main():
         if args.only_releases:
             parser.error("--only-releases cannot be combined with --dev-packages")
         dev = json.loads(Path(__file__).with_name("wiz-dev.json").read_text())
-        if not dev.keys() <= RELEASES.keys() | {"FileWiz"}:
+        if not dev.keys() <= RELEASES.keys() | {"FileWiz", "KeyWiz"}:
             raise ValueError("Unrecognized development project")
 
     def package(name):
@@ -499,6 +499,10 @@ def main():
         projects = [*RELEASES, *sorted(dev.keys() - RELEASES.keys())]
         packages = dict(zip(projects, workers.map(package, projects)))
     selected = SOURCES.keys() - PROGRAMS.keys() if args.only_releases else SOURCES.keys() - (dev.keys() & PROGRAMS.keys())
+    # The TermWiz DEB includes its own launcher and artwork. Only the
+    # release tarball needs the additional assets from the source archive.
+    if "TermWiz" in dev:
+        selected.discard("TermWiz")
     inputs = {name: source(root, name, args.download) for name in sorted(selected)}
     stage_release(root, packages, inputs, dev)
     if not args.only_releases:

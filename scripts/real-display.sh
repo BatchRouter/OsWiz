@@ -46,6 +46,11 @@ stage=${REAL_STAGE:-$real/desktop}
 mkdir -p "$run"
 [[ -O $run && ! -L $run ]] || { echo "Private run directory required" >&2; exit 1; }
 chmod 700 "$run"
+case ${OSWIZ_ACCEL:-tcg} in
+    tcg) ;;
+    whp) [[ -S $run/whp.sock ]] || { echo 'Missing WHP bridge' >&2; exit 1; } ;;
+    *) exit 2 ;;
+esac
 exec 9>"$run/.session.lock"
 flock -n 9 || { echo "Session already running at $run" >&2; exit 1; }
 if [[ -S $run/display.sock ]]; then unlink "$run/display.sock"; fi
@@ -137,6 +142,7 @@ exec "$root/usr/bin/bwrap" \
     --setenv HOME /home/wiz --setenv USER wiz --setenv LOGNAME wiz \
     --setenv XDG_RUNTIME_DIR /run/user/1000 --setenv XDG_SESSION_TYPE x11 \
     --setenv XDG_CURRENT_DESKTOP Wiz:GNOME --setenv LANG C.UTF-8 \
+    --setenv OSWIZ_ACCEL "${OSWIZ_ACCEL:-tcg}" \
     --setenv DISPLAY :71 --setenv XCURSOR_THEME Adwaita \
     --setenv PATH /opt/wiz/bin:/usr/bin:/bin \
     --setenv XDG_DATA_DIRS /opt/wiz/share:/runtime/usr/share:/usr/share \
