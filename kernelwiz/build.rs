@@ -1,0 +1,52 @@
+use std::{env, path::PathBuf, process::Command};
+
+fn main() {
+    println!("cargo:rerun-if-changed=kernelwiz");
+    if env::var("TARGET").unwrap() != "x86_64-unknown-none" {
+        return;
+    }
+    let base = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("kernelwiz");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    println!(
+        "cargo:rustc-link-arg-bin=kernelwiz=-T{}",
+        base.join("kernel.ld").display()
+    );
+    for name in ["linux", "darwin", "protect", "winentry"] {
+        let obj = out.join(format!("{name}.o"));
+        let src = base.join("probes").join(format!("{name}.S"));
+        assert!(
+            Command::new("as")
+                .arg("--64")
+                .arg(src)
+                .arg("-o")
+                .arg(&obj)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let target = out.join(name);
+        let mut linker = Command::new("ld");
+        linker
+            .args(["-m", "elf_x86_64", "-T"])
+            .arg(base.join("probes/user.ld"));
+        if name != "linux" {
+            linker.arg("--oformat=binary");
+        }
+        linker.arg(&obj);
+        if name == "winentry" {
+            let win = out.join("win64.o");
+            assert!(
+                Command::new("as")
+                    .arg("--64")
+                    .arg(base.join("probes/win64.S"))
+                    .arg("-o")
+                    .arg(&win)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            linker.arg(win);
+        }
+        assert!(linker.arg("-o").arg(&target).status().unwrap().success());
+    }
+}

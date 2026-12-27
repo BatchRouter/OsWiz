@@ -1,5 +1,7 @@
 # Running apps from three platforms
 
+> Linux reference study. The [current OsWiz kernel](../README.md) boots independently. These findings describe the earlier Linux design.
+
 ## What “Linux subsystem for Windows apps” can mean
 
 The user experience is one launcher, one file picker, one taskbar and one place to stop or uninstall an app. Underneath, keep an explicit record of which runtime actually ran it. [Microsoft's WSL comparison](https://learn.microsoft.com/windows/wsl/compare-versions) separates syscall translation from the managed VM in WSL 2. Reversing the direction gives two materially different designs.

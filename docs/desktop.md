@@ -1,5 +1,7 @@
 # What the Wiz suite already has
 
+> Linux reference study. The [current OsWiz kernel](../README.md) boots independently. These findings describe the earlier Linux design.
+
 Research snapshot on 27 December 2026. A release page understates the Linux work. A branch alone overstates what a user can install. These are source observations, not claims that the programs have passed on OsWiz.
 
 ## Integration order

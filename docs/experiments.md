@@ -1,5 +1,7 @@
 # Experiment log • 27 December 2026
 
+> Linux reference study. The [current OsWiz kernel](../README.md) boots independently. These findings describe the earlier Linux design.
+
 ## What actually ran
 
 | Execution path | Control or observed result |
@@ -27,12 +29,12 @@ if ($LASTEXITCODE -ne 37) { throw 'Unexpected event result' }
 Get-FileHash out/event.exe
 ```
 
-On Linux follow [the build steps](../README.md) with the same file. The base is a [newc archive](https://docs.kernel.org/driver-api/early-userspace/buffer-format.html) with the [kernel's /init entry point](https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html). The optional builder needs dpkg-deb, Ubuntu noble main and universe indexes, the Ubuntu glibc loader, libgcc, libm, libunwind8 and liblzma5. It checks hashes for Wine, libwine and MinGW zlib. The base image uses 256 MiB of configured VM memory and the Wine image uses 3 GiB. Keep about 2 GiB free for assembly.
+On Linux follow [the build steps](linux-lab.md) with the same file. The base is a [newc archive](https://docs.kernel.org/driver-api/early-userspace/buffer-format.html) with the [kernel's /init entry point](https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html). The optional builder needs dpkg-deb, Ubuntu noble main and universe indexes, the Ubuntu glibc loader, libgcc, libm, libunwind8 and liblzma5. It checks hashes for Wine, libwine and MinGW zlib. The base image uses 256 MiB of configured VM memory and the Wine image uses 3 GiB. Keep about 2 GiB free for assembly.
 
 ```sh
-bash scripts/build.sh
-bash scripts/boot.sh smoke
-timeout 60 python3 tests/console.py
+bash scripts/build-linux.sh
+bash scripts/boot.sh linux-smoke
+timeout 60 python3 tests/linux_console.py
 bash scripts/windows.sh out/event.exe
 bash scripts/boot.sh windows
 ```
@@ -63,5 +65,5 @@ Repeated assembly with the same inputs produced identical archive bytes. Compile
 * QEMU TCG with CPU model max booted the base, then the Wine run produced a kernel fault. Switching the virtual CPU to Nehalem passed the event test. The precise root cause has not been isolated. Keep a native CPU or KVM control before blaming Linux, Wine or hardware.
 * Extracting Ubuntu packages without installing them initially left an unusable wineserver wrapper and a missing zlib1.dll. The builder links the actual 64-bit server and places the matching MinGW DLL in the Wine tree.
 * Adding FreeType and its shared libraries alone to the image produced a failed Wine start with a kernel32 load error in the two-CPU test. The minimal console profile was retained. A desktop should use complete maintained packages with font configuration and graphics libraries.
-* A fixed-delay console test sent input too early under load. [The test](../tests/console.py) now waits for each prompt before sending the next command.
+* A fixed-delay console test sent input too early under load. [The test](../tests/linux_console.py) now waits for each prompt before sending the next command.
 * The lab only runs controlled inputs, does not supervise arbitrary daemons, and relies on an external timeout. It has no production authentication, persistent state, bootloader, verified boot, update service or installer.

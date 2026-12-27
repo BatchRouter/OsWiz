@@ -1,51 +1,47 @@
 # OsWiz
 
-A Linux desktop research project from BatchRouter. The first prototype boots into a Rust console and tests a real Windows x64 executable through Wine. It runs in RAM with no guest drives, network or host directory shares.
+**KernelWiz is the base of OsWiz.** The current build boots a standalone Rust kernel on one x86-64 CPU in QEMU. It has a live serial console, user-mode tasks, page protection and a few system calls. The VM has no drives, shared folders or network. No Linux, Windows or macOS guest image is involved.
 
-**Start with [the research and recommendation](docs/research.md).** The base distribution is open for discussion. ShellWiz already has a Linux desktop and its own Rust Wayland compositor. Neither is included in this boot experiment.
+This is an early kernel lab. There is no graphical desktop, installer or general application support. The [Linux reference lab](docs/linux-lab.md) is a separate comparison environment for Wine and the existing desktop stack.
 
-| What works in the lab | What remains to prove |
-|---|---|
-| Linux kernel → Rust PID 1 → unprivileged native Rust process → power off | Login, desktop, hardware drivers, persistent updates, rollback and bare-metal performance |
-| A self-authored PE32+ test exercises Win32 event behavior and propagates an exit code | General Windows apps, games, GPU acceleration, 32-bit dependencies and desktop integration |
-| Research on Darling and authorized Mac integration | Running a Mac app locally |
+## Run it
 
-## Boot the small system
-
-Use x86-64 Linux, stable Rust with Cargo, GCC and static glibc development files, binutils, Python 3, Bash, GNU coreutils and QEMU system x86. Use a readable, trusted x86-64 Linux kernel with built-in initramfs, procfs, sysfs, devtmpfs, serial console and ACPI support. No root privileges are required. On an Ubuntu build machine a kernel can be extracted from a signed archive package without installing it.
+On x86-64 Linux or WSL2, use stable Rust, GNU binutils for x86-64, Python 3, Bash, GNU coreutils and QEMU system x86 with its Multiboot firmware. The build uses Rust's [freestanding target](https://doc.rust-lang.org/rustc/platform-support/x86_64-unknown-none.html).
 
 ```sh
-mkdir -p out/kernel
-(cd out/kernel && apt-get download "$(apt-cache depends linux-image-virtual | awk '/Depends: linux-image-[0-9]/ {print $2; exit}')" && dpkg-deb -x linux-image-*.deb .)
-export KERNEL="$(realpath out/kernel/boot/vmlinuz-*)"
+rustup target add x86_64-unknown-none
 bash scripts/build.sh
 bash scripts/boot.sh smoke
 bash scripts/boot.sh console
 ```
 
-In the console type `status`, `native` or `poweroff`. This is a fixed command set. The test image has no installer or general shell. The default QEMU accelerator is TCG for portability. Use `ACCEL=kvm` only with working KVM. Keep the two environments distinct in results.
+With a prebuilt `out/kernelwiz.bin`, only the boot step is needed. The default is QEMU TCG with 64 MiB of guest RAM and a Nehalem virtual CPU. Set `ACCEL=kvm` only if KVM is available. The lab uses QEMU's debug-exit device to end the guest. The wrapper treats exit status 33 as successful shutdown.
 
-## Windows experiment
+| Command | What it does |
+|---|---|
+| `status` | Show task and system-call counts |
+| `linux` | Run an embedded static ELF64 program in ring 3 |
+| `win64` | Call a Win64 integer function and check that it returns 37 |
+| `darwin` | Exercise Darwin-style x86-64 BSD calls and error flags |
+| `guard` | Check that a user task cannot read the kernel's first page |
+| `test` | Run all probes, then rerun the ELF after the expected page fault |
+| `poweroff` | End this VM |
 
-Use the [tested setup and control](docs/experiments.md). On Ubuntu 24.04 amd64 with the Windows fixture built separately, run the following from the same directory with KERNEL still exported.
+## What is running
 
-```sh
-bash scripts/windows.sh out/event.exe
-bash scripts/boot.sh windows
-```
+[Entry assembly](kernelwiz/entry.S) handles the Multiboot handoff, long mode, page tables, privilege transitions, system-call entry, timer interrupts and the expected fault. [Rust](kernelwiz/main.rs) owns the console and sequential test execution. [Format and ABI checks](kernelwiz/lib.rs) validate the narrow ELF layout, resolve call numbers and bound reads. No external program can be supplied from the prompt.
 
-This optional image downloads three hash-pinned Ubuntu packages unless supplied in DEBS, copies selected host libraries, creates an ephemeral Wine prefix and checks exactly one fixture. Allow several minutes under TCG. A successful test prints `OSWIZ_PE_EVENT_OK exit=37` and `OSWIZ_DONE`. Never use the fixture argument for untrusted software.
+Read [the evidence and limits](docs/kernelwiz.md) before extending it. The [earlier research](docs/research.md) covers the Linux compatibility baseline. Its Wine result applies only to that environment.
 
-## Verify changes
+## Verify
 
 ```sh
 cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
-python3 -m unittest discover -s tests
+cargo clippy --locked --lib --tests -- -D warnings
+cargo clippy --locked --release --target x86_64-unknown-none --bin kernelwiz -- -D warnings
 bash scripts/build.sh
 bash scripts/boot.sh smoke
-timeout 60 python3 tests/console.py
 ```
 
-See [development notes](AGENTS.md) before integrating a Wiz project. This repository contains source and research. Generated kernels, runtime binaries and personal files stay out of version control.
+Use [the development guide](AGENTS.md) to check incoming Wiz work. Keep experimental kernels inside disposable VMs.

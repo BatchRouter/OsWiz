@@ -1,5 +1,7 @@
 # OsWiz • First research report
 
+> Linux reference study. The [current OsWiz kernel](../README.md) boots independently. These findings describe the earlier Linux design.
+
 27 December 2026 · Architecture proposal and measured experiments
 
 **Build OsWiz as a Linux distribution with a Rust desktop and application integration layer.** Keep the Linux kernel and mature device stack. The place to innovate is what happens when someone opens a file, launches an app, switches windows, updates the system or needs to recover from a failure.

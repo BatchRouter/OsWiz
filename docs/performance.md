@@ -1,5 +1,7 @@
 # How to decide whether OsWiz is fast
 
+> Linux reference study. The [current OsWiz kernel](../README.md) boots independently. These findings describe the earlier Linux design.
+
 There is no speed claim yet. The initial result is a functional boot under software CPU emulation. The relevant comparison is a complete, usable desktop with the same application workload, graphics quality, services and power constraints.
 
 ## Experiments in order
