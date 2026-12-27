@@ -41,3 +41,7 @@ done
 ```
 
 A visible window confirms a launch. It does not certify every app feature. [KernelWiz](graphical.md) still lacks the Linux loader, graphics stack and services to host these programs itself.
+
+## Offline copy for the same machine
+
+After the staged file hashes pass, run `bash scripts/local-bundle.sh out/offline out/gui/VMWiz.exe` with the built viewer and the same LAB and REAL_STAGE values. Use a new destination. Start VMWiz.exe with that folder as its working directory. This profile needs the same Ubuntu 24.04 distribution. It verifies and unpacks the private archive into a fresh Linux directory, uses a disposable home and cleans up on normal exit. Startup includes verification of about a gigabyte of uncompressed data. The local bundle omits all session homes and run logs. It is not a distributable operating system image. Keep the payload out of Git and review redistribution obligations separately.
