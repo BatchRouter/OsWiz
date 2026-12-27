@@ -86,7 +86,17 @@ KW_NT_IOAPIC version=0x20 id=1 pins=24 pin0=masked
 KW_NT_CLOCK pm=24bit lapic=decreasing masked=1 stop=timer-disabled
 ```
 
-An exploratory run with a different clock source continued past the initial timer programming and timed out without a Windows PE or Setup milestone. The cause remains open. This test proves early kernel activity only.
+### Diagnosing the next stop
+
+Two separate, disposable debug boots continued past the timer stop with the same pinned Microsoft DVD on QEMU 11.2 TCG. The guest stopped making progress with maskable interrupts disabled. The live NT image's exported `KiBugCheckData` contained the same five values on both boots.
+
+| Stop | Parameter 1 | Parameter 2 | Parameter 3 | Parameter 4 |
+|---|---|---|---|---|
+| 0x5C | 0x110 | 0x05250631 | 0x14 | 0xFFFFFFFFC0000001 |
+
+Microsoft documents [0x5C as HAL_INITIALIZATION_FAILED](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x5c--hal-initialization-failed). The public page does not identify the failing component from these parameters. A separate trace observed a page fault. That observation alone cannot identify the original failure. Changing the simulated local APIC base frequency from 1 GHz to 100 MHz left the stop data unchanged.
+
+The debugger read the exported stop record from the paused disposable VM. The normal `nt` test intentionally stops earlier, so its successful exit indicates working calibration and Linux resume only. Neither diagnostic boot reached Windows PE userspace. Keep the Windows media, machine state and diagnostic memory private.
 
 ## Reproduce
 
@@ -119,7 +129,7 @@ Omit `--check` for a visible desktop. The Windows prompt appears in the serial t
 
 ## Next tests
 
-Trace the wait after timer calibration, test real interrupt delivery and require a Windows PE userspace signal before claiming a complete boot. Test timer behavior across repeated launches. The current desktop assigns only 64 MiB to its second slot and requires a separate layout before attempting the larger test. No persistent installation belongs in these tests.
+Identify which HAL device failed to initialize, compare its discovery and configuration against a working VM, test actual interrupt delivery and require a Windows PE userspace signal before claiming a complete boot. The current desktop assigns only 64 MiB to its second slot and requires a separate layout before attempting the larger test. No persistent installation belongs in these tests.
 
 ## Technical references
 
