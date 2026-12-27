@@ -25,6 +25,7 @@ fn words<const N: usize>(address: usize) -> Result<[u32; N], ()> {
 
 pub struct Module {
     pub large_ram: bool,
+    pub session_ram: bool,
     pub file: &'static [u8],
     pub command: &'static [u8],
 }
@@ -68,8 +69,8 @@ pub fn executable(info: usize) -> Result<Option<Module>, ()> {
     }
     let args = args as usize;
     // QEMU stores module arguments between the kernel and its first module.
-    let available = start.checked_sub(args).ok_or(())?.min(256);
-    if args < (&raw const memory_end) as usize || available == 0 {
+    let arg_bytes = start.checked_sub(args).ok_or(())?.min(256);
+    if args < (&raw const memory_end) as usize || arg_bytes == 0 {
         return Err(());
     }
     // SAFETY: a single unmodified module above kernel code, stacks, tables
@@ -78,7 +79,7 @@ pub fn executable(info: usize) -> Result<Option<Module>, ()> {
     let (file, raw) = unsafe {
         (
             slice::from_raw_parts(start as *const u8, len),
-            slice::from_raw_parts(args as *const u8, available),
+            slice::from_raw_parts(args as *const u8, arg_bytes),
         )
     };
     let command = &raw[..raw.iter().position(|&b| b == 0).ok_or(())?];
@@ -86,5 +87,7 @@ pub fn executable(info: usize) -> Result<Option<Module>, ()> {
         file,
         command,
         large_ram,
+        session_ram: available
+            >= MAP_END + kernelwiz::image::PROCESSES * kernelwiz::image::EXTENDED_SIZE,
     }))
 }

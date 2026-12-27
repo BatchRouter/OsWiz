@@ -1,4 +1,4 @@
-//! Flat read-only filesystem carried by a single POSIX ustar boot module.
+//! Read-only filesystem carried by a single POSIX ustar boot module.
 //! Files borrow the verified boot memory. Nothing is extracted to a host path.
 pub const STANDARD_ARCHIVE: usize = 48 * 1024 * 1024;
 pub const MAX_ARCHIVE: usize = 80 * 1024 * 1024;
@@ -20,6 +20,7 @@ pub struct Handle<'a> {
     pub flags: u64,
 }
 
+#[derive(Clone)]
 pub struct Files<'a> {
     entries: [Option<File<'a>>; COUNT],
     descriptors: [Option<Handle<'a>>; 8],
@@ -76,13 +77,27 @@ impl<'a> Files<'a> {
             }
             let end = header[..100].iter().position(|&b| b == 0).unwrap_or(100);
             let name = &header[..end];
+            let mounted = index > 0
+                && crate::paths::mount_name(name)
+                && files
+                    .first()
+                    .is_some_and(|file| file.data.starts_with(b"MZ"));
             if name.is_empty()
                 || matches!(name, b"." | b"..")
-                || !name
-                    .iter()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'))
+                || !mounted
+                    && !name.iter().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+')
+                    })
                 || header[end..100].iter().any(|&b| b != 0)
-                || files.lookup(name).is_some()
+                || if mounted {
+                    files
+                        .entries
+                        .iter()
+                        .flatten()
+                        .any(|f| f.name.eq_ignore_ascii_case(name))
+                } else {
+                    files.lookup(name).is_some()
+                }
             {
                 return None;
             }
@@ -98,6 +113,13 @@ impl<'a> Files<'a> {
         }
         None
     }
+    pub fn close_exec(&mut self) {
+        for slot in &mut self.descriptors {
+            if slot.is_some_and(|handle| handle.cloexec) {
+                *slot = None;
+            }
+        }
+    }
     pub fn first(&self) -> Option<File<'a>> {
         self.entries[0]
     }
@@ -106,10 +128,20 @@ impl<'a> Files<'a> {
             .strip_prefix(b"/")
             .or_else(|| path.strip_prefix(b"./"))
             .unwrap_or(path);
+        if path.contains(&b'/') {
+            return None;
+        }
         self.entries
             .iter()
             .flatten()
             .find(|f| f.name == path)
+            .copied()
+    }
+    pub fn windows(&self, path: &crate::paths::DosPath) -> Option<File<'a>> {
+        self.entries
+            .iter()
+            .flatten()
+            .find(|f| f.name.eq_ignore_ascii_case(path.key()))
             .copied()
     }
     pub fn open(&mut self, file: File<'a>, flags: u64) -> Result<u64, i64> {
@@ -163,6 +195,24 @@ mod tests {
             sum /= 8;
         }
         h[154] = 0;
+    }
+    #[test]
+    fn dos_mounts_are_private_and_case_unambiguous() {
+        let mut archive = [0u8; 4096];
+        header(&mut archive[..512], b"probe.exe");
+        header(&mut archive[1024..1536], b"windows/d/Test 1.dat");
+        assert!(Files::parse(&archive).is_none());
+        archive[512..515].copy_from_slice(b"MZ!");
+        let fs = Files::parse(&archive).unwrap();
+        assert!(fs.lookup(b"/windows/d/Test 1.dat").is_none());
+        assert_eq!(
+            fs.windows(&crate::paths::DosPath::parse(b"TEST 1.DAT").unwrap())
+                .unwrap()
+                .ino,
+            3
+        );
+        header(&mut archive[2048..2560], b"windows/d/test 1.DAT");
+        assert!(Files::parse(&archive).is_none());
     }
     #[test]
     fn accept_cpp_runtime_without_allowing_subdirectories() {

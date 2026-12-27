@@ -31,7 +31,7 @@ A 160 MiB application window still failed allocating texture caches. The Linux c
 
 ### Threads and limits
 
-A single CPU schedules up to 48 simultaneous threads cooperatively in the display profile. The [clone](https://man7.org/linux/man-pages/man2/clone.2.html) subset accepts glibc's thread flags after clone3 returns ENOSYS. Each thread has its own saved register frame, FS base, x87/SSE state, signal mask and clear-TID address. The scheduler handles sleep, basic [futex waits and wakes](https://man7.org/linux/man-pages/man2/futex.2.html), polling and thread exit. It switches at blocking calls or after a bounded number of syscalls. It cannot preempt arbitrary user code to schedule another thread. This is a trusted program experiment, with no general fork, process tree, robust futex handling or signal delivery.
+A single CPU schedules up to 128 simultaneous threads cooperatively in the display profile. The [clone](https://man7.org/linux/man-pages/man2/clone.2.html) subset accepts glibc's thread flags after clone3 returns ENOSYS. Each thread has its own saved register frame, FS base, x87/SSE state, signal mask and clear-TID address. The scheduler handles sleep, basic [futex waits and wakes](https://man7.org/linux/man-pages/man2/futex.2.html), polling and thread exit. It switches at blocking calls or after a bounded number of syscalls. It cannot preempt arbitrary user code to schedule another thread. This is a trusted program experiment, with no general fork, process tree, robust futex handling or signal delivery.
 
 The glibc test starts 56 workers in 14 rounds and checks per-thread values, floating point rounding, barrier synchronization, TID clearing, joins, sleep and futex errors against Linux. The interactive test checks rendered desktop pixels, opens the real Settings UI, checks its navigation and tiles, closes it, verifies the restored desktop and requires a successful application and WHP exit. Synthetic Alt+F4 did not reliably close the preview after closing Settings, so the automated test clicks the visible close button.
 
@@ -78,3 +78,20 @@ OUT="$PWD/out/gui" bash scripts/configure-viewer.sh
 ```
 
 Open `out/gui/gl-lab/vmwiz.exe --kernelwiz-shell` from Windows in the checkout. The preview uses the existing WSL runtime. Keep the local images and captures private.
+
+## ShellWiz session
+
+The separate session profile boots the same binary and libraries with --session in a 1,760 MiB WHP guest. The supervisor starts the taskbar and backdrop through a bounded [fork](https://man7.org/linux/man-pages/man2/fork.2.html), [execve](https://man7.org/linux/man-pages/man2/execve.2.html) and [wait](https://man7.org/linux/man-pages/man2/wait.2.html) implementation. Each of four slots has separate user mappings and up to 416 MiB of backing. Fork eagerly copies present pages. The guest can only re-execute its original boot program. It supports a small set of pipe, socket pair, lock and guest-local listener operations. These are cooperative trusted processes. General POSIX descriptor inheritance, signals, scheduling fairness and resource recovery remain unfinished.
+
+Build WHPWiz and VMWiz in release mode on Windows. Copy both executables into out/gui/session-lab. After preparing the preview archive and environment above, run these checks from the same checkout.
+
+```sh
+host=out/gui/session-lab
+OUT="$host" bash scripts/build.sh
+cp out/gui/gl-lab/x11.tar "$host/session.tar"
+python3 tests/processes.py
+python3 tests/guest_session.py --out "$LAB/session-check"
+OUT="$PWD/out/gui" bash scripts/configure-viewer.sh
+```
+
+Run out/gui/session-lab/vmwiz.exe --kernelwiz-session on Windows. The viewer waits for both ShellWiz windows on a private display with an empty Linux stage. The acceptance test verifies the taskbar, wallpaper and Start menu opening and closing. The process control checks five sequential children per run, memory separation, exec, inherited pipes, close-on-exec sockets, exit status and slot reuse. The viewer discards the VM on disconnect. The desktop has an empty catalog. The device widgets lack real data. Settings was verified in preview mode only. X11, the window manager and compositor remain external, and software rendering is slow. See the [Windows drive experiment](steam-paths.md) for a separate, diskless test.

@@ -16,6 +16,7 @@ case ${1:-shellwiz} in
     shellwiz-whp) OSWIZ_RENDERER=d3d12 OSWIZ_ACCEL=whp exec python3 scripts/real-viewer.py 2>> "$LAB/real/launch.log" ;;
     shellwiz) OSWIZ_RENDERER=software exec python3 scripts/real-viewer.py 2>> "$LAB/real/launch.log" ;;
     shellwiz-gpu) OSWIZ_RENDERER=d3d12 exec python3 scripts/real-viewer.py 2>> "$LAB/real/launch.log" ;;
+    kernelwiz-session) exec python3 scripts/kernel_preview.py --session 2>> "$LAB/real/launch.log" ;;
     kernelwiz-shell) exec python3 scripts/kernel_preview.py 2>> "$LAB/real/launch.log" ;;
     kernelwiz) exec python3 scripts/viewer.py 2>> "$LAB/real/launch.log" ;;
     *) exit 2 ;;

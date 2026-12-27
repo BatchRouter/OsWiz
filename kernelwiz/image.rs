@@ -6,6 +6,7 @@ pub const SIZE: usize = 512 * PAGE;
 pub const PIE_BASE: u64 = 0x2000_0000;
 pub const PIE_SIZE: usize = 64 * 1024 * 1024;
 pub const EXTENDED_SIZE: usize = 416 * 1024 * 1024;
+pub const PROCESSES: usize = 4;
 pub const PAGES: usize = EXTENDED_SIZE / PAGE;
 pub const INTERP_OFFSET: usize = 48 * 1024 * 1024;
 const STACK_SIZE: usize = 2 * 1024 * 1024;
@@ -23,7 +24,11 @@ pub enum Kind {
     Windows,
     Mac,
 }
+#[derive(Clone)]
 pub struct Image {
+    pub slot: usize,
+    pub session: bool,
+    pub arena: usize,
     capacity: usize,
     pub display: bool,
     pub events: crate::events::Events,
@@ -63,6 +68,9 @@ impl Image {
 
     fn new(kind: Kind) -> Self {
         let mut img = Self {
+            slot: 0,
+            session: false,
+            arena: 0,
             capacity: SIZE,
             display: false,
             streams: [0; 8],
@@ -95,7 +103,7 @@ impl Image {
         }
     }
     pub fn stack_pointer(&self) -> usize {
-        self.capacity() - 1024
+        self.capacity() - if self.session { 8192 } else { 1024 }
     }
     pub fn range(&self, addr: u64, size: u64, need: u8) -> Option<core::ops::Range<usize>> {
         let start = usize::try_from(addr.checked_sub(self.base)?).ok()?;
@@ -245,6 +253,16 @@ impl Image {
     }
     /// Initial x86-64 stack. The dynamic caller populates the last 16 bytes with CPU entropy.
     pub fn linux_stack(&self, file: &[u8], mem: &mut [u8], command: &[u8]) -> Option<()> {
+        self.initial_stack(file, mem, command, None)
+    }
+    /// Exec supplies two bounded blocks of NUL-terminated argument and environment strings.
+    pub fn initial_stack(
+        &self,
+        file: &[u8],
+        mem: &mut [u8],
+        command: &[u8],
+        exec: Option<(&[u8], &[u8])>,
+    ) -> Option<()> {
         if self.kind != Kind::Linux || mem.len() != self.capacity() || command.len() > 255 {
             return None;
         }
@@ -255,11 +273,18 @@ impl Image {
         if mem.get(table.clone())? != file.get(table)? {
             return None;
         }
-        let mut words = [0u64; 64];
-        let mut cursor = self.stack_pointer() + 512;
+        let mut words = [0u64; 128];
+        let count_words = if self.session { 128 } else { 64 };
+        let mut cursor = self.stack_pointer() + 8 * count_words;
+        let end = mem.len() - 16;
         let mut argc = 0;
-        for arg in command.split(|&v| v == b' ').filter(|a| !a.is_empty()) {
-            if argc == 16 || arg.contains(&0) {
+        let (arguments, sep) = match exec {
+            Some((args, _)) if self.session => (args, 0),
+            Some(_) => return None,
+            None => (command, b' '),
+        };
+        for arg in arguments.split(|&v| v == sep).filter(|a| !a.is_empty()) {
+            if argc == 16 || arg.contains(&0) || cursor + arg.len() + 1 > end {
                 return None;
             }
             argc += 1;
@@ -275,7 +300,17 @@ impl Image {
         words[0] = argc as u64;
         // argv and envp are both null terminated, then the auxiliary vector.
         let mut aux_at = argc + 3;
-        if self.display {
+        if let Some((_, env)) = exec {
+            for var in env.split(|&b| b == 0).filter(|v| !v.is_empty()) {
+                if aux_at > 90 || cursor + var.len() + 1 > end {
+                    return None;
+                }
+                words[aux_at - 1] = self.base + cursor as u64;
+                mem[cursor..cursor + var.len()].copy_from_slice(var);
+                cursor += var.len() + 1;
+                aux_at += 1;
+            }
+        } else if self.display {
             if !self.pie() {
                 return None;
             }
@@ -290,6 +325,9 @@ impl Image {
                 b"MALLOC_ARENA_MAX=1",
                 b"RAYON_NUM_THREADS=1",
             ] {
+                if cursor + var.len() + 1 > end {
+                    return None;
+                }
                 words[aux_at - 1] = self.base + cursor as u64;
                 mem.get_mut(cursor..cursor + var.len())?
                     .copy_from_slice(var);
@@ -346,7 +384,7 @@ impl Image {
             .as_chunks_mut::<8>()
             .0
             .iter_mut()
-            .zip(words)
+            .zip(words.into_iter().take(count_words))
         {
             dest.copy_from_slice(&word.to_le_bytes());
         }
@@ -491,9 +529,16 @@ impl Image {
                     b"GetStdHandle" => 0,
                     b"WriteFile" => 64,
                     b"ExitProcess" => 128,
+                    b"GetFullPathNameW" => 192,
+                    b"CreateFileW" => 256,
+                    b"ReadFile" => 320,
+                    b"CloseHandle" => 384,
                     _ => return None,
                 };
                 let dest = iat + index * 8;
+                if stub as usize >= bridge.len() {
+                    return None;
+                }
                 self.range(BASE + dest as u64, 8, R)?;
                 if dest + 8 > BRIDGE
                     || self.pages[dest / PAGE] & X != 0

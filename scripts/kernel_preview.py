@@ -1,4 +1,4 @@
-"""Private X server for an unchanged ShellWiz preview executing inside KernelWiz."""
+"""Private X server for an unchanged ShellWiz preview or session executing inside KernelWiz."""
 from contextlib import contextmanager
 import hashlib
 import os
@@ -25,11 +25,21 @@ exec sleep infinity
 """
 
 
-def verify():
+SESSION_SERVER = """set -eu
+touch /output/ready
+for title in 'ShellWiz Taskbar' 'ShellWiz Desktop'; do
+    while ! xdotool search --onlyvisible --name "^$title$" >/dev/null 2>&1; do sleep .15; done
+done
+touch /output/mapped
+exec sleep infinity
+"""
+
+
+def verify(archive_path=HOST / "x11.tar"):
     stage = Path(os.environ["REAL_STAGE"])
     subprocess.run(["sha256sum", "--quiet", "-c", "share/doc/oswiz-suite/SHA256SUMS"],
                    cwd=stage, check=True, stdout=sys.stderr)
-    with tarfile.open(HOST / "x11.tar", "r:") as archive:
+    with tarfile.open(archive_path, "r:") as archive:
         program = archive.next()
         if not program or program.name != "shellwiz" or not program.isfile():
             raise ValueError("Unexpected boot program")
@@ -73,13 +83,16 @@ def pump(vm, endpoint, totals):
 
 
 @contextmanager
-def preview():
-    print("ShellWiz package SHA256", verify(), file=sys.stderr)
+def preview(session=False):
+    host = ROOT / "out/gui/session-lab" if session else HOST
+    archive = host / ("session.tar" if session else "x11.tar")
+    args = ["session", "--session"] if session else ["display", "--preview"]
+    print("ShellWiz package SHA256", verify(archive), file=sys.stderr)
     parent = Path(os.environ["LAB"]) / "real"
     with tempfile.TemporaryDirectory(prefix="preview-", dir=parent) as work:
         run = Path(work)
         setup = run / "server.sh"
-        setup.write_text(SERVER)
+        setup.write_text(SESSION_SERVER if session else SERVER)
         # Expose an empty stage to the display server. Only the WHP guest gets ShellWiz.
         stage = run / "empty"
         stage.mkdir()
@@ -90,7 +103,7 @@ def preview():
             try:
                 wait_for(server, run / "ready")
                 with tempfile.TemporaryFile() as log, subprocess.Popen(
-                        [HOST / "whpwiz.exe", "display", "--preview"], cwd=HOST,
+                        [host / "whpwiz.exe", *args], cwd=host,
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log) as vm:
                     totals = [0, 0]
                     worker = threading.Thread(target=pump, args=(vm, run / "x11/X71", totals))
@@ -122,5 +135,7 @@ def preview():
 
 
 if __name__ == "__main__":
-    with preview() as (display, guest, _):
+    if sys.argv[1:] not in ([], ["--session"]):
+        raise SystemExit("usage: kernel_preview.py [--session]")
+    with preview(session=bool(sys.argv[1:])) as (display, guest, _):
         relay(display, guest)

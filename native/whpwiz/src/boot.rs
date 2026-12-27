@@ -6,11 +6,18 @@ pub const INFO: usize = 0x9000;
 const TABLE: usize = INFO + 4096;
 const RAM: usize = 32 * 1024 * 1024;
 const LARGE: usize = 192 * 1024 * 1024;
+const SESSION: usize = 1760 * 1024 * 1024;
 const EXTENDED: usize = 512 * 1024 * 1024;
 const STANDARD_ARCHIVE: usize = 48 * 1024 * 1024;
 
 pub fn memory_size(app: Option<(&[u8], &str)>) -> usize {
     match app {
+        Some((file, cmd))
+            if cmd.split(' ').next() == Some("session.tar")
+                && file.get(257..263) == Some(b"ustar\0") =>
+        {
+            SESSION
+        }
         Some((file, _)) if file.get(257..263) == Some(b"ustar\0") => {
             if file.len() > STANDARD_ARCHIVE {
                 EXTENDED
@@ -64,12 +71,12 @@ pub fn load(ram: &mut [u8], kernel: &[u8], app: Option<(&[u8], &str)>) -> io::Re
         if bytes.is_empty()
             || bytes.len()
                 > match size {
-                    EXTENDED => 80 * 1024 * 1024,
+                    EXTENDED | SESSION => 80 * 1024 * 1024,
                     LARGE => STANDARD_ARCHIVE,
                     _ => 2 * 1024 * 1024,
                 }
             || start + bytes.len()
-                > if size == EXTENDED {
+                > if size >= EXTENDED {
                     96 * 1024 * 1024
                 } else {
                     size.min(64 * 1024 * 1024)
@@ -106,6 +113,11 @@ mod tests {
         assert_eq!(memory_size(None), RAM);
         bytes.resize(STANDARD_ARCHIVE, 0);
         assert_eq!(memory_size(Some((&bytes, "x"))), LARGE);
+        assert_eq!(
+            memory_size(Some((&bytes, "session.tar --session"))),
+            SESSION
+        );
+        assert_eq!(memory_size(Some((&bytes, "session.tarx"))), LARGE);
         bytes.push(0);
         assert_eq!(memory_size(Some((&bytes, "x"))), EXTENDED);
     }

@@ -25,3 +25,8 @@ lld-link /nodefaultlib /subsystem:console /machine:x64 /entry:start /fixed /base
 clang --target=x86_64-apple-macos11 "${cflags[@]}" -c calendar.c -o "$tmp/calendar.o"
 ld64.lld -arch x86_64 -platform_version macos 11.0 11.0 -e _start -no_uuid \
     -needed_library libSystem.tbd -o "$out/macos.macho" "$tmp/calendar.o"
+
+# Standalone path test. Never included as a desktop app.
+clang --target=x86_64-pc-windows-msvc "${cflags[@]}" -c paths.c -o "$tmp/paths.obj"
+lld-link /nodefaultlib /subsystem:console /machine:x64 /entry:start /fixed /base:0x400000 \
+    /timestamp:0 "/out:$out/paths.exe" "$tmp/paths.obj" "$tmp/kernel32.lib"

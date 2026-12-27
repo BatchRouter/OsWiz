@@ -13,7 +13,7 @@ import guest_display as display
 
 class Display(unittest.TestCase):
     def test_bad_requests(self):
-        for op, channel, size in [(0, 0, 0), (1, 8, 0), (3, 0, 65537), (5, 1, 2), (6, 0, 0)]:
+        for op, channel, size in [(0, 0, 0), (1, 32, 0), (3, 0, 65537), (5, 1, 2), (6, 0, 0)]:
             data = BytesIO(struct.pack("<4I", op, channel, size, 0))
             with self.assertRaises(ValueError):
                 display.request({}, None, data, BytesIO())
@@ -28,7 +28,7 @@ class Display(unittest.TestCase):
             streams = {}
 
             def exchange(op, size=0, arg=0, data=b""):
-                src = BytesIO(struct.pack("<4I", op, 1, size, arg) + data)
+                src = BytesIO(struct.pack("<4I", op, 31, size, arg) + data)
                 dest = BytesIO()
                 display.request(streams, path, src, dest)
                 return struct.unpack("<i", dest.getvalue()[:4])[0], dest.getvalue()[4:]

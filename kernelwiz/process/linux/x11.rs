@@ -21,7 +21,7 @@ static mut BUFFER: Transfer = Transfer {
     data: [0; MAX],
 };
 
-fn device(op: u32, index: usize, len: usize, arg: u32) -> Result64 {
+pub(super) fn device(op: u32, index: usize, len: usize, arg: u32) -> Result64 {
     let b = &raw mut BUFFER;
     // SAFETY: single CPU, user task suspended and interrupts disabled. The
     // supervisor buffer is identity mapped below 4 GiB. OUT is synchronous.
@@ -136,7 +136,12 @@ fn io(img: &Image, f: &Frame, index: usize) -> Result64 {
     if flags & !0x40004042 != 0 {
         return Err(95);
     }
-    let result = device(if send { 2 } else { 3 }, index, total, flags as u32)?;
+    let result = device(
+        if send { 2 } else { 3 },
+        img.slot * 8 + index,
+        total,
+        flags as u32,
+    )?;
     if result > 0 {
         // A graphical session can outlive a batch job. Renew the CPU
         // watchdog only when the private display actually transferred data.
@@ -192,7 +197,7 @@ fn stream(img: &mut Image, f: &Frame, i: usize) -> Result64 {
             {
                 return Err(111);
             }
-            device(1, i, 0, 0)?;
+            device(1, img.slot * 8 + i, 0, 0)?;
             img.streams[i] |= CONNECTED;
             Ok(0)
         }
@@ -200,7 +205,7 @@ fn stream(img: &mut Image, f: &Frame, i: usize) -> Result64 {
             img.events.watches[i] = None;
             img.streams[i] = 0;
             if state & CONNECTED != 0 {
-                device(5, i, 0, 0)?;
+                device(5, img.slot * 8 + i, 0, 0)?;
             }
             Ok(0)
         }
@@ -262,7 +267,7 @@ fn poll(img: &Image, f: &Frame, once: bool) -> Result64 {
                 32..=39 if img.streams[fd as usize - 32] & CONNECTED != 0 => {
                     let channel = fd as usize - 32;
                     sock = Some((channel, mask));
-                    device(4, channel, 0, u32::from(mask))? as u16
+                    device(4, img.slot * 8 + channel, 0, u32::from(mask))? as u16
                 }
                 _ if img.files.has(fd as u64) => mask & 5,
                 _ => 0x20,
@@ -282,7 +287,7 @@ fn poll(img: &Image, f: &Frame, once: bool) -> Result64 {
         let interval = if f.ptr == 1 { 250 } else { 10 };
         let wait = (until - t).div_ceil(1_000_000).min(interval) as u32;
         if let Some((channel, mask)) = sock {
-            device(4, channel, 0, u32::from(mask) | (wait << 16))?;
+            device(4, img.slot * 8 + channel, 0, u32::from(mask) | (wait << 16))?;
         } else {
             device(7, 0, 0, wait)?;
         }
@@ -415,7 +420,7 @@ fn wait(img: &mut Image, f: &Frame) -> Result64 {
             }
             let events = if i < 8 {
                 socket = Some((i, w.mask & 0x1f));
-                device(4, i, 0, w.mask & 0x1f)? as u32
+                device(4, img.slot * 8 + i, 0, w.mask & 0x1f)? as u32
             } else {
                 let s = img.events.sources[i - 8];
                 if let Source::Timer { deadline, .. } = s
@@ -450,7 +455,7 @@ fn wait(img: &mut Image, f: &Frame) -> Result64 {
         }
         let ms = (wake.saturating_sub(t)).div_ceil(1_000_000).min(10) as u32;
         if let Some((i, mask)) = socket {
-            device(4, i, 0, mask | (ms << 16))?;
+            device(4, img.slot * 8 + i, 0, mask | (ms << 16))?;
         } else {
             device(7, 0, 0, ms)?;
         }

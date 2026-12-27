@@ -8,7 +8,7 @@ fn word(buf: &[u8], offset: usize) -> u32 {
 pub fn exchange(mem: &mut [u8], input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
     let (op, channel, len) = (word(mem, 0), word(mem, 4), word(mem, 8) as usize);
     if !(1..=5).contains(&op)
-        || channel >= 8
+        || channel >= 32
         || len > SIZE - HEADER
         || (op != 2 && op != 3 && len != 0)
     {
@@ -46,7 +46,7 @@ mod tests {
         assert_eq!(out.len(), 16);
         mem[0] = 3;
         assert!(exchange(&mut mem, &mut &b"\x03\0\0\0abc"[..], &mut out).is_err());
-        mem[4] = 8;
+        mem[4] = 32;
         assert!(exchange(&mut mem, &mut &b"\0\0\0\0"[..], &mut out).is_err());
         mem[4] = 0;
         mem[10] = 1;

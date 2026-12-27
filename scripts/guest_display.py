@@ -18,7 +18,7 @@ def request(streams, endpoint, src, dest):
     if not header:
         return None
     op, channel, size, flags = struct.unpack("<4I", header)
-    if not 1 <= op <= 5 or channel >= 8 or size > MAX or (op not in (2, 3) and size):
+    if not 1 <= op <= 5 or channel >= 32 or size > MAX or (op not in (2, 3) and size):
         raise ValueError("Invalid request")
     data = b""
     outgoing = src.read(size) if op == 2 else b""

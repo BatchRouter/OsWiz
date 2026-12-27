@@ -3,7 +3,9 @@
 use super::{CLEAR_TID, Frame, Image, MASK, Ordering, PID, R, Result64, W, backing, store, x11};
 use core::arch::asm;
 
-const COUNT: usize = 48;
+mod session;
+use session::Table;
+const COUNT: usize = 128;
 const _: () = assert!(size_of::<Frame>() == 16 * 8);
 
 #[derive(Clone, Copy, Default)]
@@ -14,6 +16,8 @@ enum State {
     Sleep(u64),
     Futex(u64, u32, u64),
     Poll(u64),
+    Channel,
+    Child,
 }
 
 #[repr(align(16))]
@@ -25,6 +29,7 @@ struct Thread {
     frame: Frame,
     state: State,
     tid: u64,
+    slot: usize,
     tls: u64,
     clear: u64,
     mask: u64,
@@ -70,6 +75,7 @@ pub(super) fn reset() {
     let pid = PID.load(Ordering::Relaxed);
     let initial = Thread {
         tid: pid,
+        slot: 0,
         frame: Frame::default(),
         state: State::Free,
         mask: 0,
@@ -86,6 +92,8 @@ pub(super) fn reset() {
     q.threads[0].state = State::Ready;
     // SAFETY: no active user process yet. The kernel runs a single vCPU.
     unsafe {
+        let table = &raw mut session::TABLE;
+        (*table).init(pid);
         (&raw mut QUEUE).write(core::mem::MaybeUninit::new(q));
     }
 }
@@ -118,6 +126,7 @@ impl Queue {
         let t = &mut self.threads[index];
         t.save(f);
         t.tid = tid;
+        t.slot = img.slot;
         t.frame.rsp = f.ptr;
         t.frame.nr = 0;
         t.tls = f.r8;
@@ -126,13 +135,14 @@ impl Queue {
         self.next += 1;
         Ok(tid)
     }
-    fn wake(&mut self, addr: u64, count: u32, bits: u32) -> u64 {
+    fn wake(&mut self, slot: usize, addr: u64, count: u32, bits: u32) -> u64 {
         let mut n = 0;
         for t in &mut self.threads {
             if n == count {
                 break;
             }
             if let State::Futex(key, mask, _) = t.state
+                && t.slot == slot
                 && key == addr
                 && mask & bits != 0
             {
@@ -158,7 +168,7 @@ impl Queue {
             return Err(22);
         }
         if matches!(op, 1 | 10) {
-            return Ok(self.wake(f.fd, f.len as u32, bits));
+            return Ok(self.wake(img.slot, f.fd, f.len as u32, bits));
         }
         if !matches!(op, 0 | 9) {
             return Err(38);
@@ -222,7 +232,7 @@ impl Queue {
         self.threads[self.current].state = State::Sleep(when);
         Ok(0)
     }
-    fn schedule(&mut self, img: &mut Image, f: &mut Frame) -> Result64 {
+    fn schedule(&mut self, table: &mut Table, img: &mut Image, f: &mut Frame) -> Result64 {
         let start = self.current;
         self.threads[start].save(f);
         self.slice = 0;
@@ -231,16 +241,38 @@ impl Queue {
             for k in 1..=COUNT {
                 let i = (start + k) % COUNT;
                 let t = &mut self.threads[i];
+                let slot = t.slot;
                 let result = match t.state {
                     State::Ready => t.frame.nr,
                     State::Sleep(d) if now >= d => 0,
                     State::Futex(_, _, d) if now >= d => (-110_i64) as u64,
-                    State::Poll(d) => match x11::check(img, &t.frame) {
-                        Ok(0) if now < d => continue,
-                        ready => value(ready),
-                    },
+                    State::Poll(_) | State::Channel | State::Child => {
+                        let outcome = match t.state {
+                            State::Child => table.check_wait(img, slot, &t.frame),
+                            _ => {
+                                let task = if img.slot == slot {
+                                    &mut *img
+                                } else {
+                                    table.jobs[slot].saved.as_mut().ok_or(5)?
+                                };
+                                if let State::Poll(d) = t.state {
+                                    match x11::check(task, &t.frame) {
+                                        Ok(0) if now < d => continue,
+                                        ready => ready,
+                                    }
+                                } else {
+                                    table.channels.call(task, &t.frame).unwrap_or(Err(9))
+                                }
+                            }
+                        };
+                        if outcome == Err(11) {
+                            continue;
+                        }
+                        value(outcome)
+                    }
                     _ => continue,
                 };
+                table.activate(img, slot);
                 t.frame.nr = result;
                 t.state = State::Ready;
                 self.current = i;
@@ -253,22 +285,56 @@ impl Queue {
 }
 
 pub(in crate::process) fn dispatch(img: &mut Image, f: &mut Frame) -> u64 {
-    // SAFETY: reset initialized the queue before entry. Syscalls run with
-    // interrupts masked and never re-enter this dispatcher.
+    // SAFETY: reset initialized these distinct objects before entry. Syscalls
+    // run with interrupts masked and never re-enter this dispatcher.
     let area = &raw mut QUEUE;
     let q = unsafe { (&mut *area).assume_init_mut() };
+    let storage = &raw mut session::TABLE;
+    let table = unsafe { &mut *storage };
     let tid = q.threads[q.current].tid;
     let nr = f.nr;
+    let slot = img.slot;
+    if img.session
+        && let Some(result) = table.channels.call(img, f)
+    {
+        if result == Err(11) && matches!(nr, 0 | 1 | 43 | 44 | 45 | 288) {
+            q.threads[q.current].state = State::Channel;
+            return q.schedule(table, img, f).unwrap_or(0x404);
+        }
+        f.nr = value(result);
+        return q.schedule(table, img, f).unwrap_or(0x404);
+    }
     let rc = match nr {
-        56 => q.spawn(img, f),
-        60 => {
+        56 if f.fd == 0x3d0f00 => q.spawn(img, f),
+        56 | 57 if img.session => q.fork(table, img, f),
+        59 if img.session => q.exec(table, img, f),
+        61 if img.session => {
+            let rc = table.check_wait(img, slot, f);
+            if rc == Err(11) {
+                q.threads[q.current].state = State::Child;
+                return q.schedule(table, img, f).unwrap_or(0x404);
+            }
+            rc
+        }
+        89 if img.session => session::readlink(img, f),
+        39 if img.session => Ok(table.pid(slot)),
+        110 if img.session => Ok(table.parent(slot)),
+        157 if img.session && f.fd == 1 => table.death(slot, f.ptr),
+        60 | 231 => {
             let clear = CLEAR_TID.swap(0, Ordering::Relaxed);
             if clear != 0 && store(img, clear, &0u32.to_le_bytes()).is_ok() {
-                q.wake(clear, 1, u32::MAX);
+                q.wake(slot, clear, 1, u32::MAX);
             }
             q.threads[q.current].state = State::Free;
-            if q.threads.iter().all(|t| matches!(t.state, State::Free)) {
-                return 0x100 | (f.fd & 255);
+            if nr == 231
+                || q.threads
+                    .iter()
+                    .all(|t| t.slot != slot || matches!(t.state, State::Free))
+            {
+                if slot == 0 {
+                    return 0x100 | (f.fd & 255);
+                }
+                q.finish_job(table, slot, (f.fd & 255) << 8);
             }
             Ok(0)
         }
@@ -284,7 +350,7 @@ pub(in crate::process) fn dispatch(img: &mut Image, f: &mut Frame) -> u64 {
         7 | 232 | 271 | 281 if q.next > PID.load(Ordering::Relaxed) + 1 => {
             let result = q.poll(img, f);
             if matches!(q.threads[q.current].state, State::Poll(_)) {
-                return q.schedule(img, f).unwrap_or(0x404);
+                return q.schedule(table, img, f).unwrap_or(0x404);
             }
             result
         }
@@ -298,9 +364,11 @@ pub(in crate::process) fn dispatch(img: &mut Image, f: &mut Frame) -> u64 {
     };
     f.nr = value(rc);
     q.slice += 1;
-    if !matches!(q.threads[q.current].state, State::Ready) || matches!(nr, 24 | 56) || q.slice >= 32
+    if !matches!(q.threads[q.current].state, State::Ready)
+        || matches!(nr, 24 | 56 | 57 | 59)
+        || q.slice >= 32
     {
-        return q.schedule(img, f).unwrap_or(0x404);
+        return q.schedule(table, img, f).unwrap_or(0x404);
     }
     0
 }

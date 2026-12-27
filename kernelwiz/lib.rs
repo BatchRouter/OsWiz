@@ -4,6 +4,7 @@ use core::ops::Range;
 pub mod bootfs;
 pub mod events;
 pub mod image;
+pub mod paths;
 
 pub const BASE: u64 = 0x400000;
 pub const PAGE: usize = 4096;

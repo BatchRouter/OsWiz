@@ -24,14 +24,25 @@ static CURRENT: AtomicPtr<Image> = AtomicPtr::new(ptr::null_mut());
 static USED: AtomicUsize = AtomicUsize::new(0);
 static mut BUFFER: [u8; CAP] = [0; CAP];
 unsafe extern "C" {
-    static mut child_pt: [u64; kernelwiz::image::PAGES];
+    static mut child_pt: [u64; kernelwiz::image::PAGES * kernelwiz::image::PROCESSES];
+    static mut pd: [u64; 512];
     static mut child_ram: [u8; SIZE];
     fn enter_child(entry: u64, sp: u64, high: u64) -> u64;
 }
 // The large guest has a disjoint supervisor alias for the PIE backing store.
 const PIE_RAM: *mut u8 = super::modules::MAP_END as *mut u8;
-fn backing(img: &Image) -> *mut u8 {
+fn physical(img: &Image) -> usize {
     if img.pie() {
+        super::modules::MAP_END + img.slot * kernelwiz::image::EXTENDED_SIZE
+    } else {
+        (&raw mut child_ram) as usize
+    }
+}
+
+fn backing(img: &Image) -> *mut u8 {
+    if img.slot != 0 {
+        (0x8000_0000usize + physical(img)) as *mut u8
+    } else if img.pie() {
         PIE_RAM
     } else {
         (&raw mut child_ram).cast()
@@ -63,7 +74,12 @@ pub fn file_size(index: u64) -> u64 {
 /// Run a raw executable or the first file of a read-only boot archive.
 /// The kernel owns all status records. Never pass terminal control sequences
 /// or allow output from a previous task to escape through this channel.
-pub fn run_file(module: &'static [u8], command: &[u8], large_ram: bool) -> bool {
+pub fn run_file(module: &'static [u8], command: &[u8], large_ram: bool, session_ram: bool) -> bool {
+    let session = command == b"session.tar" || command.starts_with(b"session.tar ");
+    if session && !session_ram {
+        let _ = writeln!(Serial, "MODULE_REJECT insufficient RAM for session");
+        return false;
+    }
     let display = command == b"x11.tar" || command.starts_with(b"x11.tar ");
     let mut argv = [0u8; 255];
     let mut files = kernelwiz::bootfs::Files::default();
@@ -105,7 +121,7 @@ pub fn run_file(module: &'static [u8], command: &[u8], large_ram: bool) -> bool 
     // No other task can be running during the load.
     let ram = unsafe {
         if pie {
-            let capacity = if module.len() > kernelwiz::bootfs::STANDARD_ARCHIVE {
+            let capacity = if session || module.len() > kernelwiz::bootfs::STANDARD_ARCHIVE {
                 kernelwiz::image::EXTENDED_SIZE
             } else {
                 kernelwiz::image::PIE_SIZE
@@ -126,9 +142,10 @@ pub fn run_file(module: &'static [u8], command: &[u8], large_ram: bool) -> bool 
         let _ = writeln!(Serial, "MODULE_REJECT unsupported executable");
         return false;
     };
+    image.files = files;
     if image.kind == Kind::Linux {
-        image.display = pie && display;
-        image.files = files;
+        image.session = pie && session;
+        image.display = pie && (display || session);
         if pie && !entropy(&mut ram[image.capacity() - 16..]) {
             let _ = writeln!(Serial, "MODULE_REJECT CPU entropy unavailable");
             return false;
@@ -160,14 +177,8 @@ pub fn run_file(module: &'static [u8], command: &[u8], large_ram: bool) -> bool 
     result == 0x100
 }
 
-fn execute(image: &mut Image) -> u64 {
-    let address = backing(image) as u64;
-    let stack = image.base
-        + match image.kind {
-            Kind::Linux => image.stack_pointer(),
-            Kind::Windows => SIZE - 40,
-            Kind::Mac => SIZE - 48,
-        } as u64;
+fn prepare_tables(image: &Image) {
+    let address = physical(image) as u64;
     // SAFETY: single CPU, interrupts masked. This mapping is inactive until
     // enter_child reloads CR3. Unmapped holes include the stack guard.
     unsafe {
@@ -179,7 +190,7 @@ fn execute(image: &mut Image) -> u64 {
         };
         for (i, &prot) in image.pages[..count].iter().enumerate() {
             let mut value = 0;
-            if prot != 0 {
+            if prot & R != 0 {
                 value = (address + i as u64 * PAGE as u64) | 5;
                 if prot & W != 0 {
                     value |= 2;
@@ -190,10 +201,40 @@ fn execute(image: &mut Image) -> u64 {
             }
             (&raw mut child_pt)
                 .cast::<u64>()
-                .add(i)
+                .add(image.slot * kernelwiz::image::PAGES + i)
                 .write_volatile(value);
         }
     }
+}
+
+// Remap the active PIE window and discard stale TLB entries on this CPU.
+fn select_slot(slot: usize) {
+    const FIRST: usize = kernelwiz::image::PIE_BASE as usize / (2 << 20);
+    const TABLES: usize = kernelwiz::image::PAGES / 512;
+    assert!(slot < kernelwiz::image::PROCESSES);
+    // SAFETY: only called on the one CPU in kernel mode with IRQs masked.
+    unsafe {
+        let start = (&raw mut child_pt)
+            .cast::<u64>()
+            .add(slot * kernelwiz::image::PAGES);
+        for i in 0..TABLES {
+            (&raw mut pd)
+                .cast::<u64>()
+                .add(FIRST + i)
+                .write_volatile(start.add(i * 512) as u64 | 7);
+        }
+        core::arch::asm!("mov {tmp}, cr3", "mov cr3, {tmp}",tmp=out(reg) _,options(nostack,preserves_flags));
+    }
+}
+
+fn execute(image: &mut Image) -> u64 {
+    prepare_tables(image);
+    let stack = image.base
+        + match image.kind {
+            Kind::Linux => image.stack_pointer(),
+            Kind::Windows => SIZE - 40,
+            Kind::Mac => SIZE - 48,
+        } as u64;
     let id = PID.fetch_add(1, Ordering::Relaxed) + 1;
     USED.store(0, Ordering::Relaxed);
     linux::reset(image);
@@ -244,6 +285,7 @@ pub fn launch(index: u64) -> u64 {
     result << 32 | len as u64
 }
 mod linux;
+mod windows;
 pub fn service(f: &mut Frame) -> u64 {
     // SAFETY: dispatch observed CURRENT on the only CPU. execute clears it
     // before the Image can be dropped. User code is suspended for this call.
@@ -258,6 +300,10 @@ pub fn service(f: &mut Frame) -> u64 {
 }
 
 fn syscall(img: &mut Image, f: &mut Frame) -> u64 {
+    if img.kind == Kind::Windows && (0x7000..=0x7003).contains(&f.nr) {
+        f.nr = windows::call(img, f).unwrap_or(if f.nr == 0x7001 { u64::MAX } else { 0 });
+        return 0;
+    }
     if img.kind == Kind::Linux {
         if f.nr == 231 {
             return 0x100 | (f.fd & 255);

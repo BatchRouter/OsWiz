@@ -20,7 +20,7 @@ global_asm!(
     include_str!("entry.S"),
     pie_start = const PIE_SLOT,
     pie_end = const PIE_END,
-    pt_bytes = const kernelwiz::image::PAGES * size_of::<u64>(),
+    pt_bytes = const kernelwiz::image::PAGES * kernelwiz::image::PROCESSES * size_of::<u64>(),
     options(att_syntax)
 );
 
@@ -251,6 +251,7 @@ extern "C" fn kmain(boot_info: usize) -> ! {
             module.file,
             module.command,
             module.large_ram,
+            module.session_ram,
         )),
         Err(()) => {
             line!("MODULE_REJECT invalid multiboot record");

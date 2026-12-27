@@ -42,6 +42,23 @@ map_dynamic_ram:
     inc %ecx
     cmp ${pie_start}, %ecx
     jne map_dynamic_ram
+    # Supervisor-only NX window at 2..4 GiB over physical 0..2 GiB.
+    # Secondary process slots are accessible through this window only after
+    # verifying the boot loader supplied enough RAM. No user bit in PDPT.
+    mov $process_pd, %eax
+    or $3, %eax
+    mov %eax, pdpt+16
+    add $4096, %eax
+    mov %eax, pdpt+24
+    xor %ecx, %ecx
+    mov $0x83, %eax
+map_process_ram:
+    mov %eax, process_pd(,%ecx,8)
+    movl $0x80000000, process_pd+4(,%ecx,8)
+    add $0x200000, %eax
+    inc %ecx
+    cmp $1024, %ecx
+    jne map_process_ram
     # A supervisor-only aperture at 1 GiB for the VGA PCI BAR.
     mov $video_pd, %eax
     or $3, %eax
@@ -437,7 +454,9 @@ idt_ptr:
 .balign 4096
 pml4: .skip 4096
 pdpt: .skip 4096
+.global pd
 pd: .skip 4096
+process_pd: .skip 8192
 video_pd: .skip 4096
 pt: .skip 4096
 high_pd: .skip 4096

@@ -19,7 +19,7 @@ pub struct Interest {
     pub token: u64,
     pub enabled: bool,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Events {
     pub present: bool,
     pub sources: [Source; 8],

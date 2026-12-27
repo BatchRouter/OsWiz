@@ -11,16 +11,18 @@ static CLEAR_TID: AtomicU64 = AtomicU64::new(0);
 static PIPE_ACTION: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 use kernelwiz::PAGE;
-static ARENA: AtomicU64 = AtomicU64::new(0);
 
-pub fn reset(img: &Image) {
+pub fn set_arena(img: &mut Image) {
     // Keep an unmapped guard after the ELF image. Only the unused pages
     // above it and below the stack guard are candidates for private maps.
     let first = img.pages[..img.limit() / PAGE]
         .iter()
         .rposition(|p| *p != 0)
         .map_or(0, |p| p + 2);
-    ARENA.store(first as u64, Ordering::Relaxed);
+    img.arena = first;
+}
+pub fn reset(img: &mut Image) {
+    set_arena(img);
     if img.display {
         threads::reset();
     }
@@ -186,7 +188,7 @@ fn signal_mask(img: &Image, f: &Frame) -> Result64 {
 }
 
 fn memory(img: &mut Image, f: &Frame) -> Result64 {
-    let first = ARENA.load(Ordering::Relaxed) as usize;
+    let first = img.arena;
     let limit = img.limit() / PAGE;
     if first == 0 || first >= limit {
         return Err(12);
@@ -281,6 +283,7 @@ fn memory(img: &mut Image, f: &Frame) -> Result64 {
         begin
     };
     let ram = backing(img);
+    let physical = super::physical(img);
     for (i, page) in img.pages.iter_mut().enumerate().skip(begin).take(n) {
         let offset = i * PAGE;
         let va = img.base + offset as u64;
@@ -295,7 +298,7 @@ fn memory(img: &mut Image, f: &Frame) -> Result64 {
                 }
             }
             let pte = if permissions & R != 0 {
-                frame as u64
+                (physical + offset) as u64
                     | (u64::from(permissions & super::X == 0) << 63)
                     | 5
                     | u64::from(permissions & W)
@@ -304,7 +307,7 @@ fn memory(img: &mut Image, f: &Frame) -> Result64 {
             };
             (&raw mut super::child_pt)
                 .cast::<u64>()
-                .add(i)
+                .add(img.slot * kernelwiz::image::PAGES + i)
                 .write_volatile(pte);
             asm!("invlpg [{}]",in(reg) va,options(nostack,preserves_flags));
         }

@@ -92,7 +92,9 @@ impl Machine {
             size: boot::memory_size(app),
             mapped: false,
             cpu: false,
-            display: app.is_some_and(|(_, cmd)| cmd == "x11.tar" || cmd.starts_with("x11.tar ")),
+            display: app.is_some_and(|(_, cmd)| {
+                matches!(cmd.split(' ').next(), Some("x11.tar" | "session.tar"))
+            }),
         };
         // SAFETY: allocate zeroed page-aligned RAM. The only Rust slice ends
         // before WHP sees the address. The allocation lives until teardown.
@@ -392,9 +394,10 @@ fn main() -> io::Result<std::process::ExitCode> {
         // Local regression fixture only. The desktop bridge cannot select this.
         Some("package") if request.len() >= 2 => Some("program.tar"),
         Some("display") => Some("x11.tar"),
+        Some("session") => Some("session.tar"),
         _ => {
             return Err(Error::other(
-                "Usage: whpwiz selftest | linux | windows | mac | busybox APPLET ARGS | hwz ARGS | package ARGS",
+                "Usage: whpwiz selftest | linux | windows | mac | busybox APPLET ARGS | hwz ARGS | package ARGS | display ARGS | session ARGS",
             ));
         }
     };
