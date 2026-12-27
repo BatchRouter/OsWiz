@@ -8,7 +8,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "media"))
 import optical_probe
-from uefi import firmware, require_backend
+from uefi import check_reader, firmware, require_backend
 
 if __package__:
     from . import nested
@@ -20,11 +20,11 @@ START = "KW_PAIR_START ctl=0x6000000/0x6100000 ram=0x8000000/0x20000000 mib=256 
 READY = ["OSWIZ_ELF_OK uid=1000 exit=0", "OSWIZ_READY"]
 
 
-def pack(kernel, initrd, folder=None):
+def pack(kernel, initrd, folder=None, reader=None):
     data = bytearray(nested.make_module(kernel, initrd))
     data[7] = 5 if folder is None else 6
     if folder is not None:
-        data.extend(firmware(folder))
+        data.extend(firmware(folder, reader))
     if len(data) > 80 << 20:
         raise ValueError("Paired module exceeds the lab limit")
     return data
@@ -56,13 +56,15 @@ def markers(uefi, optical=None):
     return start + READY + words + end + ["KW_PAIR_OK guests=2 rounds=8"]
 
 
-def validate(output, status, uefi, optical=None):
+def validate(output, status, uefi, optical=None, reader=None):
     if status != 33 or any(word in output for word in
                           ("PANIC", "Kernel panic", "OSWIZ_FAIL", "BUG:", "Oops:", "SVM_REJECT")):
         raise RuntimeError(f"Failed guest or unexpected QEMU status {status}")
     transcript = [line for line in output.splitlines() if
-                  line.startswith(("SVM_IO_", "SVM_GUARD_", "OSWIZ_", "KW_PAIR_", "KW_OVMF_", "KW_OPTICAL_"))]
+                  line.startswith(("SVM_IO_", "SVM_GUARD_", "OSWIZ_", "KW_PAIR_", "KW_OVMF_", "KW_OPTICAL_", "KW_EFI_", "EFI_"))]
     expected = markers(uefi, optical)
+    if reader:
+        expected = optical_probe.reader_events(reader, optical, expected, transcript)
     if transcript != expected:
         for i, marker in enumerate(expected):
             if i >= len(transcript) or transcript[i] != marker:
@@ -90,10 +92,13 @@ def main():
     print(version.splitlines()[0], "accelerator=TCG", flush=True)
     if uefi:
         require_backend(version)
+    if args.monitor.stat().st_size > 2 << 20:
+        raise ValueError("Unexpected monitor size")
+    check_reader(args.monitor.read_bytes(), args.reader)
     extra, optical = optical_probe.prepare(args, uefi)
     with tempfile.TemporaryDirectory(prefix="oswiz-pair-") as directory:
         payload = Path(directory) / "boot.bin"
-        payload.write_bytes(pack(args.kernel, args.initrd, args.ovmf))
+        payload.write_bytes(pack(args.kernel, args.initrd, args.ovmf, args.reader))
         if args.mode == "reject":
             nested.check(nested.machine(qemu, args.monitor, payload, nested.CPU + ",xsave=on"),
                          [nested.GUARD_OK, b"KW_PAIR_REJECT require=xsave-off,two-asids"], 35)
@@ -102,7 +107,7 @@ def main():
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         output = result.stdout.decode(errors="replace").replace("\r", "")
         print(output, end="", flush=True)
-        validate(output, result.returncode, uefi, optical)
+        validate(output, result.returncode, uefi, optical, args.reader)
         print("Verified ordered guest events and clean QEMU exit.")
 
 

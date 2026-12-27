@@ -3,10 +3,18 @@
 set -euo pipefail
 umask 077
 out=${OUT:-out}/monitor
+feature=svm-lab
 target=x86_64-unknown-none
 mkdir -p "$out"
 export RUSTFLAGS="-C relocation-model=static"
 if [[ -n ${KW_SYSROOT:-} ]]; then export RUSTFLAGS="$RUSTFLAGS --sysroot=$KW_SYSROOT"; fi
-cargo build --locked --release --bin kernelwiz --target "$target" --features svm-lab
+case ${EFI_LAB:-} in
+    "") ;;
+    load) feature+=,svm-reader; out="$out/load" ;;
+    start) feature+=,svm-handoff; out="$out/start" ;;
+    *) echo "Use EFI_LAB=load or EFI_LAB=start" >&2; exit 2 ;;
+esac
+mkdir -p "$out"
+cargo build --locked --release --bin kernelwiz --target "$target" --features "$feature"
 objcopy -O binary "${CARGO_TARGET_DIR:-target}/$target/release/kernelwiz" "$out/kernelwiz-svm.bin"
 sha256sum "$out/kernelwiz-svm.bin"

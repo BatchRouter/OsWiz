@@ -1,6 +1,12 @@
+import Foundation
+#if os(macOS)
 import CryptoKit
 import Darwin
-import Foundation
+#elseif os(Linux) && IMPORT_TESTS
+import Glibc
+#else
+#error("Build oswiz-import on macOS. Linux supports synthetic tests only.")
+#endif
 
 private let sector = 2048
 private let chunkSize = 1024 * 1024
@@ -83,7 +89,7 @@ private struct Manifest: Decodable {
         try require(data.filter { $0 == 58 }.count == normalized.filter { $0 == 58 }.count,
                     "Duplicate manifest keys")
         let meta = try JSONDecoder().decode(Self.self, from: data)
-        guard meta.format == 1, ["ShellWiz", "ShellWiz-UEFI-probe"].contains(meta.profile),
+        guard meta.format == 1, ["ShellWiz", "ShellWiz-UEFI-probe", "ShellWiz-UEFI-load", "ShellWiz-UEFI-start"].contains(meta.profile),
               meta.boot == ["GRUB BIOS", "KernelWiz", "Linux"],
               let file = meta.files["macos/restore.ipsw"],
               meta.macos.status == "candidate", meta.macos.backend == "apple-virtualization",
@@ -176,11 +182,13 @@ private struct Disc {
 }
 
 private func unchanged(_ before: stat, _ after: stat) -> Bool {
-    before.st_dev == after.st_dev && before.st_ino == after.st_ino && before.st_size == after.st_size &&
-    before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec &&
-    before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec &&
-    before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec &&
-    before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec
+    #if os(macOS)
+    let (m1, m2, c1, c2) = (before.st_mtimespec, after.st_mtimespec, before.st_ctimespec, after.st_ctimespec)
+    #else
+    let (m1, m2, c1, c2) = (before.st_mtim, after.st_mtim, before.st_ctim, after.st_ctim)
+    #endif
+    return before.st_dev == after.st_dev && before.st_ino == after.st_ino && before.st_size == after.st_size &&
+        m1.tv_sec == m2.tv_sec && m1.tv_nsec == m2.tv_nsec && c1.tv_sec == c2.tv_sec && c1.tv_nsec == c2.tv_nsec
 }
 
 func importRestore(iso: URL, output: URL, digest: String, progress: (Int) -> Void) throws {
@@ -218,7 +226,11 @@ func importRestore(iso: URL, output: URL, digest: String, progress: (Int) -> Voi
         unlinkat(dir, temp, 0)
     }
 
+    #if os(Linux) && IMPORT_TESTS
+    let hash = LinuxTestSHA256()
+    #else
     var hash = SHA256()
+    #endif
     var done = 0
     var percent = 0
     progress(0)

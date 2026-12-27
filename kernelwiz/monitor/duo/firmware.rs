@@ -1,10 +1,15 @@
 //! Unmodified OVMF reset vector and protected-mode transition.
 //! Observe the first DRAM write, retry it and exercise early PC discovery.
 use super::*;
+#[cfg(feature = "svm-reader")]
+mod blk;
 mod board;
 mod config;
 mod io_pages;
 mod platform;
+#[cfg(feature = "svm-reader")]
+mod reader;
+const READER: bool = cfg!(feature = "svm-reader");
 
 pub(in crate::monitor) const SIZE: usize = 4 * M;
 const FLASH: usize = RAM_B + B_BYTES;
@@ -13,7 +18,7 @@ const _: () = assert!(FLASH + SIZE < 1024 * M);
 
 pub(in crate::monitor) fn exercise(mut vm: Machine, flash: &[u8]) -> Result<(), ()> {
     // SAFETY: this dedicated, aligned area is above both backing ranges.
-    // The guest gets a read-only mapping of the original firmware bytes.
+    // Code stays read-only. The reader lab has a volatile variable bank.
     let rom = unsafe { slice::from_raw_parts_mut((ALIAS + FLASH) as *mut u8, SIZE) };
     rom.copy_from_slice(flash);
     vm.reset(0xfff0, false);
@@ -29,6 +34,8 @@ pub(in crate::monitor) fn exercise(mut vm: Machine, flash: &[u8]) -> Result<(), 
     qword(c, 0x6000, 0);
     qword(c, 0x6018, (CONTROL_B + 0x9000) as u64 | 7);
     qword(c, 0x9ff0, FLASH as u64 | 0x85);
+    #[cfg(feature = "svm-reader")]
+    io_pages::variable_store(c);
     qword(c, 0x9ff8, (FLASH + 2 * M) as u64 | 0x85);
     c[0x400..0x500].fill(0);
     for off in [0x400, 0x410, 0x420, 0x430, 0x440, 0x450] {
@@ -74,11 +81,15 @@ pub(in crate::monitor) fn exercise(mut vm: Machine, flash: &[u8]) -> Result<(), 
         return Err(());
     }
     line!("KW_OVMF_LONG cr3=0x800000");
-    if platform::enumerate(&mut vm).is_err() {
+    if !READER && platform::enumerate(&mut vm).is_err() {
         vm.detail();
         return Err(());
     }
-    if optical::enabled() {
+    let disc = optical::enabled();
+    if READER && !disc {
+        return Err(());
+    }
+    if disc {
         const WORK: usize = FLASH + 5 * M;
         const _: () = assert!(WORK + 4 * M <= if MEDIA { RAM } else { 1024 * M });
         // SAFETY: L1 owns this reserved region above the ROM and MMIO
@@ -102,6 +113,10 @@ pub(in crate::monitor) fn exercise(mut vm: Machine, flash: &[u8]) -> Result<(), 
             loader.bytes,
             loader.crc32
         );
+    }
+    if READER && platform::enumerate(&mut vm).is_err() {
+        vm.detail();
+        return Err(());
     }
     Ok(())
 }

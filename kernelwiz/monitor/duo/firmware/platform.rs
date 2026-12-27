@@ -1,4 +1,4 @@
-//! Trusted Q35 discovery through the first DXE system-management I/O.
+//! Q35 discovery for the secure DXE probe and optional plain UEFI reader.
 //! Firmware port accesses never touch real devices.
 use super::*;
 use super::{
@@ -9,6 +9,8 @@ use super::{
 
 #[derive(Default)]
 struct Pc {
+    #[cfg(feature = "svm-reader")]
+    reader: reader::Devices,
     board: Board,
     config: Config,
     pic: u8,
@@ -32,12 +34,14 @@ impl Pc {
             (0x21, 1, 0xff) => self.pic |= 1,
             (0xa1, 1, 0xff) => self.pic |= 2,
             (0x70, 1, _) => self.rtc = value as u8 & 127,
-            (0x71, 1, 0) if self.rtc == 0xf => (),
+            (0x71, 1, 0) if !READER && self.rtc == 0xf => (),
             (0x510, 2, _) if self.apic && self.config.key.is_none() => {
                 self.config.key = Some(value as u16)
             }
             (0xcd8, 4, 0 | 1) if self.config.ready() => self.cpu = Some(value),
             (0xcdd, 1, 0) if self.cpu == Some(0) => (),
+            #[cfg(feature = "svm-reader")]
+            _ if self.ecam || port == 0x71 => self.reader.output(port, width, value, self.rtc)?,
             _ => return Err(()),
         }
         Ok(())
@@ -64,10 +68,12 @@ impl Pc {
             }
             // Deterministic 24-bit ACPI PM timer, stepped per read. This
             // exercises delay loops only. It does not measure host time.
-            (0x608, 4) if self.board.protected => {
-                self.tick = (self.tick + 128) & 0x00ff_ffff;
+            (0x608, 4) if self.board.ready() => {
+                self.tick = (self.tick + if READER { 1024 } else { 128 }) & 0x00ff_ffff;
                 Ok(self.tick)
             }
+            #[cfg(feature = "svm-reader")]
+            _ if self.ecam || port == 0x71 => self.reader.input(port, width, self.rtc),
             _ => Err(()),
         }
     }
@@ -111,8 +117,12 @@ impl Pc {
         } else if info & 12 != 0 {
             return Err(());
         } else if info & 1 == 0 {
+            #[cfg(feature = "svm-reader")]
+            if port == 0xf4 && width == 4 && self.ecam {
+                return self.reader.finish(acc as u32);
+            }
             self.output(vm, port, width, (acc & mask) as u32)?;
-        } else if port == 0x630 && width == 4 {
+        } else if !READER && port == 0x630 && width == 4 {
             // Stop before answering. There is no SMI injection, SMM or
             // authenticated variable implementation in this machine yet.
             self.verify_dxe(vm)?;
@@ -127,6 +137,13 @@ impl Pc {
     }
 
     fn fault(&mut self, vm: &mut Machine) -> Result<(), ()> {
+        #[cfg(feature = "svm-reader")]
+        if self.ecam
+            && (0xe0008000..0xe0018000).contains(&get(vm.ctl, INFO2))
+            && get(vm.ctl, INFO1) & 0x17 == 7
+        {
+            return io_pages::write(vm);
+        }
         if get(vm.ctl, INFO1) & 0x12 != 0 {
             return Err(());
         }
@@ -136,7 +153,7 @@ impl Pc {
                 self.apic = true;
                 line!("KW_OVMF_PLATFORM pci=0x29c0 pic=masked apic=0xfee000f0");
             }
-            0xfed40000 if self.board.protected && !self.tpm_probed => {
+            0xfed40000 if self.board.ready() && !self.tpm_probed => {
                 io_pages::absent_tpm(vm);
                 self.tpm_probed = true;
                 line!("KW_OVMF_TPM absent=1");
@@ -144,7 +161,11 @@ impl Pc {
             0xe00f8040 if self.tpm_probed && !self.ecam => {
                 io_pages::ecam(vm, &self.board)?;
                 self.ecam = true;
-                line!("KW_OVMF_ECAM base=0xe0000000 access=read-only");
+                if READER {
+                    line!("KW_OVMF_ECAM base=0xe0000000 access=private");
+                } else {
+                    line!("KW_OVMF_ECAM base=0xe0000000 access=read-only");
+                }
             }
             _ => return Err(()),
         }
@@ -154,7 +175,9 @@ impl Pc {
 
 pub(super) fn enumerate(vm: &mut Machine) -> Result<(), ()> {
     let mut pc = Pc::default();
-    for _ in 0..60_000 {
+    #[cfg(feature = "svm-reader")]
+    pc.reader.initialize()?;
+    for _ in 0..if READER { 500_000 } else { 60_000 } {
         match get(vm.ctl, EXIT) {
             0x400 => pc.fault(vm)?,
             0x7b => {

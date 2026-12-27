@@ -153,3 +153,16 @@ pub(super) fn sector(lba: u32, dst: &mut [u8; 2048]) -> bool {
     }
     false
 }
+
+/// READ CAPACITY(10) on the secondary slave selected by sector().
+#[cfg(feature = "svm-reader")]
+pub(super) fn capacity() -> Option<usize> {
+    let mut res = [0; 8];
+    let mut data = [0; 12];
+    data[0] = 0x25;
+    if input(SELECT) & 16 == 0 || !packet(data, &mut res) || res[4..] != 2048u32.to_be_bytes() {
+        return None;
+    }
+    let blocks = u32::from_be_bytes(res[..4].try_into().ok()?).checked_add(1)?;
+    (blocks <= u32::MAX / 4).then_some(blocks as usize * 2048)
+}

@@ -4,7 +4,7 @@
 
 This is a one-CPU QEMU TCG experiment. It requires the simulated AMD CPU and deliberately refuses hardware it has not verified. Do not write it to a laptop drive. Host GPU acceleration, durable user storage, hardware isolation and native game performance are outside this result. The monitor lends the emulated PIC, timer and CMOS to the sole guest. Use only trusted lab payloads. Treat the guest-root desktop and unencrypted local display channels as a single trust domain.
 
-The separate [firmware and optical lab](../docs/firmware-dvd.md) supports a second desktop base for the same builder. It reads a Windows EFI loader in KernelWiz and returns to ShellWiz. Choose the ordinary base for the companion preview below.
+The separate [firmware and optical lab](../docs/firmware-dvd.md) supports a second desktop base for the same builder. It reads a Windows EFI loader in KernelWiz and returns to ShellWiz. The [plain firmware lab](../docs/efi-reader.md) can also load or start the Windows DVD bootstrap inside KernelWiz and return to the desktop after its prompt. Choose the ordinary base for the companion preview below.
 
 ## What was observed
 

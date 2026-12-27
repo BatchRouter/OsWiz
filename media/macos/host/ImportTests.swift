@@ -1,5 +1,39 @@
 import Foundation
-import Darwin
+
+#if os(Linux) && IMPORT_TESTS
+import TestOpenSSL
+
+// Linux has no CryptoKit. Bind the system digest API solely in the test
+// executable so the same streaming and verification code runs on both OSes.
+final class LinuxTestSHA256 {
+    private let context: OpaquePointer
+
+    init() {
+        guard let ctx = EVP_MD_CTX_new(), EVP_DigestInit_ex(ctx, EVP_sha256(), nil) == 1 else {
+            fatalError("Cannot initialize the Linux test digest")
+        }
+        context = ctx
+    }
+
+    deinit { EVP_MD_CTX_free(context) }
+
+    func update(data: Data) {
+        let result = data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            EVP_DigestUpdate(context, bytes.baseAddress, bytes.count)
+        }
+        guard result == 1 else { fatalError("Cannot update the Linux test digest") }
+    }
+
+    func finalize() -> [UInt8] {
+        var digest = [UInt8](repeating: 0, count: 32)
+        var count: UInt32 = 0
+        guard EVP_DigestFinal_ex(context, &digest, &count) == 1, count == 32 else {
+            fatalError("Cannot finalize the Linux test digest")
+        }
+        return digest
+    }
+}
+#endif
 
 // The payload is one MiB of ASCII A followed by xyz. The expected digest
 // was calculated independently. These are transport tests, not Apple media.
@@ -27,10 +61,10 @@ struct ImportTests {
         return record
     }
 
-    static func fixture(duplicate: Bool = false, single: Bool = false) -> Data {
+    static func fixture(duplicate: Bool = false, single: Bool = false, profile: String = "ShellWiz") -> Data {
         let field = duplicate ? "\"format\":1," : ""
         let manifest = Data("""
-        {\(field)"format":1,"boot":["GRUB BIOS","KernelWiz","Linux"],"profile":"ShellWiz",
+        {\(field)"format":1,"boot":["GRUB BIOS","KernelWiz","Linux"],"profile":"\(profile)",
         "files":{"macos/restore.ipsw":{"bytes":\(payload.count),"sha256":"\(expected)"}},
         "macos":{"bytes":\(payload.count),"sha256":"\(expected)","status":"candidate",
         "backend":"apple-virtualization","digest_checked":true}}
@@ -73,7 +107,7 @@ struct ImportTests {
         func runImport(_ digest: String = expected) throws {
             try importRestore(iso: image, output: out, digest: digest) { _ in }
         }
-        for data in [valid, fixture(single: true)] {
+        for data in [valid, fixture(single: true), fixture(profile: "ShellWiz-UEFI-probe")] {
             try data.write(to: image)
             var seen: [Int] = []
             try importRestore(iso: image, output: out, digest: expected.uppercased()) { seen.append($0) }
@@ -86,11 +120,26 @@ struct ImportTests {
         try valid.write(to: image)
         try reject("invalid digest") { try runImport("bad") }
         try reject("wrong digest") { try runImport(String(repeating: "0", count: 64)) }
-        for offset in [16 * block + 40, 16 * block + 84, 18 * block + 25, 20 * block] {
+        try fixture(profile: "unknown").write(to: image)
+        try reject("unknown profile") { try runImport() }
+        for offset in [16 * block + 40, 16 * block + 84, 18 * block + 25] {
             var damaged = valid
             damaged[offset] ^= 1
             try damaged.write(to: image)
             try reject("damage at \(offset)") { try runImport() }
+        }
+        // Change just the last byte in the second extent. A failure during
+        // metadata validation would not demonstrate streaming verification.
+        var tampered = valid
+        tampered[532 * block + 2] ^= 1
+        try tampered.write(to: image)
+        var seen: [Int] = []
+        do {
+            try importRestore(iso: image, output: out, digest: expected) { seen.append($0) }
+            throw ImportFailure("Published corrupted IPSW")
+        } catch let error as ImportFailure {
+            guard error.errorDescription == "IPSW content failed SHA-256 verification",
+                  seen == [0, 99] else { throw error }
         }
         var fragmented = valid
         let second = 18 * block + Int(valid[18 * block])

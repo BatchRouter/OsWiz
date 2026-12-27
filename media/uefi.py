@@ -11,14 +11,27 @@ FIRMWARE = [
 ]
 
 
+# Separate development profile without SMM. Use the same package version.
+READER_FIRMWARE = [
+    ("OVMF_VARS_4M.fd", 540672, "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"),
+    ("OVMF_CODE_4M.fd", 3653632, "ad23261d43116abc3747d59a7837fbf578c9586a8993f4eeba064cd07eccb083"),
+]
+
+
+def check_reader(binary, mode):
+    tags = (b"KW_EFI_READER" in binary, b"KW_EFI_HANDOFF" in binary)
+    if tags != (mode == "load", mode == "start"):
+        raise ValueError("Pair --reader with the matching EFI_LAB build")
+
+
 def require_backend(version):
     if not re.match(r"^QEMU emulator version 11\.2\.0(?:\s|$)", version):
         raise ValueError("This reset-vector probe requires the tested QEMU 11.2.0 TCG profile")
 
 
-def firmware(folder):
+def firmware(folder, reader=None):
     result = bytearray()
-    for name, length, expected in FIRMWARE:
+    for name, length, expected in (READER_FIRMWARE if reader else FIRMWARE):
         path = folder / name
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_size != length:

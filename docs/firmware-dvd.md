@@ -1,4 +1,6 @@
-# How far KernelWiz gets with a Windows DVD
+# Secure Boot capable firmware and the Windows DVD
+
+The [plain firmware test](efi-reader.md) now reaches the Microsoft DVD prompt. The measurements below describe the separate secure firmware build.
 
 KernelWiz boots first and retains control. In the desktop profile the real Linux guest submits a frame, pauses while the second slot runs an unmodified OVMF image, then resumes to map ShellWiz Desktop and Taskbar. All measurements here use one simulated CPU under QEMU 11.2.0 TCG on Windows. The second slot reaches UEFI driver execution (DXE). It stops before the SMI enable read. Only KernelWiz itself then reads the optional DVD.
 
@@ -12,7 +14,7 @@ KernelWiz boots first and retains control. In the desktop profile the real Linux
 | `KW_OPTICAL_OK catalog=22 lba=536 bytes=1037120 crc32=8c0dba77` | For the tested Windows 11 evaluation DVD, KernelWiz found the x64 EFI file and matched the independent reader's length and checksum. Other media may differ. |
 | `KW_OVMF_OK linux_resumed=1` or `KWL_DESKTOP_DONE` | The original Linux guest successfully made progress after the firmware run. The desktop checker also requires both real ShellWiz windows in order. |
 
-UEFI has yet to discover the DVD or execute `\EFI\BOOT\BOOTX64.EFI`. Windows Setup in a companion viewer uses a separate host VM. The two desktop icons are launchers. They do not prove either guest has booted. This lab has no writable disk, network device, real hardware passthrough or preemptive scheduler.
+In this secure profile, UEFI has yet to discover the DVD or execute `\EFI\BOOT\BOOTX64.EFI`. Windows Setup in a companion viewer uses a separate host VM. The two desktop icons are launchers. They do not prove either guest has booted. This lab has no writable disk, network device, real hardware passthrough or preemptive scheduler.
 
 ## Reproduce the experiment
 
@@ -42,4 +44,4 @@ Omit both optical arguments to leave the secondary channel alone. Omit `--check`
 
 ## Next acceptance test
 
-Implement isolated firmware interrupt handling and SMM state transitions before advancing the pinned build beyond its current boundary. Exercise them with a minimal test guest first. Present a private, read-only virtual block device to slot two and log actual firmware requests. Require an independently observed file open and loader handoff before claiming a Windows boot attempt. Keep the Linux resume check and error tests at each step.
+Implement isolated firmware interrupt handling and SMM state transitions before advancing the pinned build beyond its current boundary. Exercise them with a minimal test guest first. Then repeat the private virtio block, file open and loader checks from the [plain firmware test](efi-reader.md) with the secure profile. Keep the Linux resume check and error tests at each step.

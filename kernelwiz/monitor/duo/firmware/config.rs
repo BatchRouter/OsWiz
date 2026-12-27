@@ -33,7 +33,7 @@ fn copy(vm: &mut Machine, data: &[u8]) -> Result<(), ()> {
         return Err(());
     }
     // SAFETY: slot 2 is stopped. Its ordinary memory is disjoint from
-    // control pages and slot 1. Never access the top 8 MiB TSEG.
+    // control pages and slot 1. Exclude TSEG whenever configured.
     let ram = unsafe { slice::from_raw_parts_mut((ALIAS + RAM_B) as *mut u8, TOP) };
     let cr3 = get(vm.ctl, 0x550) as usize;
     if !writable(ram, cr3, dst) || !writable(ram, cr3, dst + data.len() - 1) {
@@ -66,6 +66,9 @@ impl Config {
             (4, 0) => (b"QEMU", 4),
             (4, 1) => (&1u32.to_le_bytes(), 4),
             (4, 0x19) => (&[0; 4], 4),
+            // No direct Linux boot payload in the firmware slot.
+            (4, 0x17 | 0x08 | 0x0b | 0x14) if READER => (&[0; 4], 4),
+            (4, 0xe) if READER => (&[0; 2], 4), // FW_CFG_BOOT_MENU
             _ => return Err(()),
         };
         copy(vm, bytes)?;

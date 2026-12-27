@@ -142,3 +142,4 @@ mod tests {
         assert!(elf_text(&b).is_none());
     }
 }
+pub mod virtqueue;

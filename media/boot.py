@@ -57,10 +57,12 @@ HANDOFF = [
 ]
 
 
-def verify(lines, probe=False, optical=None):
+def verify(lines, probe=False, optical=None, reader=None):
     if probe:
-        handoff = [line for line in lines if line.startswith(("KW_DISPLAY_FRAME", "KW_OVMF_", "KW_OPTICAL_", "KW_DESKTOP_UEFI"))]
+        handoff = [line for line in lines if line.startswith(("KW_DISPLAY_FRAME", "KW_OVMF_", "KW_OPTICAL_", "KW_DESKTOP_UEFI", "KW_EFI_", "EFI_"))]
         expected = HANDOFF[:-1] + ([optical] if optical else []) + HANDOFF[-1:]
+        if reader:
+            expected = optical_probe.reader_events(reader, optical, expected, handoff)
         if handoff != expected:
             raise RuntimeError("Unexpected or incomplete firmware handoff")
         desktop = next((i for i, line in enumerate(lines) if "KWL_MAPPED ShellWiz Desktop" in line), -1)
@@ -88,7 +90,7 @@ def attach(vm, name, link, display, preview, failures):
                 vm.terminate()
 
 
-def run(iso, display=None, check=False, mac=None, setup=None, probe=False, dvd=((), None)):
+def run(iso, display=None, check=False, mac=None, setup=None, probe=False, dvd=((), None), reader=None):
     extra, optical = dvd
     if probe:
         if display or mac or setup:
@@ -133,7 +135,7 @@ def run(iso, display=None, check=False, mac=None, setup=None, probe=False, dvd=(
                                                "KERNELWIZ_PANIC", "Kernel panic", "SVM_REJECT")):
                         raise RuntimeError("Guest failed during startup")
                     if (check or probe) and "KWL_DESKTOP_DONE" in line:
-                        verify(lines, probe, optical)
+                        verify(lines, probe, optical, reader)
                         print("Verified the KernelWiz boot order, display, desktop and taskbar.", flush=True)
                         if check:
                             return
@@ -192,6 +194,13 @@ if __name__ == "__main__":
     if os.name == "posix":
         os.umask(0o077)
     try:
+        if args.uefi_probe:
+            from disc import Disc
+            from uefi import check_reader
+            with Disc(args.iso, allow_probe=True) as boot:
+                if boot.meta["profile"] != "ShellWiz-UEFI-" + (args.reader or "probe"):
+                    raise ValueError("Wrong firmware boot CD profile")
+                check_reader(boot.read(boot.verify("boot/kernel.bin"), 2 << 20), args.reader)
         dvd = optical_probe.prepare(args, args.uefi_probe)
         config = (args.windows_sha256, args.ovmf) if args.setup_preview else None
         if args.macos_ssh:
@@ -201,6 +210,6 @@ if __name__ == "__main__":
             with forward_screen(*args.macos_ssh) as (sock, _):
                 run(args.iso, args.windows_socket, False, sock, config)
         else:
-            run(args.iso, args.windows_socket, args.check, args.macos_socket, config, args.uefi_probe, dvd)
+            run(args.iso, args.windows_socket, args.check, args.macos_socket, config, args.uefi_probe, dvd, args.reader)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))

@@ -77,13 +77,28 @@ xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -D IMPORT_TESTS \
 "$work/import-tests"
 ```
 
-The tests cover single and multiple extents, progress, bad digests,
-damaged metadata and payloads, duplicate keys, truncation, fragmentation,
-destination collisions and symlinks, source replacement and cleanup.
+The tests cover single and multiple extents, both desktop profiles,
+progress, bad digests, damaged metadata and payloads, duplicate keys,
+truncation, fragmentation, destination collisions and symlinks, source
+replacement and cleanup. A final-byte change in the second extent must
+fail SHA-256 verification before progress reaches 100%.
 
-On the Windows/WSL development host both Swift files passed tree-sitter
-syntax parsing. A separate Linux reference check used the Swift fixture's
-manifest template and equivalent synthetic sector layouts with
-`media/disc.py`. Both valid layouts matched the independent SHA-256, and
-seven corrupted variants failed. The Swift importer itself still needs
-macOS compilation and execution. No real restore media was imported.
+### Linux test build
+
+On Ubuntu with Swift, Python 3 and the system OpenSSL development headers
+(`libssl-dev`), run from the checkout root:
+
+```sh
+REQUIRE_SWIFT=1 bash media/macos/host/test.sh
+```
+
+The script creates a temporary Swift module map for the system OpenSSL
+EVP header. Only the Linux `IMPORT_TESTS` executable uses this SHA-256
+adapter. Linux also exposes the file timestamps under different field
+names. Both platforms run the same ISO reader, manifest checks, streaming
+copy loop, digest comparison, publication and cleanup. Production builds
+require macOS and use CryptoKit. The script downloads nothing.
+
+Swift 6.0.3 compiled and ran the synthetic suite in Swift 5 language mode
+on x86-64 Ubuntu 24.04 under WSL2. The macOS build and its CryptoKit
+integration still need a native Mac run. No real restore media was imported.

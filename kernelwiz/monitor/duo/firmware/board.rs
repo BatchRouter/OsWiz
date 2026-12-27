@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) const TSEG: usize = 8 * M;
-pub(super) const TOP: usize = B_BYTES - TSEG;
+pub(super) const TOP: usize = if READER { B_BYTES } else { B_BYTES - TSEG };
 
 #[derive(Default)]
 pub(super) struct Board {
@@ -31,13 +31,13 @@ impl Board {
         }
         let reg = self.address.checked_add((port - 0xcfc) as u32).ok_or(())?;
         match (reg, size, value) {
-            (0x80000050, 2, 0xffff) => self.tseg_query = true,
+            (0x80000050, 2, 0xffff) if !READER => self.tseg_query = true,
             (0x8000009c, 1, 0xff) if self.tseg_query => self.smbase_query = true,
-            (0x8000f8f0, 4, 0xfed1c001) if self.smbase_query => self.root_complex = true,
+            (0x8000f8f0, 4, 0xfed1c001) if READER || self.smbase_query => self.root_complex = true,
             (0x80000060, 4, 0) if self.root_complex => self.bar = 1,
             (0x80000064, 4, 0) if self.bar == 1 => self.bar = 2,
             (0x80000060, 4, 0xe0000001) if self.bar == 2 => self.bar = 3,
-            (0x80000052, 2, 2) if self.bar == 3 => self.layout = 1,
+            (0x80000052, 2, 2) if !READER && self.bar == 3 => self.layout = 1,
             (0x800000b0, 2, n) if self.layout == 1 && n == (B_BYTES >> 16) as u32 => {
                 self.layout = 2
             }
@@ -82,16 +82,27 @@ impl Board {
         }
     }
 
-    // Present the same values through the two read-only PCIe configuration
+    pub(super) fn ready(&self) -> bool {
+        if READER {
+            self.root_complex && self.bar == 3
+        } else {
+            self.protected
+        }
+    }
+    // Present the same values through the two private PCIe configuration
     // pages that DXE needs. Real device or host configuration is never used.
     pub(super) fn config_pages(&self, mch: &mut [u8], lpc: &mut [u8]) -> Result<(), ()> {
-        if !self.protected || self.bar != 3 || !self.root_complex {
+        if (!READER && !self.protected) || self.bar != 3 || !self.root_complex {
             return Err(());
         }
         dword(mch, 0, 0x29c08086);
-        dword(mch, 0x50, 0x20008);
+        if !READER {
+            dword(mch, 0x50, 0x20008);
+        }
         dword(mch, 0x60, 0xe0000001);
-        dword(mch, 0x9c, 0x003d0a01);
+        if !READER {
+            dword(mch, 0x9c, 0x003d0a01);
+        }
         dword(mch, 0xa4, B_BYTES as u32);
         dword(mch, 0xa8, B_BYTES as u32);
         dword(mch, 0xac, TOP as u32);

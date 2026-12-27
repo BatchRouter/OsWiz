@@ -46,7 +46,9 @@ python3 media/boot.py out/desktop-probe.iso --uefi-probe --check
 
 Omit `--check` to show the VM. The first frame invokes the firmware slot once. The result is a serial trace and the resumed ShellWiz desktop. The display carries no firmware screenshot or Windows application.
 
-## Where the firmware stops
+See the [plain OVMF reader](efi-reader.md) for a separate experiment that executes the Windows DVD bootstrap and verifies Linux resume.
+
+## Where the secure firmware probe stops
 
 1. Enter the original x86 reset vector at `F000:FFF0`. Keep DRAM absent until a nested page fault proves the 32-bit transition and a write at `0x80b000`. Map the bounded second-slot DRAM and retry the instruction.
 2. Check 64-bit mode, paging and CR3. Supply the observed Q35 MCH and ICH9 PCI fields, PIC masks, a scratch page for early APIC registers and selected CMOS bytes. The APIC page has no interrupt delivery or running timer.

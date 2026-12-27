@@ -139,7 +139,7 @@ class Disc:
             _, self.root = record(pvd[156:156 + pvd[156]], self.limit)
             manifest = self.read(self.locate("manifest.json"), MAX_MANIFEST)
             self.meta = json.loads(manifest, object_pairs_hook=unique)
-            profiles = ("ShellWiz", "ShellWiz-UEFI-probe") if allow_probe else ("ShellWiz",)
+            profiles = ("ShellWiz", "ShellWiz-UEFI-probe", "ShellWiz-UEFI-load", "ShellWiz-UEFI-start") if allow_probe else ("ShellWiz",)
             if (not isinstance(self.meta, dict) or self.meta.get("format") != 1
                     or self.meta.get("boot") != ["GRUB BIOS", "KernelWiz", "Linux"]
                     or self.meta.get("profile") not in profiles or not isinstance(self.meta.get("files"), dict)):

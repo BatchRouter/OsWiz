@@ -18,6 +18,23 @@ if command -v swiftc >/dev/null; then
     swiftc -swift-version 5 -parse-as-library -module-cache-path "$scratch/modules" \
         Portable.swift PortableTests.swift -o "$scratch/portable-tests"
     "$scratch/portable-tests"
+    if [[ $(uname -s) == Linux ]]; then
+        # Expose only the installed OpenSSL EVP interface to the Linux test target.
+        if [[ ! -r /usr/include/openssl/evp.h ]]; then
+            echo 'Linux import tests require OpenSSL development headers (libssl-dev on Ubuntu).' >&2
+            exit 1
+        fi
+        cat > "$scratch/module.modulemap" <<'EOF'
+module TestOpenSSL [system] {
+    header "/usr/include/openssl/evp.h"
+    link "crypto"
+    export *
+}
+EOF
+        swiftc -swift-version 5 -parse-as-library -module-cache-path "$scratch/modules" \
+            -D IMPORT_TESTS -I "$scratch" Import.swift ImportTests.swift -o "$scratch/import-tests"
+        "$scratch/import-tests"
+    fi
 elif [[ ${REQUIRE_SWIFT:-0} == 1 || $(uname -s) == Darwin ]]; then
     echo 'Swift compiler required for native checks.' >&2
     exit 1

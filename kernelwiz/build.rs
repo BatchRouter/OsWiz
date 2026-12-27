@@ -21,6 +21,23 @@ fn main() {
             println!("cargo:rerun-if-changed={}", PathBuf::from(dir).display());
         }
     }
+    if env::var_os("CARGO_FEATURE_SVM_READER").is_some() {
+        println!("cargo:rerun-if-changed=experiments/efi-reader");
+        let mode = if env::var_os("CARGO_FEATURE_SVM_HANDOFF").is_some() {
+            "start"
+        } else {
+            "load"
+        };
+        assert!(
+            Command::new("bash")
+                .arg("experiments/efi-reader/volume.sh")
+                .arg(out.join("reader.img"))
+                .arg(mode)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     for name in [
         "bridge",
         "isolation",

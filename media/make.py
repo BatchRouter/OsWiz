@@ -116,7 +116,10 @@ def bootloader(root, work, grub):
 
 
 def build(args):
+    reader = getattr(args, "reader", None)
     probe = getattr(args, "uefi_probe", None)
+    if reader and not probe:
+        raise ValueError("--reader requires --uefi-probe and a matching kernel")
     if probe and (args.base_iso or args.smoke):
         raise ValueError("The firmware test requires the special KernelWiz build and a desktop guest")
     iso = args.output.absolute()
@@ -145,11 +148,13 @@ def build(args):
             if not all((args.kernelwiz, args.linux, args.initrd)) or args.base_sha256:
                 raise ValueError("Supply --kernelwiz, --linux and --initrd or a verified base ISO")
             kw, guest = module(args.kernelwiz, args.linux, args.initrd, args.smoke)
+            from uefi import check_reader
+            check_reader(kw, reader)
             if bool(probe) != (b"KW_DESKTOP_UEFI_START" in kw):
                 raise ValueError("Pair --uefi-probe with the special UEFI_PROBE=1 kernel")
             if probe:
                 from uefi import firmware
-                guest = guest[:7] + bytes([7]) + guest[8:] + firmware(probe)
+                guest = guest[:7] + bytes([7]) + guest[8:] + firmware(probe, reader)
                 if len(guest) > 320 << 20:
                     raise ValueError("Firmware and desktop exceed the lab limit")
             (root / "boot/kernel.bin").write_bytes(kw)
@@ -159,7 +164,7 @@ def build(args):
                 "profile": "smoke" if args.smoke else "ShellWiz",
                 "windows": None, "macos": None}
         if probe:
-            meta["profile"] = "ShellWiz-UEFI-probe"
+            meta["profile"] = "ShellWiz-UEFI-" + (reader or "probe")
         checked = {}
         if args.windows_iso:
             folder = root / "windows"
@@ -216,6 +221,7 @@ def main():
     parser.add_argument("--grub-dir", type=Path,
                         default=os.environ.get("GRUB_DIR", "/usr/lib/grub/i386-pc"))
     parser.add_argument("--smoke", action="store_true", help="Use the tiny uncompressed test guest")
+    parser.add_argument("--reader", choices=("load", "start"), help="Experimental diskless UEFI lab")
     parser.add_argument("--uefi-probe", type=Path, help="Local pinned firmware folder for the two-slot desktop lab")
     parser.add_argument("--windows-iso", type=Path)
     parser.add_argument("--windows-sha256")
