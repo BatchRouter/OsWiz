@@ -97,3 +97,9 @@ done
 ```
 
 `--check` validates serial evidence in order and requires a displayed frame. The desktop also checks that the X server can see both ShellWiz windows and a nonblank frame. A manual screen capture and interaction check still matter. The separate [monitor lab](../docs/monitor-lab.md) covers the original small guest and storage probes.
+
+## Manual hosted checks
+
+The [media workflow](../.github/workflows/media-checks.yml) uses GitHub-hosted Linux, Windows and Apple silicon runners. It runs only on manual dispatch. The Mac job compiles and verifies the local signature with the Apple SDK and checks invalid input. No job boots guest operating systems, fetches installers, services a real image or publishes artifacts.
+
+[GitHub requires the workflow on the default branch](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch) before manual dispatch is available. Review [private repository usage](https://docs.github.com/en/billing/concepts/product-billing/github-actions) before starting a run. From the repository root, use `gh workflow run media-checks.yml --ref dev` once merged. Native macOS installation and testing on an eligible Mac remain separate.
