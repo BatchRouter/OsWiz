@@ -39,6 +39,17 @@ class RestoreMedia(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mismatch"):
             macmedia.inspect(self.image, "0" * 64)
 
+    def test_large_virtualmac_manifest(self):
+        # A current UniversalMac manifest measured 36,513,175 bytes.
+        content = plistlib.dumps(dict(ProductVersion="27.3.1", ProductBuildVersion="26C91",
+                                     SupportedProductTypes=["VirtualMac2,1"]))
+        with zipfile.ZipFile(self.image, "w", zipfile.ZIP_DEFLATED) as archive:
+            with archive.open("BuildManifest.plist", "w") as entry:
+                entry.write(content)
+                for _ in range(34):
+                    entry.write(b" " * (1 << 20))
+        self.assertEqual(macmedia.inspect(self.image)["build"], "26C91")
+
     def test_not_a_restore_archive(self):
         self.image.write_bytes(b"QFI\xfb")
         with self.assertRaises(ValueError):

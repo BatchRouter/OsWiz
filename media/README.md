@@ -11,10 +11,10 @@ This is a one-CPU QEMU TCG experiment. It requires the simulated AMD CPU and del
 | BIOS CD with a small Linux archive | KernelWiz ran the SVM probes, started Linux and observed a user ELF exit successfully | One vCPU, software CPU |
 | Desktop CD | Real ShellWiz wallpaper, taskbar, Start menu and widgets in an outer QEMU screen capture | Software rendering, partial keyboard support and slow first render |
 | Companion Windows VM | Windows 11 Enterprise LTSC 2024 Evaluation Setup appeared as a movable viewer window on ShellWiz. It reached Microsoft's license screen after about seven minutes. No terms were accepted | The Windows CPU and virtual disk belong to a second QEMU process. No finished Windows installation, guest cleanup, game or per-app session was demonstrated |
-| Windows media | The private builder accepted a 5,112,850,432-byte ISO plus a separate answer volume | Setup reads the original medium through a separate runner. The desktop cannot mount the outer CD yet |
-| macOS | Tested structural inspection of synthetic restore manifests and an isolated viewer connection | No real Mac restore, Apple hardware, native boot or Mac app test |
+| Windows media | The launcher found a 5,112,850,432-byte DVD and a 1,474,560-byte answer image on the same disc as KernelWiz. Setup read the disc and reached its license page | The host supplies the read-only slice. KernelWiz does not own the Windows vCPU or install disk |
+| macOS | The inspector read an actual VirtualMac2,1 build manifest. A synthetic VNC peer negotiated authentication through a second console during Windows Setup | No real Mac SSH connection, macOS boot, login or Mac application tested |
 
-The companion test used the earlier PR 123 ShellWiz build, no credentials and new blank VM state. A newer hosted build and the upstream FileWiz executable are available for the desktop profile. See [the desktop inputs](desktop/README.md). [Windows app launchers](integration/README.md) remain disabled without an explicitly configured RemoteApp service. Start menu entries are not evidence of running Windows apps.
+The integrated display test used the [hosted ShellWiz preview](desktop/README.md) with standalone FileWiz and disposable Windows state. No passwords were entered. Both companion shortcuts show whole desktops. The separate [RemoteApp overlay](integration/README.md) still requires a compatible, explicitly configured Windows service for individual app windows.
 
 ## Build and boot
 
@@ -34,7 +34,7 @@ python3 -B media/boot.py "$OUT/OsWiz.iso" --check
 python3 -B media/boot.py "$OUT/OsWiz.iso"
 ```
 
-The launcher attaches one read-only virtual CD. No network, physical devices, host directories or writable system disks are attached to the desktop. On TCG allow several minutes for boot and rendering. Press the Windows key to open Start. Close the outer VM window to discard this desktop. The Windows companion has its own lifecycle. A setup probe terminates at the configured deadline. Shut down a persistent companion normally in its own OS.
+The launcher attaches one read-only virtual CD. No network, physical devices, host directories or writable system disks are attached to the desktop. On TCG allow several minutes for boot and rendering. Press the Windows key to open Start. Close the outer VM window to discard this desktop. The built-in setup preview ends with the desktop. Shut down a separately launched persistent companion normally in its own OS.
 
 ## Add original user media
 
@@ -49,29 +49,44 @@ python3 -B media/make.py --base-iso "$BASE" --base-sha256 "$BASE_SHA" \
 
 The ISO contains `/manifest.json` and the boot files, plus optional `/windows/setup.iso`, `/windows/answer.img` and `/macos/restore.ipsw`. The format uses ISO 9660 level 3 multi-extent files for large images. The answer file lives inside a nonbootable disk image. Never put it in a physical installer. Its partition choices apply to disk zero inside the isolated Windows guest only. `--stock` omits the optional four-app cleanup. The builder does not strip system services or modify install.wim.
 
-Use the original Windows ISO directly or extract it in a fresh private directory and compare its digest to the original before use.
+### Graphical builder and verification
+
+With Tk installed, run `python3 -B media/builder.py --base-iso "$BASE" --base-sha256 "$BASE_SHA"`. On Windows, use `python` with Ubuntu-24.04 in WSL and install the authoring dependencies in that distribution. Set `OSWIZ_WSL` to use another distribution. The GUI accepts the optional inputs, their independent hashes, edition index, language and a new ISO destination. The [offline Windows tool](windows/slim/README.md) can first export one edition and remove up to four or, with the explicit `Minimal` profile, fifteen consumer packages on an authorized build host. That path has mock tests only. Use index 1 and `--stock` for the resulting single-edition media.
 
 ```sh
-xorriso -osirrox on -indev "$OUT/Private.iso" -extract /windows/setup.iso "$OUT/extracted.iso"
-sha256sum "$OUT/extracted.iso"
+python3 -B media/disc.py "$OUT/Private.iso" --verify --macos-sha256 "$MAC_SHA"
 ```
 
-For the display test, build with the TigerVNC option and run [the Windows helper](windows/README.md) in a second terminal. The test guest uses OVMF, a software TPM, a private sparse file and a local Unix socket. A bounded probe is for inspection only. Never proceed with a real installation in a timed probe.
+Omit the Mac option for a Windows-only disc. Verification reads the entire payload set and checks the VirtualMac build inside any IPSW. Keep the trusted whole-ISO digest separately. The internal manifest alone cannot authenticate its own origin. The reader accepts the layout emitted here, including contiguous level 3 extents, and rejects ambiguous or fragmented files. It never mounts an image or opens a physical device.
+
+### Preview Windows Setup from the same disc
+
+Build with the viewer and use a Linux host with [Windows runner dependencies](windows/README.md). Provide the independently verified Windows DVD hash and a directory containing the matching OVMF pair.
 
 ```sh
-python3 -B media/windows/guest.py --install --iso "$WINDOWS" --sha256 "$WIN_SHA" \
-  --ovmf "$OVMF" --state "$OUT/probe" --vnc-socket --probe-seconds 1200
-# In another terminal, with the same OUT value, once screen.sock exists
-python3 -B media/boot.py "$OUT/OsWiz.iso" --windows-socket "$OUT/probe/screen.sock"
+python3 -B media/boot.py "$OUT/Private.iso" --setup-preview \
+  --windows-sha256 "$WIN_SHA" --ovmf "$OVMF"
 ```
 
-Windows executes in a companion process while KernelWiz runs the Linux desktop. The Linux viewer speaks RFB to a guest Unix socket. A small guest process passes bounded buffers to KernelWiz, which forwards them over its port-zero [VirtIO console](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html). A one-connection helper joins this to the private Windows display socket. No TCP listener or clipboard bridge is needed. The viewer can scroll when the remote desktop is larger than its window.
+The launcher waits for the Linux startup marker, then starts a second QEMU process with a software TPM and fresh sparse disk. The Windows runner verifies the original DVD range on the same descriptor QEMU inherits. QEMU sees just that range through its [raw block driver](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html). The helper also compares the small packaged answer image against the supported profile. No second 5 GB installer copy is needed. The preview sends F9 only during early DVD boot. Stop at the license page. Close the outer VM window to discard the preview. For a persistent installation, use the separate explicit [install command](windows/README.md) with a new state directory and decide the license terms inside Setup.
 
-For macOS, the inspector checks a restore archive for a VirtualMac target. See [Mac provisioning](macos/README.md) and [Apple's VM sample](https://developer.apple.com/documentation/virtualization/running-macos-in-a-virtual-machine-on-apple-silicon). The sample uses a compatible Apple silicon Mac. Carrying the image on the disc cannot make it executable on this x86-64 monitor.
+### Connect companion displays
+
+Use `--windows-socket "$STATE/screen.sock"` instead of the preview for a running local Windows companion. For macOS, transfer the private ISO to a compatible Apple silicon Mac or export a verified IPSW. Build and use the [Mac host helper](macos/host/README.md) there, then configure the [Mac guest's screen sharing and host SSH](macos/README.md).
+
+```sh
+python3 -B media/disc.py "$OUT/Private.iso" --export-macos "$OUT/Restore.ipsw" --macos-sha256 "$MAC_SHA"
+python3 -B media/boot.py "$OUT/Private.iso" --windows-socket "$STATE/screen.sock" \
+  --macos-ssh operator@mac.example 192.168.64.5
+```
+
+The SSH option uses an existing verified host key and private guest address. Alternatively pass `--macos-socket` with an existing user-owned Unix socket in a private directory. Either display is optional. Only the Linux host needs SSH access. The nested Linux guest has no network interface.
+
+Windows opens automatically. Open the macOS shortcut once its guest is available. If double-click timing is difficult under TCG, right-click the icon and select **Open**. Each viewer receives one connection per desktop boot. After closing a viewer, restart the desktop to reconnect. The protocol is RFB via independent port-zero [VirtIO consoles](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html). No TCP listener or clipboard bridge is added to the test PC. VNC authentication alone provides no encrypted display transport. Use only a trusted, isolated test environment.
 
 ## Kernel and test details
 
-The media feature reserves 32–352 MiB for the relocated module, control pages at 384 MiB, a 1152×720 display buffer at 400 MiB and two separate console queues at 408 and 410 MiB. Linux gets 1,472 MiB starting at 512 MiB. The guard probe faults at guest physical 0x5c000000. The Linux link requests a narrow set of virtual I/O ports and passes a page-aligned user address. While the vCPU is suspended, KernelWiz checks guest page-table permissions and backing bounds. The legacy VirtIO device uses monitor-owned buffers. Guest-supplied pointers are never device addresses.
+The media feature reserves 32–352 MiB for the relocated module, control pages at 384 MiB, a 1152×720 display buffer at 400 MiB and Windows receive and transmit queues at 408 and 410 MiB and Mac queues at 412 and 414 MiB. Linux gets 1,472 MiB starting at 512 MiB. The guard probe faults at guest physical 0x5c000000. The Linux link requests a narrow set of virtual I/O ports and passes a page-aligned user address. While the vCPU is suspended, KernelWiz checks guest page-table permissions and backing bounds. The legacy VirtIO device uses monitor-owned buffers. Guest-supplied pointers are never device addresses.
 
 The input path supports basic US characters, navigation, common shortcuts and two pointer buttons. It does not forward every modifier transition. The display link copies whole frames and presents changed regions. TCG can be slow even while the desktop appears idle. The app session runs as root in this disposable lab. There is no untrusted guest boundary.
 

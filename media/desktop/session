@@ -11,6 +11,12 @@ mkdir -p "$HOME/Desktop" "$HOME/.local/state" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
 chmod 700 "$XDG_RUNTIME_DIR"
 chmod 1777 /tmp/.X11-unix
 printf '%s\n' '{"mode":"ours"}' > "$XDG_CONFIG_HOME/ShellWiz/wallpaper.json"
+if [ -x /usr/bin/wiz-companion ]; then
+    for system in windows macos; do
+        entry=oswiz-$system.desktop
+        install -m 700 "/usr/share/applications/$entry" "$HOME/Desktop/$entry"
+    done
+fi
 dbus-uuidgen > /etc/machine-id
 cd "$HOME"
 Xtigervnc "$DISPLAY" -geometry 1152x720 -depth 24 -dpi 96 -desktop ShellWiz \
@@ -56,7 +62,8 @@ until kw-frame > /tmp/desktop.ppm; do
 done
 sha256sum /tmp/desktop.ppm
 echo KWL_DESKTOP_DONE
-if [ -n "${monitor:-}" ] && kill -0 "$monitor" 2>/dev/null && [ -x /usr/local/bin/wiz-console ]; then
+if [ -x /usr/bin/wiz-companion ] && [ -n "${monitor:-}" ] &&
+    kill -0 "$monitor" 2>/dev/null && [ -x /usr/local/bin/wiz-console ]; then
     /usr/local/bin/wiz-console >/dev/console 2>&1 &
     socket=/run/wiz/windows.sock
     attempt=0
@@ -64,10 +71,8 @@ if [ -n "${monitor:-}" ] && kill -0 "$monitor" 2>/dev/null && [ -x /usr/local/bi
         sleep .1
         attempt=$((attempt + 1))
     done
-    if [ -S "$socket" ] && [ -x /usr/bin/xtigervncviewer ]; then
-        xtigervncviewer -SecurityTypes None -RemoteResize=0 -geometry 920x500+112+80 \
-            -SendClipboard=0 -AcceptClipboard=0 -SendPrimary=0 -SetPrimary=0 \
-            "$socket" >/tmp/viewer.log 2>&1 &
+    if [ -S "$socket" ]; then
+        wiz-companion windows &
         echo KWL_WINDOWS_VIEWER_STARTED
     else
         echo KWL_WINDOWS_VIEWER_UNAVAILABLE

@@ -2,6 +2,7 @@
 import argparse
 from contextlib import contextmanager
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -59,7 +60,44 @@ def check_state(state):
         raise ValueError("TPM socket already exists, check whether this guest is active")
 
 
-def command(iso_fd, probe, kvm, vnc_socket=False):
+def verify_iso(stream, offset, length, expected):
+    """Hash only the sector-aligned DVD extent on the descriptor inherited by QEMU."""
+    info = os.fstat(stream.fileno())
+    if length is None:
+        length = info.st_size - offset
+    if (not stat.S_ISREG(info.st_mode) or offset < 0 or length <= 0
+            or offset % 2048 or length % 2048 or offset + length > info.st_size):
+        raise ValueError("invalid ISO byte range (must be in bounds and 2048-byte aligned)")
+    stream.seek(offset)
+    remaining = length
+    digest = hashlib.sha256()
+    while remaining:
+        chunk = stream.read(min(remaining, 1024 * 1024))
+        if not chunk:
+            raise ValueError("truncated ISO")
+        digest.update(chunk)
+        remaining -= len(chunk)
+    if digest.hexdigest() != expected.lower():
+        raise ValueError("incorrect ISO SHA-256")
+    return length
+
+
+def verified_answer(path, expected):
+    with regular(path) as stream:
+        data = stream.read(len(expected) + 1)
+    if data != expected:
+        raise ValueError("answer image does not match the selected setup profile")
+    return data
+
+
+def command(iso_fd, probe, kvm, vnc_socket=False, iso_offset=0, iso_length=None):
+    dvd = []
+    if iso_fd is not None:
+        raw = {"driver": "raw", "node-name": "dvd", "read-only": True, "offset": iso_offset,
+               "file": {"driver": "file", "filename": f"/proc/self/fd/{iso_fd}", "read-only": True}}
+        if iso_length is not None:
+            raw["size"] = iso_length
+        dvd = ["-blockdev", json.dumps(raw), "-device", "ide-cd,bus=ide.2,drive=dvd,id=setup"]
     return [
         os.environ.get("QEMU", "qemu-system-x86_64"),
         "-no-user-config", "-nodefaults", "-nic", "none", "-monitor", "none",
@@ -73,7 +111,7 @@ def command(iso_fd, probe, kvm, vnc_socket=False):
         "-device", "VGA",
         "-drive", "if=ide,index=0,file=fresh.raw,format=raw,media=disk",
         *([
-            "-drive", f"if=ide,index=2,file=/proc/self/fd/{iso_fd},format=raw,media=cdrom,readonly=on",
+            *dvd,
             "-device", "qemu-xhci",
             "-drive", "if=none,id=answer,file=answer.img,format=raw,readonly=on",
             "-device", "usb-storage,drive=answer,removable=on",
@@ -129,18 +167,18 @@ def probe_boot(vm, state, seconds):
             print(json.loads(stream.readline())["QMP"]["version"], flush=True)
             request("qmp_capabilities")
             start = time.monotonic()
-            for i in range(1, seconds + 1):
+            for i in itertools.count(1):
                 time.sleep(max(0, start + i - time.monotonic()))
                 # Only a function key for the UEFI "press any key" prompt.
                 if i <= 25 and time.monotonic() - start <= 25:
                     request("send-key", keys=[{"type": "qcode", "data": "f9"}])
                 if i in (5, 12, 24, 45, seconds) or i % 60 == 0:
-                    name = f"boot-{i:04}.ppm"
+                    name = f"boot-{i:04}.ppm" if seconds is not None else "preview.ppm"
                     request("screendump", filename=name)
-                    reads = {d["device"]: d["stats"]["rd_bytes"]
-                             for d in request("query-blockstats") if d.get("device")}
+                    reads = {(d.get("device") or d.get("node-name") or d.get("qdev")):
+                             d["stats"]["rd_bytes"] for d in request("query-blockstats")}
                     print(name, request("query-status")["status"], "read bytes", reads, flush=True)
-                if (state / "stop").exists():
+                if i == seconds or (state / "stop").exists():
                     break
             request("quit")
             vm.wait(timeout=15)
@@ -154,13 +192,14 @@ def launch(state, opts, fd=None):
                   "--ctrl", "type=unixio,path=tpm.sock,mode=0600", "--terminate"], state) as tpm:
         wait_socket(tpm, state / "tpm.sock")
         fds = () if fd is None else (fd,)
-        args = command(fd, opts.probe_seconds, opts.kvm, opts.vnc_socket)
+        probe = opts.probe_seconds or opts.setup_preview
+        args = command(fd, probe, opts.kvm, opts.vnc_socket, opts.iso_offset, opts.iso_length)
         with process(args, state, pass_fds=fds) as vm:
             if opts.vnc_socket:
                 wait_socket(vm, state / "screen.sock")
                 (state / "screen.sock").chmod(0o600)
                 print("Private VNC socket", state / "screen.sock", flush=True)
-            if opts.probe_seconds:
+            if probe:
                 probe_boot(vm, state, opts.probe_seconds)
             else:
                 raise SystemExit(vm.wait())
@@ -172,10 +211,15 @@ def main():
     mode.add_argument("--install", action="store_true")
     mode.add_argument("--boot", action="store_true")
     parser.add_argument("--iso", type=Path)
+    parser.add_argument("--iso-offset", type=int, default=0, help="first byte of the embedded DVD")
+    parser.add_argument("--iso-length", type=int, help="DVD size in bytes (default to end of file)")
+    parser.add_argument("--answer", type=Path, help="exact packaged FAT12 image for this profile")
     parser.add_argument("--sha256")
     parser.add_argument("--ovmf", type=Path)
     parser.add_argument("--state", type=Path, required=True)
-    parser.add_argument("--probe-seconds", type=int)
+    probe = parser.add_mutually_exclusive_group()
+    probe.add_argument("--probe-seconds", type=int)
+    probe.add_argument("--setup-preview", action="store_true", help="probe until the state/stop file appears")
     parser.add_argument("--vnc-socket", action="store_true", help="use a private Unix VNC socket instead of SDL")
     parser.add_argument("--kvm", action="store_true")
     parser.add_argument("--image-index", type=int, default=1)
@@ -186,17 +230,21 @@ def main():
         parser.error("probe duration must be 30 to 2400 seconds")
     state = opts.state.absolute()
     if opts.boot:
-        if opts.iso or opts.sha256 or opts.ovmf or opts.probe_seconds:
+        if (opts.iso or opts.sha256 or opts.ovmf or opts.probe_seconds or opts.setup_preview
+                or opts.iso_offset or opts.iso_length is not None or opts.answer):
             parser.error("--boot accepts --state, --kvm and --vnc-socket")
         return launch(state, opts)
     if not (opts.iso and opts.iso.suffix.lower() == ".iso" and opts.sha256 and opts.ovmf):
         parser.error("--install requires --iso file.iso, --sha256 and --ovmf")
     data = volume(answer(opts.image_index, opts.locale, not opts.stock))
     with regular(opts.iso) as iso:
-        digest = hashlib.file_digest(iso, "sha256").hexdigest()
-        if digest != opts.sha256.lower():
-            parser.error("incorrect ISO SHA-256")
-        print("ISO SHA-256", digest, "accelerator", "KVM" if opts.kvm else "TCG", flush=True)
+        try:
+            if opts.answer:
+                data = verified_answer(opts.answer, data)
+            opts.iso_length = verify_iso(iso, opts.iso_offset, opts.iso_length, opts.sha256)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print("ISO SHA-256", opts.sha256.lower(), "accelerator", "KVM" if opts.kvm else "TCG", flush=True)
         initialize(state, opts.ovmf, data)
         launch(state, opts, iso.fileno())
 

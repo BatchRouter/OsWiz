@@ -1,6 +1,6 @@
 # OsWiz
 
-[Bootable KernelWiz desktop CD](media/README.md) starts KernelWiz first, then a RAM-only Linux guest with the real ShellWiz and FileWiz. A private display link brought a separate Windows 11 Setup window onto this desktop. The Windows guest reached the license screen. The macOS path currently checks restore media for a companion Mac.
+[Bootable KernelWiz desktop CD](media/README.md) starts KernelWiz first. Its RAM-only Linux guest runs the upstream ShellWiz and FileWiz. The private builder can include a Windows DVD, an answer image and a macOS restore archive. Windows 11 Setup ran from the embedded DVD in a separate QEMU process and reached its license screen on ShellWiz. A second channel passed a simulated VNC handshake. The [Mac host helper](media/macos/host/README.md) still needs testing on Apple silicon.
 
 [KernelWiz monitor lab](docs/monitor-lab.md) boots Linux inside a disposable KernelWiz VM using QEMU software virtualization. The [storage prototype](docs/storage-design.md) projects one folder into a read-only FAT16 volume and tests NTFS and ext4 image files. Windows Setup runs separately in QEMU.
 

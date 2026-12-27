@@ -17,7 +17,7 @@ MARKERS = ["Entering KernelWiz", "SVM_CAPS", "KW_MEDIA", "SVM_IO_OK", "SVM_GUARD
            "KWL_DESKTOP_READY", "KWL_DESKTOP_DONE"]
 
 
-def machine(qemu, iso, link=None, headless=False):
+def machine(qemu, iso, link=None, headless=False, mac_link=None):
     if not stat.S_ISREG(iso.lstat().st_mode):
         raise ValueError("Use a regular OsWiz ISO file")
     cmd = [qemu, "-no-user-config", "-nodefaults", "-no-reboot", "-nic", "none",
@@ -29,10 +29,13 @@ def machine(qemu, iso, link=None, headless=False):
            "media=cdrom,format=raw,readonly=on,file=" + str(iso.absolute()).replace(",", ",,")]
     if headless:
         cmd.extend(["-display", "none"])
-    if link:
-        cmd.extend(["-chardev", "socket,id=remote,server=on,wait=off,path=" + str(link),
-                    "-device", "virtio-serial-pci,disable-modern=on,max_ports=1",
-                    "-device", "virtconsole,chardev=remote,nr=0"])
+    for name, addr, path in (("windows", 10, link), ("macos", 11, mac_link)):
+        if not path:
+            continue
+        endpoint = str(path).replace(",", ",,")
+        cmd.extend(["-chardev", f"socket,id={name},server=on,wait=off,path={endpoint}",
+                    "-device", f"virtio-serial-pci,id={name}bus,addr={addr:#x},disable-modern=on,max_ports=1",
+                    "-device", f"virtconsole,bus={name}bus.0,chardev={name},nr=0"])
     return cmd
 
 
@@ -45,20 +48,47 @@ def verify(lines):
         raise RuntimeError("KernelWiz did not present a desktop frame")
 
 
-def run(iso, display, check):
-    if display:
-        private(display)
+def attach(vm, name, link, display, preview, failures):
+    try:
+        if preview is not None:
+            preview.wait_ready()
+        forward(link, display)
+        print(f"OSWIZ_DISCONNECTED {name}", flush=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        if vm.poll() is None:
+            failures.append(f"{name} display failed: {exc}")
+            print(failures[-1], file=sys.stderr, flush=True)
+            if preview is not None:
+                vm.terminate()
+
+
+def run(iso, display=None, check=False, mac=None, setup=None):
+    if (display or mac or setup) and sys.platform != "linux":
+        raise ValueError("Use Linux for the companion sockets")
+    if (display and setup) or (check and (display or mac or setup)):
+        raise ValueError("Use one Windows source. --check is desktop only")
+    for path in (display, mac):
+        if path:
+            private(path)
     with tempfile.TemporaryDirectory(prefix="oswiz-") as tmp:
-        link = Path(tmp) / "link" if display else None
-        command = machine(os.environ.get("QEMU", "qemu-system-x86_64"), iso, link, check)
+        folder = Path(tmp)
+        preview = None
+        if setup:
+            from companion import WindowsPreview
+            preview = WindowsPreview(iso, setup[0], setup[1], folder)
+            display = preview.socket
+        sources = {"windows": display, "macos": mac}
+        links = {key: folder / key if value else None for key, value in sources.items()}
+        command = machine(os.environ.get("QEMU", "qemu-system-x86_64"), iso, links["windows"],
+                          check, links["macos"])
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT) as vm:
-            # A quiet interactive desktop can remain open indefinitely.
             timeout = threading.Timer(420, vm.kill) if check else None
             if timeout:
                 timeout.start()
             lines = []
-            connected = False
+            connected = set()
+            failures = []
             try:
                 for raw in vm.stdout:
                     line = raw.decode(errors="replace").strip()
@@ -72,10 +102,22 @@ def run(iso, display, check):
                         verify(lines)
                         print("Verified the KernelWiz boot order, display, desktop and taskbar.")
                         return
-                    if display and not connected and "KWL_CONSOLE_LISTEN" in line:
-                        connected = True
-                        threading.Thread(target=forward, args=(link, display), daemon=True).start()
+                    if preview and line == "KWL_DESKTOP_INIT":
+                        if not any("SVM_LINUX_ENTER" in x for x in lines):
+                            raise RuntimeError("Windows preview requested before KernelWiz handoff")
+                        preview.start()
+                    # Older CDs announce only the Windows listener. Newer CDs
+                    # request a connection once the specific viewer has opened.
+                    target = {"KWL_CONSOLE_LISTEN": "windows", "KWL_CONSOLE_OPEN windows": "windows",
+                              "KWL_CONSOLE_OPEN macos": "macos"}.get(line)
+                    if target and links[target] and target not in connected:
+                        connected.add(target)
+                        owner = preview if target == "windows" else None
+                        threading.Thread(target=attach, daemon=True,
+                                         args=(vm, target, links[target], sources[target], owner, failures)).start()
                 status = vm.wait()
+                if failures:
+                    raise RuntimeError(failures[0])
                 if check or status != 0:
                     raise RuntimeError(f"Guest stopped with status {status}")
             finally:
@@ -88,6 +130,8 @@ def run(iso, display, check):
                     except subprocess.TimeoutExpired:
                         vm.kill()
                         vm.wait()
+                if preview:
+                    preview.close()
 
 
 if __name__ == "__main__":
@@ -95,13 +139,28 @@ if __name__ == "__main__":
     parser.add_argument("iso", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--windows-socket", type=Path, help="Private companion screen.sock on Linux")
-    mode.add_argument("--check", action="store_true", help="Headless boot test with automatic shutdown")
+    mode.add_argument("--setup-preview", action="store_true", help="Inspect the embedded Windows installer in a disposable VM")
+    mode.add_argument("--check", action="store_true", help="Headless desktop boot test with automatic shutdown")
+    mac = parser.add_mutually_exclusive_group()
+    mac.add_argument("--macos-ssh", nargs=2, metavar=("USER@MAC", "GUEST_IPV4"),
+                     help="Forward the running guest from a trusted Mac host")
+    mac.add_argument("--macos-socket", type=Path, help="Private SSH-forwarded VNC socket for the Mac guest")
+    parser.add_argument("--windows-sha256", help="Expected digest of the original Windows ISO")
+    parser.add_argument("--ovmf", type=Path, help="Directory holding the OVMF firmware pair")
     args = parser.parse_args()
-    if args.windows_socket and sys.platform != "linux":
-        parser.error("Use a Linux lab for the companion socket")
+    if args.setup_preview != bool(args.windows_sha256) or args.setup_preview != bool(args.ovmf):
+        parser.error("Use --setup-preview, --windows-sha256 and --ovmf together")
     if os.name == "posix":
         os.umask(0o077)
     try:
-        run(args.iso, args.windows_socket, args.check)
+        config = (args.windows_sha256, args.ovmf) if args.setup_preview else None
+        if args.macos_ssh:
+            if sys.platform != "linux" or args.check:
+                parser.error("--macos-ssh requires an interactive Linux launch")
+            from macos.macmedia import forward_screen
+            with forward_screen(*args.macos_ssh) as (sock, _):
+                run(args.iso, args.windows_socket, False, sock, config)
+        else:
+            run(args.iso, args.windows_socket, args.check, args.macos_socket, config)
     except (OSError, RuntimeError, ValueError) as exc:
         parser.error(str(exc))

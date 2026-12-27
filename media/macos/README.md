@@ -1,12 +1,10 @@
 # A macOS VM on a companion Mac
 
-KernelWiz boots first in the target design. Its Linux orchestration guest can
-display a separate Mac's VM once Linux has networking, an X session, OpenSSH,
-Python 3.10+ and TigerVNC (`xtigervncviewer` on Ubuntu). The diskless,
-network-isolated lab cannot connect to another machine. This interim route
-shows the whole remote guest desktop in one foreground window. The Mac owns
-the VM, persistent storage, startup and shutdown. It does not expose the
-host's desktop or integrate individual guest windows.
+KernelWiz boots first on the PC. Its isolated Linux guest displays a
+companion desktop through a private VirtIO channel. The Linux host can run
+SSH while the guest remains offline. A compatible Mac owns the macOS VM,
+persistent storage, startup and shutdown. This shows a whole guest display
+in a window. Separate Mac app windows remain future work.
 
 ## Inspect the restore image offline
 
@@ -31,6 +29,10 @@ layouts. Only use trusted files. A repackaged Hackintosh disk, generic VM
 disk, installer DMG or renamed ISO is outside this restore path.
 
 ## Provision once on the Mac
+
+The [OsWiz Mac host tool](host/README.md) is the local implementation.
+It has not been compiled or run on macOS in this lab. The following
+instructions describe Apple's reference implementation as an alternative.
 
 1. Check the [terms for the release](https://www.apple.com/legal/sla/) and intended
    use. For example, [Tahoe §2B(iii)](https://www.apple.com/legal/sla/docs/macOSTahoe.pdf)
@@ -65,7 +67,10 @@ to this Linux user. No credentials go in the command. Substitute the host
 login and the current **guest** IP as seen from the host.
 
 ```sh
-python3 media/macos/macmedia.py view operator@mac.example 192.168.64.5
+# Show the viewer inside the KernelWiz desktop. Open the macOS shortcut.
+python3 -B media/boot.py "$ISO" --macos-ssh operator@mac.example 192.168.64.5
+# Or test the Mac display directly on the Linux host.
+python3 -B media/macos/macmedia.py view operator@mac.example 192.168.64.5
 ```
 
 [OpenSSH](https://man.openbsd.org/ssh.1) runs without a shell or configuration
@@ -73,8 +78,8 @@ file, in batch mode with strict host key checking. It forwards a private
 temporary Unix socket to the guest via the Mac. SSH protects the Linux-to-Mac
 leg. The final Mac-to-guest VNC leg is unencrypted, so use a trusted isolated
 segment. [TigerVNC](https://tigervnc.org/doc/vncviewer.html) prompts for the
-VNC password and runs with clipboard sharing disabled. Closing the window
-ends this tunnel and leaves the VM running. Shut it down from macOS.
+VNC password and runs with clipboard sharing disabled. Closing the outer desktop or standalone viewer
+ends the corresponding tunnel and leaves the VM running. Shut it down from macOS.
 
 ## Verification
 
@@ -86,7 +91,7 @@ The tests use synthetic ZIPs, OpenSSH configuration parsing and a temporary
 socket with simulated clients. On Ubuntu 24.04 under x86-64 WSL2 a separate
 headless TigerVNC 1.13.1 test negotiated RFB 3.8 and selected VncAuth over
 a synthetic Unix socket. The Apple sample source ZIP was correctly rejected
-as restore media. No guest CPU accelerator was used. A real IPSW, installation,
+as restore media. No guest CPU accelerator was used. The inspector parsed the 36,513,175-byte Apple build manifest for VirtualMac2,1 from a real archive. Installation,
 Mac SSH connection, interactive desktop, input and restart persistence still
 need verification on compatible hardware. Confirm the guest version with
 `sw_vers`, create a disposable file inside the VM, restart and verify the

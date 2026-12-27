@@ -1,4 +1,6 @@
 """Pure generation and isolation tests. No installer or hypervisor is launched."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import struct
@@ -65,7 +67,7 @@ class MediaTests(unittest.TestCase):
         args = guest.command(11, 120, False)
         self.assertEqual(args[args.index("-nic") + 1], "none")
         drives = [args[i+1] for i, opt in enumerate(args) if opt == "-drive"]
-        self.assertEqual(len(drives), 5)
+        self.assertEqual(len(drives), 4)
         self.assertEqual([d.split("file=")[1].split(",")[0] for d in drives
                           if "readonly=on" not in d], ["vars.fd", "fresh.raw"])
         self.assertTrue(all("format=raw" in d for d in drives))
@@ -75,7 +77,70 @@ class MediaTests(unittest.TestCase):
         restart = " ".join(guest.command(None, None, True))
         self.assertNotIn("answer.img", restart)
         self.assertNotIn("cdrom", restart)
+        self.assertNotIn("-blockdev", restart)
         self.assertIn("order=c", restart)
+
+    def test_pinned_read_only_extent(self):
+        args = guest.command(11, True, False, iso_offset=4096, iso_length=8192)
+        raw = json.loads(args[args.index("-blockdev") + 1])
+        self.assertEqual(raw["file"], {"driver": "file", "filename": "/proc/self/fd/11",
+                                       "read-only": True})
+        self.assertTrue(raw["read-only"])
+        self.assertEqual((raw["offset"], raw["size"], raw["driver"]), (4096, 8192, "raw"))
+        self.assertIn("ide-cd,bus=ide.2,drive=dvd,id=setup", args)
+
+    def test_hash_exact_sector_range(self):
+        with tempfile.TemporaryFile() as f:
+            dvd = b"w" * 2048
+            data = b"p" * 2048 + dvd + b"s" * 2048
+            f.write(data)
+            f.flush()
+            digest = hashlib.sha256(dvd).hexdigest()
+            self.assertEqual(guest.verify_iso(f, 2048, 2048, digest), 2048)
+            self.assertEqual(guest.verify_iso(f, 0, None, hashlib.sha256(data).hexdigest()), 6144)
+            for offset, length in [(-2048, 2048), (0, 0), (1, 2048), (2048, 2049),
+                                   (2048, -2048), (8192, None), (4096, 4096), (0, 2048)]:
+                with self.subTest(offset=offset, length=length), self.assertRaises(ValueError):
+                    guest.verify_iso(f, offset, length, digest)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux guest runner")
+    def test_packaged_answer_is_exact(self):
+        with tempfile.TemporaryDirectory() as temp:
+            img = Path(temp) / "answer.img"
+            expected = volume(answer())
+            img.write_bytes(expected)
+            self.assertEqual(guest.verified_answer(img, expected), expected)
+            for bad in (expected[:-1], expected + b"x", volume(answer(slim=False)),
+                        expected[:-1] + b"x"):
+                img.write_bytes(bad)
+                with self.assertRaises(ValueError):
+                    guest.verified_answer(img, expected)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux guest runner")
+    def test_setup_preview_passes_verified_media_without_timeout(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            source = path / "outer.iso"
+            source.write_bytes(b"x" * 2048 + b"d" * 2048 + b"y" * 2048)
+            image = path / "answer.img"
+            image.write_bytes(volume(answer()))
+            argv = ["guest.py", "--install", "--state", str(path / "new"), "--iso",
+                    str(source), "--ovmf", str(path), "--sha256", hashlib.sha256(b"d" * 2048).hexdigest(),
+                    "--iso-offset", "2048", "--iso-length", "2048", "--answer", str(image),
+                    "--setup-preview", "--vnc-socket"]
+            with (patch.object(sys, "argv", argv), patch.object(guest, "initialize") as init,
+                  patch.object(guest, "process") as proc, patch.object(guest, "wait_socket"),
+                  patch.object(guest, "check_state"), patch.object(Path, "chmod"),
+                  patch.object(guest, "probe_boot") as probe, patch("sys.stdout")):
+                guest.main()
+            self.assertEqual(init.call_args.args[2], image.read_bytes())
+            command = proc.call_args.args[0]
+            self.assertIn("-no-reboot", command)
+            self.assertIn("unix:screen.sock", command)
+            raw = json.loads(command[command.index("-blockdev") + 1])
+            self.assertEqual((raw["offset"], raw["size"]), (2048, 2048))
+            self.assertEqual(raw["file"]["filename"], f"/proc/self/fd/{proc.call_args.kwargs['pass_fds'][0]}")
+            self.assertIsNone(probe.call_args.args[2])
 
     def test_private_vnc_display(self):
         for fd, probe in [(11, 1800), (11, None), (None, None)]:

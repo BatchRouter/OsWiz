@@ -58,7 +58,7 @@ def module(kernelwiz, linux, initrd, smoke):
     return first, struct.pack("<7sBII", b"OSWIZL2", 1 if smoke else 4, n, r) + bz + data
 
 
-def attach(src, out, expected):
+def attach(src, out, expected, inspector=None):
     if not expected or not re.fullmatch("[0-9a-fA-F]{64}", expected):
         raise ValueError("Supply the expected SHA-256 for each optional OS image")
     if regular(src).stat().st_size == 0:
@@ -69,8 +69,12 @@ def attach(src, out, expected):
         os.link(src, out, follow_symlinks=False)
     except OSError:
         shutil.copyfile(src, out)
-    if digest(out) != expected.lower():
+    before = out.stat()
+    print(f"Checking {out.name} ({before.st_size:,} bytes)…", flush=True)
+    metadata = inspector(out, expected) if inspector else None
+    if not inspector and digest(out) != expected.lower():
         raise ValueError("Companion SHA-256 mismatch")
+    return (before, expected.lower()), metadata
 
 
 def bootloader(root, work, grub):
@@ -122,10 +126,12 @@ def build(args):
         meta = {"format": 1, "boot": ["GRUB BIOS", "KernelWiz", "Linux"],
                 "profile": "smoke" if args.smoke else "ShellWiz",
                 "windows": None, "macos": None}
+        checked = {}
         if args.windows_iso:
             folder = root / "windows"
             folder.mkdir()
-            attach(args.windows_iso, folder / "setup.iso", args.windows_sha256)
+            dvd = folder / "setup.iso"
+            checked[dvd], _ = attach(args.windows_iso, dvd, args.windows_sha256)
             with (folder / "setup.iso").open("rb") as stream:
                 stream.seek(32769)
                 if stream.read(5) not in (b"CD001", b"BEA01"):
@@ -137,23 +143,32 @@ def build(args):
         if args.macos_image:
             folder = root / "macos"
             folder.mkdir()
-            attach(args.macos_image, folder / "restore.ipsw", args.macos_sha256)
-            meta["macos"] = inspect(folder / "restore.ipsw", args.macos_sha256)
-        files = {f.relative_to(root).as_posix(): {"bytes": f.stat().st_size, "sha256": digest(f)}
+            restore = folder / "restore.ipsw"
+            checked[restore], meta["macos"] = attach(args.macos_image, restore, args.macos_sha256, inspect)
+        files = {f.relative_to(root).as_posix(): {"bytes": f.stat().st_size, "sha256": checked[f][1] if f in checked else digest(f)}
                  for f in sorted(root.rglob("*")) if f.is_file() and f.name != "bios.img"}
         meta["files"] = files
         (root / "manifest.json").write_text(json.dumps(meta, indent=2) + "\n")
         product = work / "new.iso"
         # ISO level 3 uses multiple extents for files larger than 4 GiB.
         # The boot-info table patches bios.img while recording, hence its exclusion above.
+        print("Creating the private optical image…", flush=True)
         subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-iso-level", "3", "-R",
                         "-V", "OSWIZ", "-b", "boot/grub/bios.img", "-no-emul-boot",
                         "-boot-load-size", "4", "-boot-info-table", "-o", product, root],
                        check=True)
+        # Reuse the large-file checksums only while the same staged files
+        # stay unchanged. Building a private image never modifies those files.
+        for file, (before, _) in checked.items():
+            after = file.lstat()
+            if (not os.path.samestat(before, after) or before.st_size != after.st_size
+                    or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
+                raise ValueError("Companion changed while packing the CD")
         # Publish only a complete image, without replacing an existing file.
         product.chmod(0o600)
         os.link(product, iso)
     print(json.dumps(meta, indent=2))
+    print("Reading back the finished ISO for its SHA-256…", flush=True)
     print(digest(iso), iso.name)
 
 

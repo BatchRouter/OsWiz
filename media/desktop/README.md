@@ -67,7 +67,7 @@ wallpaper and bottom strip, and a SHA-256 digest of `/tmp/desktop.ppm`.
 The screenshot stays in guest RAM. These checks do not prove that the
 outer framebuffer or keyboard and pointer transport are working.
 
-## Optional Windows console viewer
+## Optional Windows and macOS companion windows
 
 On Ubuntu 24.04 amd64 the explicit preparation step downloads the pinned
 TigerVNC viewer package and missing dependencies using the existing signed
@@ -83,17 +83,33 @@ bash media/desktop/test.sh "$work/viewer-control.png"
 bash media/desktop/build.sh "$work/desktop-viewer.cpio.gz"
 ```
 
-With the viewer enabled, the Bubblewrap test supplies its own synthetic
-1280×800 TigerVNC session. It checks the Unix socket, RFB security mode,
-mapped window size and position, and absence of listening TCP sockets.
-This test does not boot Windows. The viewer adds about 33 MiB compressed
-and 83 MiB unpacked. Allow enough guest memory for the larger archive.
+Viewer builds add Windows and macOS shortcuts to both ShellWiz Start and
+the synthetic desktop. Each shortcut runs `/usr/bin/wiz-companion` with
+one argument, either `windows` or `macos`. Each companion opens in its
+own normal 1030×580 window, clear of the taskbar and shortcut icons.
+TigerVNC 1.13.1 uses scrollbars for larger remote displays. Clipboard
+exchange, primary selection exchange and remote resizing are disabled.
+Without `OSWIZ_VIEWER_ROOT`, the builder omits both shortcuts and the viewer.
 
-After the base desktop proof, the session starts the optional
-`wiz-console` helper if the monitor link is still running. It waits up to
-three seconds for `/run/wiz/windows.sock`. The client connects only to
-that private Unix socket, using RFB security type None within the guest.
-Clipboard exchange, primary selection exchange and remote desktop resizing
-are disabled. Ubuntu TigerVNC 1.13.1 uses scrollbars when the remote image
-exceeds the 920×500 viewport. `KWL_WINDOWS_VIEWER_STARTED` means the process
-has been launched. Connection diagnostics are in `/tmp/viewer.log`.
+After `KWL_DESKTOP_DONE`, the session starts the optional `wiz-console`
+helper when the monitor link is running. It waits up to three seconds for
+`/run/wiz/windows.sock` and opens the Windows preview automatically if
+available. The local Windows socket uses RFB security type None.
+`KWL_WINDOWS_VIEWER_STARTED` records process launch. See `/tmp/viewer.log`
+for connection details.
+
+The macOS shortcut connects to `/run/wiz/macos.sock` only on request.
+It uses VncAuth with TigerVNC's interactive password prompt. The launcher
+does not supply a password. Connection details go to `/tmp/macos-viewer.log`.
+Neither shortcut accepts a hostname or port. If a socket is absent, the
+launcher displays an offline message immediately. Closing a viewer does
+not trigger automatic reconnection. The KernelWiz bridge accepts one connection per channel. Restart the
+desktop after disconnecting. A persistent external socket in a direct
+Linux session can instead be reopened from its shortcut.
+
+With the viewer enabled, the Bubblewrap test uses two private synthetic
+TigerVNC servers. It checks automatic preview, double-clicking each real
+ShellWiz shortcut, the VncAuth prompt without entering credentials, the
+offline dialog after socket removal and the absence of TCP listeners.
+It does not boot Windows or macOS. The viewer adds about 33 MiB compressed
+and 83 MiB unpacked. Allow enough guest memory for the larger archive.

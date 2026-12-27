@@ -1,5 +1,6 @@
 """Inspect a user-supplied IPSW or view a running Mac guest through its host."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import ipaddress
 import json
@@ -17,8 +18,8 @@ import zipfile
 def manifest(stream):
     with zipfile.ZipFile(stream) as archive:
         entries = [item for item in archive.infolist() if item.filename == "BuildManifest.plist"]
-        if len(entries) != 1 or entries[0].file_size > 32 * 1024**2:
-            raise ValueError("Expected one root BuildManifest.plist up to 32 MiB")
+        if len(entries) != 1 or entries[0].file_size > 64 * 1024**2:
+            raise ValueError("Expected one root BuildManifest.plist up to 64 MiB")
         entry = entries[0]
         if entry.flag_bits & 1 or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
             raise ValueError("Unsupported manifest encoding")
@@ -80,7 +81,8 @@ def commands(host, guest, sock):
     return ssh, viewer
 
 
-def view(host, guest):
+@contextmanager
+def forward_screen(host, guest):
     with tempfile.TemporaryDirectory(prefix="oswiz-", dir="/tmp") as tmp:
         sock = Path(tmp) / "screen"
         ssh, viewer = commands(host, guest, sock)
@@ -91,11 +93,17 @@ def view(host, guest):
                     if tunnel.poll() is not None or time.monotonic() >= deadline:
                         raise ValueError("SSH tunnel unavailable. Check the host key and login.")
                     time.sleep(0.05)
-                env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp, XDG_STATE_HOME=tmp)
-                env.setdefault("XAUTHORITY", str(Path.home() / ".Xauthority"))
-                return subprocess.run(viewer, env=env).returncode
+                yield sock, viewer
             finally:
                 tunnel.terminate()
+
+
+def view(host, guest):
+    with forward_screen(host, guest) as (sock, viewer):
+        tmp = str(sock.parent)
+        env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp, XDG_STATE_HOME=tmp)
+        env.setdefault("XAUTHORITY", str(Path.home() / ".Xauthority"))
+        return subprocess.run(viewer, env=env).returncode
 
 
 if __name__ == "__main__":

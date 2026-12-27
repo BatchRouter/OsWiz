@@ -36,7 +36,17 @@ Supported Mac, if paired
 
 No repartitioning is necessary for this design. A virtual disk can be sparse, so its physical size can grow with use. Reserve room for updates, checkpoints and temporary files. Report the free space on the backing drive separately from free space inside each disk. A second SSD can help contention. A separate backup protects against losing the first disk. Three virtual disks on one failed SSD disappear together.
 
-The current VM lab uses **no persistent virtual OS disks**. Windows Setup only read the DVD image. The Linux tests use a RAM filesystem. The two small formatted files are disposable test data. This layout is proposed for a later product.
+## What the bootable CD does today
+
+KernelWiz remains the first OS kernel on the CD. It owns the nested Linux guest, which runs ShellWiz from RAM. A [private ISO](../media/README.md) can contain both other installers. That gives the user one file to carry. It does not merge three live filesystems.
+
+| Media path | Who reads it | Where writes go |
+|---|---|---|
+| `/boot/kernel.bin` and `/boot/guest.bin` | GRUB loads KernelWiz and its guest payload. KernelWiz starts Linux | Linux changes remain in guest memory |
+| `/windows/setup.iso` and `/windows/answer.img` | A separate Windows VM sees a read-only DVD slice and an answer USB device | A new sparse 80 GiB disk in private VM state. Setup preview discards it on exit |
+| `/macos/restore.ipsw` | The export tool verifies the restore archive. The Mac host is responsible for installation | The proposed Mac helper creates a 128 GiB sparse disk inside a separate Mac bundle |
+
+The Windows preview reached the license page. No installation was completed. The separate persistent installer command and Mac bundle still need a full install, restart and data retention test. The small formatted files below are disposable storage experiments. A shared writable file service is future work.
 
 ## How a single document would work
 

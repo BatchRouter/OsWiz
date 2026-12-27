@@ -91,6 +91,21 @@ def payload():
         files.update(libraries([files[executable]], [root / LIB]))
         notice = "usr/share/doc/tigervnc-viewer/copyright"
         files[notice] = root / notice
+        icon = "usr/share/icons/hicolor/scalable/apps/tigervnc.svg"
+        files[icon] = root / icon
+        files["usr/bin/wiz-companion"] = (HERE / "wiz-companion").read_text().encode()
+        for system in ("Windows", "macOS"):
+            key = system.lower()
+            files[f"usr/share/applications/oswiz-{key}.desktop"] = f"""[Desktop Entry]
+Type=Application
+Name={system}
+Comment=Open the {system} companion in a window
+Exec=/usr/bin/wiz-companion {key}
+TryExec=/usr/bin/wiz-companion
+Icon=/{icon}
+Terminal=false
+Categories=System;
+""".encode()
     for folder in ("usr/lib/locale/C.utf8", "usr/share/X11/xkb", "usr/share/X11/locale", "usr/share/fonts/truetype/dejavu",
                    "usr/share/fonts/opentype/inter", "etc/xdg/openbox", "usr/share/themes/Clearlooks"):
         base = X if (X / folder).is_dir() else Path("/")
