@@ -4,6 +4,7 @@ use core::{arch::asm, ptr, sync::atomic::AtomicU64};
 
 type Result64 = Result<u64, i64>;
 mod files;
+pub(super) mod threads;
 mod x11;
 static MASK: AtomicU64 = AtomicU64::new(0);
 static CLEAR_TID: AtomicU64 = AtomicU64::new(0);
@@ -20,6 +21,9 @@ pub fn reset(img: &Image) {
         .rposition(|p| *p != 0)
         .map_or(0, |p| p + 2);
     ARENA.store(first as u64, Ordering::Relaxed);
+    if img.display {
+        threads::reset();
+    }
     MASK.store(0, Ordering::Relaxed);
     CLEAR_TID.store(0, Ordering::Relaxed);
     for word in &PIPE_ACTION {

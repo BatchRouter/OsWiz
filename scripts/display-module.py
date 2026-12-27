@@ -13,7 +13,7 @@ LIBS = "libX11.so.6 libXcursor.so.1 libX11-xcb.so.1 libXi.so.6 libxkbcommon-x11.
 LIBDIR = Path("usr/lib/x86_64-linux-gnu")
 
 
-def pack(runtime, stage, app, dest):
+def pack(runtime, stage, app, dest, mesa=None):
     files = {}
 
     def add(path):
@@ -33,6 +33,9 @@ def pack(runtime, stage, app, dest):
     add(Path("/lib64/ld-linux-x86-64.so.2"))
     if app == "shellwiz":
         for name in LIBS.split():
+            if name == "libGL.so.1" and mesa:
+                add(mesa / name)
+                continue
             path = runtime / LIBDIR / name
             add(path if path.is_file() else Path("/") / LIBDIR / name)
     # ldd is only used on the pinned trusted executables and distro libraries.
@@ -62,7 +65,8 @@ def pack(runtime, stage, app, dest):
                 raise ValueError(name)
             with path.open("rb") as stream:
                 tar.addfile(meta, stream)
-    if not 2097152 < dest.stat().st_size <= 48 * 1024 * 1024:
+    limit = 80 if mesa else 48
+    if not 2097152 < dest.stat().st_size <= limit * 1024 * 1024:
         raise ValueError("Display archive outside large profile")
     print(app, len(files), hashlib.sha256(dest.read_bytes()).hexdigest())
 
@@ -71,6 +75,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", choices=[*HASHES, "shellwiz"])
     parser.add_argument("dest", type=Path)
+    parser.add_argument("--mesa", type=Path, help="directory with the trusted Xlib Softpipe libGL.so.1")
     args = parser.parse_args()
+    if args.mesa and args.app != "shellwiz":
+        parser.error("--mesa requires shellwiz")
     pack(Path(os.environ["LAB"]) / "real/xruntime/root", Path(os.environ["REAL_STAGE"]),
-         args.app, args.dest)
+         args.app, args.dest, args.mesa)

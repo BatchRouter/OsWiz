@@ -1,6 +1,7 @@
 //! Flat read-only filesystem carried by a single POSIX ustar boot module.
 //! Files borrow the verified boot memory. Nothing is extracted to a host path.
-pub const MAX_ARCHIVE: usize = 48 * 1024 * 1024;
+pub const STANDARD_ARCHIVE: usize = 48 * 1024 * 1024;
+pub const MAX_ARCHIVE: usize = 80 * 1024 * 1024;
 const COUNT: usize = 48;
 const BLOCK: usize = 512;
 
@@ -79,7 +80,7 @@ impl<'a> Files<'a> {
                 || matches!(name, b"." | b"..")
                 || !name
                     .iter()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'))
                 || header[end..100].iter().any(|&b| b != 0)
                 || files.lookup(name).is_some()
             {
@@ -162,6 +163,17 @@ mod tests {
             sum /= 8;
         }
         h[154] = 0;
+    }
+    #[test]
+    fn accept_cpp_runtime_without_allowing_subdirectories() {
+        let mut data = [0; 2048];
+        header(&mut data, b"libstdc++.so.6");
+        let files = Files::parse(&data).unwrap();
+        assert!(files.lookup(b"/libstdc++.so.6").is_some());
+        assert!(files.lookup(b"../libstdc++.so.6").is_none());
+        data[4] = b'/';
+        checksum(&mut data);
+        assert!(Files::parse(&data).is_none());
     }
     #[test]
     fn independent_handles_and_reuse() {

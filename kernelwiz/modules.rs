@@ -7,7 +7,9 @@ unsafe extern "C" {
     static memory_end: u8;
 }
 
-const MAP_END: usize = 64 * 1024 * 1024;
+pub const MAP_END: usize = 96 * 1024 * 1024;
+const _: () =
+    assert!(MAP_END + kernelwiz::image::EXTENDED_SIZE == kernelwiz::image::PIE_BASE as usize);
 
 fn words<const N: usize>(address: usize) -> Result<[u32; N], ()> {
     let end = address.checked_add(4 * N).ok_or(())?;
@@ -38,15 +40,29 @@ pub fn executable(info: usize) -> Result<Option<Module>, ()> {
     let [start, end, args, _] = words(table as usize)?;
     let (start, end) = (start as usize, end as usize);
     let len = end.checked_sub(start).ok_or(())?;
-    // The dynamic pool occupies physical 96..160 MiB. Smaller guests
+    // The dynamic pool occupies physical 96..160 MiB or 96..512 MiB. Smaller guests
     // retain the original 2 MiB module limit and 32 MiB boot memory.
-    let large_ram = flags & 1 != 0 && upper >= 159 * 1024;
-    let limit = if large_ram {
+    let available = if flags & 1 == 0 {
+        0
+    } else {
+        (upper as usize + 1024) * 1024
+    };
+    let large_ram = available >= MAP_END + kernelwiz::image::PIE_SIZE;
+    let extended = available >= MAP_END + kernelwiz::image::EXTENDED_SIZE;
+    let limit = if extended {
         kernelwiz::bootfs::MAX_ARCHIVE
+    } else if large_ram {
+        kernelwiz::bootfs::STANDARD_ARCHIVE
     } else {
         SIZE
     };
-    let mapped = if large_ram { MAP_END } else { 32 * 1024 * 1024 };
+    let mapped = if extended {
+        MAP_END
+    } else if large_ram {
+        64 * 1024 * 1024
+    } else {
+        32 * 1024 * 1024
+    };
     if start < (&raw const memory_end) as usize || end > mapped || !(4..=limit).contains(&len) {
         return Err(());
     }

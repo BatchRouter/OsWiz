@@ -137,6 +137,17 @@ fn io(img: &Image, f: &Frame, index: usize) -> Result64 {
         return Err(95);
     }
     let result = device(if send { 2 } else { 3 }, index, total, flags as u32)?;
+    if result > 0 {
+        // A graphical session can outlive a batch job. Renew the CPU
+        // watchdog only when the private display actually transferred data.
+        unsafe extern "C" {
+            static mut child_ticks: u64;
+        }
+        // SAFETY: child execution is suspended and IRQs are masked.
+        unsafe {
+            (&raw mut child_ticks).write_volatile(300);
+        }
+    }
     if !send {
         let mut offset = 0;
         for (addr, n) in spans {
@@ -213,7 +224,7 @@ fn stream(img: &mut Image, f: &Frame, i: usize) -> Result64 {
     }
 }
 
-fn poll(img: &Image, f: &Frame) -> Result64 {
+fn poll(img: &Image, f: &Frame, once: bool) -> Result64 {
     if f.ptr == 0 || f.ptr > 64 {
         return Err(22);
     }
@@ -261,7 +272,7 @@ fn poll(img: &Image, f: &Frame) -> Result64 {
             }
             store(img, addr + 6, &revents.to_le_bytes())?;
         }
-        if ready != 0 || timeout == 0 {
+        if ready != 0 || timeout == 0 || once {
             return Ok(ready);
         }
         let t = now()?;
@@ -280,8 +291,14 @@ fn poll(img: &Image, f: &Frame) -> Result64 {
 
 use kernelwiz::events::{EPOLL, FIRST, ONESHOT, Source};
 
-fn now() -> Result<u64, i64> {
-    if device(6, 1, 16, 0)? != 16 {
+pub(super) fn idle() -> Result64 {
+    device(7, 0, 0, 3)
+}
+pub(super) fn now() -> Result64 {
+    timestamp(1)
+}
+pub(super) fn timestamp(clock: usize) -> Result64 {
+    if device(6, clock, 16, 0)? != 16 {
         return Err(5);
     }
     // SAFETY: this is the completed reply, only read while the vCPU is running.
@@ -291,7 +308,7 @@ fn now() -> Result<u64, i64> {
             + u64::from_le_bytes(stamp[8..].try_into().unwrap()),
     )
 }
-fn time_arg(img: &Image, addr: u64) -> Result64 {
+pub(super) fn time_arg(img: &Image, addr: u64) -> Result64 {
     img.range(addr, 16, R).ok_or(14)?;
     let ns = read(img, addr + 8)?;
     if ns >= 1_000_000_000 {
@@ -440,6 +457,16 @@ fn wait(img: &mut Image, f: &Frame) -> Result64 {
     }
 }
 
+pub(super) fn check(img: &mut Image, f: &Frame) -> Result64 {
+    if matches!(f.nr, 232 | 281) {
+        let mut probe = *f;
+        probe.r10 = 0;
+        wait(img, &probe)
+    } else {
+        poll(img, f, true)
+    }
+}
+
 pub(super) fn service(img: &mut Image, f: &Frame) -> Option<Result64> {
     Some(match f.nr {
         291 if matches!(f.fd, 0 | 0x80000) && !img.events.present => {
@@ -472,14 +499,14 @@ pub(super) fn service(img: &mut Image, f: &Frame) -> Option<Result64> {
         0 | 1 | 3 | 19 | 20 | 42 | 44..=47 | 52 | 72 if (BASE..BASE + 8).contains(&f.fd) => {
             stream(img, f, (f.fd - BASE) as usize)
         }
-        7 | 271 if f.ptr != 0 => poll(img, f),
-        // A single runnable thread has no other futex waiters to wake.
-        202 if matches!(f.ptr, 1 | 129)
-            && f.fd.is_multiple_of(4)
-            && img.range(f.fd, 4, R).is_some() =>
-        {
-            Ok(0)
-        }
+        7 | 271 if f.ptr != 0 => poll(img, f, false),
+        201 => (|| {
+            let sec = timestamp(0)? / 1_000_000_000;
+            if f.fd != 0 {
+                store(img, f.fd, &sec.to_le_bytes())?;
+            }
+            Ok(sec)
+        })(),
         228 if matches!(f.fd, 0 | 1 | 4..=7) => clock(img, f.fd, f.ptr, false),
         96 => clock(img, 0, f.fd, true),
         63 => {

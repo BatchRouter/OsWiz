@@ -231,10 +231,11 @@ fn run() -> io::Result<()> {
         (None | Some("--shellwiz"), None) => "shellwiz",
         (Some("--shellwiz-gpu"), None) => "shellwiz-gpu",
         (Some("--shellwiz-whp"), None) => "shellwiz-whp",
+        (Some("--kernelwiz-shell"), None) => "kernelwiz-shell",
         (Some("--kernelwiz"), None) => "kernelwiz",
         _ => {
             return Err(io::Error::other(
-                "Usage: vmwiz [--shellwiz | --shellwiz-gpu | --shellwiz-whp | --kernelwiz]",
+                "Usage: vmwiz [--shellwiz | --shellwiz-gpu | --shellwiz-whp | --kernelwiz-shell | --kernelwiz]",
             ));
         }
     };
@@ -296,7 +297,9 @@ fn run() -> io::Result<()> {
         if RegisterClassW(&wc) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let title = if profile == "shellwiz-whp" {
+        let title = if profile == "kernelwiz-shell" {
+            w!("OsWiz  |  ShellWiz preview on KernelWiz  |  WHP  |  Softpipe  |  X11 via WSL 2")
+        } else if profile == "shellwiz-whp" {
             w!("OsWiz  |  ShellWiz on Linux (WSL 2)  |  D3D12  |  KernelWiz guests on WHP")
         } else if profile == "shellwiz-gpu" {
             w!("OsWiz  |  ShellWiz on Linux (WSL 2)  |  D3D12  |  VMWiz")

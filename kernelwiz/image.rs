@@ -3,11 +3,12 @@
 use crate::{BASE, PAGE};
 pub const MACH_BASE: u64 = 0x1_0000_0000;
 pub const SIZE: usize = 512 * PAGE;
-pub const PIE_BASE: u64 = 0x1000_0000;
+pub const PIE_BASE: u64 = 0x2000_0000;
 pub const PIE_SIZE: usize = 64 * 1024 * 1024;
-pub const PAGES: usize = PIE_SIZE / PAGE;
+pub const EXTENDED_SIZE: usize = 416 * 1024 * 1024;
+pub const PAGES: usize = EXTENDED_SIZE / PAGE;
 pub const INTERP_OFFSET: usize = 48 * 1024 * 1024;
-pub const PIE_STACK: usize = PIE_SIZE - 2 * 1024 * 1024;
+const STACK_SIZE: usize = 2 * 1024 * 1024;
 pub const BRIDGE: usize = SIZE - 18 * PAGE;
 pub const LINUX_SP: usize = SIZE - 1024;
 // Static Rust binaries may put large I/O buffers on the initial stack.
@@ -23,6 +24,7 @@ pub enum Kind {
     Mac,
 }
 pub struct Image {
+    capacity: usize,
     pub display: bool,
     pub events: crate::events::Events,
     pub streams: [u8; 8],
@@ -49,8 +51,19 @@ fn name(b: &[u8], i: usize) -> Option<&[u8]> {
     part.get(..part.iter().take(128).position(|v| *v == 0)?)
 }
 impl Image {
+    #[cfg(feature = "desktop")]
+    pub fn probe() -> Self {
+        let mut img = Self::new(Kind::Linux);
+        img.entry = BASE;
+        img.pages.fill(0);
+        img.pages[0] = R | X;
+        img.pages[SIZE / PAGE - 1] = R | W;
+        img
+    }
+
     fn new(kind: Kind) -> Self {
         let mut img = Self {
+            capacity: SIZE,
             display: false,
             streams: [0; 8],
             events: Default::default(),
@@ -72,11 +85,11 @@ impl Image {
         self.base == PIE_BASE
     }
     pub fn capacity(&self) -> usize {
-        if self.pie() { PIE_SIZE } else { SIZE }
+        self.capacity
     }
     pub fn limit(&self) -> usize {
         if self.pie() {
-            PIE_STACK - PAGE
+            self.capacity - STACK_SIZE - PAGE
         } else {
             LINUX_LIMIT
         }
@@ -126,14 +139,15 @@ impl Image {
         Some(())
     }
     pub fn load_pie(b: &[u8], ld: &[u8], mem: &mut [u8]) -> Option<Self> {
-        if mem.len() != PIE_SIZE {
+        if !matches!(mem.len(), PIE_SIZE | EXTENDED_SIZE) {
             return None;
         }
         mem.fill(0);
         let mut img = Self::new(Kind::Linux);
         img.base = PIE_BASE;
         img.pages.fill(0);
-        img.pages[PIE_STACK / PAGE..].fill(R | W);
+        img.capacity = mem.len();
+        img.pages[(mem.len() - STACK_SIZE) / PAGE..mem.len() / PAGE].fill(R | W);
         img.elf(b, mem, PIE_BASE)?;
         img.range(img.entry, 1, R | X)?;
         img.elf(ld, mem, PIE_BASE + INTERP_OFFSET as u64)?;
@@ -273,6 +287,8 @@ impl Image {
                 b"WINIT_UNIX_BACKEND=x11",
                 b"XFILESEARCHPATH=/%N",
                 b"XCOMPOSEFILE=/Compose",
+                b"MALLOC_ARENA_MAX=1",
+                b"RAYON_NUM_THREADS=1",
             ] {
                 words[aux_at - 1] = self.base + cursor as u64;
                 mem.get_mut(cursor..cursor + var.len())?
@@ -318,7 +334,7 @@ impl Image {
             words[1],
             if self.pie() { 25 } else { 0 },
             if self.pie() {
-                PIE_BASE + PIE_SIZE as u64 - 16
+                PIE_BASE + self.capacity as u64 - 16
             } else {
                 0
             },

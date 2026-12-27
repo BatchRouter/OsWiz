@@ -29,7 +29,7 @@ unsafe extern "C" {
     fn enter_child(entry: u64, sp: u64, high: u64) -> u64;
 }
 // The large guest has a disjoint supervisor alias for the PIE backing store.
-const PIE_RAM: *mut u8 = 0x0600_0000 as *mut u8;
+const PIE_RAM: *mut u8 = super::modules::MAP_END as *mut u8;
 fn backing(img: &Image) -> *mut u8 {
     if img.pie() {
         PIE_RAM
@@ -100,12 +100,17 @@ pub fn run_file(module: &'static [u8], command: &[u8], large_ram: bool) -> bool 
         let _ = writeln!(Serial, "MODULE_REJECT insufficient RAM for PIE");
         return false;
     }
-    // SAFETY: the boot module ends below 64 MiB. The dynamic region
-    // at 96..160 MiB is touched only on a sufficiently large guest.
+    // SAFETY: the boot module ends at or below 96 MiB. modules::executable
+    // accepts extended archives only with at least 512 MiB of guest RAM.
     // No other task can be running during the load.
     let ram = unsafe {
         if pie {
-            core::slice::from_raw_parts_mut(PIE_RAM, kernelwiz::image::PIE_SIZE)
+            let capacity = if module.len() > kernelwiz::bootfs::STANDARD_ARCHIVE {
+                kernelwiz::image::EXTENDED_SIZE
+            } else {
+                kernelwiz::image::PIE_SIZE
+            };
+            core::slice::from_raw_parts_mut(PIE_RAM, capacity)
         } else {
             core::slice::from_raw_parts_mut((&raw mut child_ram).cast(), SIZE)
         }
@@ -124,7 +129,7 @@ pub fn run_file(module: &'static [u8], command: &[u8], large_ram: bool) -> bool 
     if image.kind == Kind::Linux {
         image.display = pie && display;
         image.files = files;
-        if pie && !entropy(&mut ram[kernelwiz::image::PIE_SIZE - 16..]) {
+        if pie && !entropy(&mut ram[image.capacity() - 16..]) {
             let _ = writeln!(Serial, "MODULE_REJECT CPU entropy unavailable");
             return false;
         }
@@ -166,7 +171,13 @@ fn execute(image: &mut Image) -> u64 {
     // SAFETY: single CPU, interrupts masked. This mapping is inactive until
     // enter_child reloads CR3. Unmapped holes include the stack guard.
     unsafe {
-        for (i, &prot) in image.pages[..image.capacity() / PAGE].iter().enumerate() {
+        // Every PIE entry is installed in enter_child. Clear unused entries as well.
+        let count = if image.pie() {
+            image.pages.len()
+        } else {
+            SIZE / PAGE
+        };
+        for (i, &prot) in image.pages[..count].iter().enumerate() {
             let mut value = 0;
             if prot != 0 {
                 value = (address + i as u64 * PAGE as u64) | 5;
@@ -240,6 +251,13 @@ pub fn service(f: &mut Frame) -> u64 {
     if img.range(f.rip, 1, X).is_none() {
         return 0x403;
     }
+    if img.display {
+        return linux::threads::dispatch(img, f);
+    }
+    syscall(img, f)
+}
+
+fn syscall(img: &mut Image, f: &mut Frame) -> u64 {
     if img.kind == Kind::Linux {
         if f.nr == 231 {
             return 0x100 | (f.fd & 255);
@@ -295,18 +313,7 @@ pub fn service(f: &mut Frame) -> u64 {
 /// fault, a CPU exception nor an unresponsive task may end the desktop.
 #[cfg(feature = "desktop")]
 pub fn self_test() -> bool {
-    let mut img = Image {
-        display: false,
-        streams: [0; 8],
-        events: Default::default(),
-        files: Default::default(),
-        kind: Kind::Linux,
-        base: kernelwiz::BASE,
-        entry: kernelwiz::BASE,
-        pages: [0; kernelwiz::image::PAGES],
-    };
-    img.pages[0] = R | X;
-    img.pages[511] = R | W;
+    let mut img = Image::probe();
     let tests: [(&str, &[u8], u64); 3] = [
         (
             "shell-memory",

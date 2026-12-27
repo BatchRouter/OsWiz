@@ -31,14 +31,16 @@ map_ram:
     jne map_ram
     # Reserve supervisor aliases for the dynamic image backing store.
     # Only a loader reporting sufficient RAM can activate this range.
-    mov $48, %ecx
-    mov $0x06000083, %eax
+    # 64..96 MiB can hold the tail of a large boot archive. A built-in
+    # desktop replaces those aliases only when no external module exists.
+    mov $32, %ecx
+    mov $0x04000083, %eax
 map_dynamic_ram:
     mov %eax, pd(,%ecx,8)
     movl $0x80000000, pd+4(,%ecx,8)
     add $0x200000, %eax
     inc %ecx
-    cmp $80, %ecx
+    cmp ${pie_start}, %ecx
     jne map_dynamic_ram
     # A supervisor-only aperture at 1 GiB for the VGA PCI BAR.
     mov $video_pd, %eax
@@ -197,10 +199,12 @@ unmap_shell_page:
 
 # A child runs synchronously under a suspended shell syscall. Its page table
 # contains the image, private stack and optional Windows service page only.
-# rdi=entry rsi=stack rdx=1 for 4 GiB Mach-O, 2 for 256 MiB Linux PIE.
+# rdi=entry rsi=stack rdx=1 for 4 GiB Mach-O, 2 for 512 MiB Linux PIE.
 .global enter_child
 enter_child:
     pushq tss+4(%rip)
+    mov pd+256(%rip), %r11
+    mov %r11, saved_shell_page(%rip)
     mov $32, %ecx
 hide_shell:
     andq $-5, pd(,%rcx,8)
@@ -217,12 +221,12 @@ hide_shell:
     mov %rax, pd+16(%rip)
     jmp child_ready
 pie_child:
-    mov $128, %ecx
+    mov ${pie_start}, %ecx
 pie_table:
     mov %rax, pd(,%rcx,8)
     add $4096, %rax
     inc %ecx
-    cmp $160, %ecx
+    cmp ${pie_end}, %ecx
     jne pie_table
     jmp child_ready
 high_child:
@@ -255,17 +259,20 @@ child_ready:
     mov %rdi, %rax
     fxrstor64 saved_fx(%rip)
     popq tss+4(%rip)
+    testq $4, saved_shell_page(%rip)
+    jz clear_pie
     mov $32, %ecx
 restore_shell:
     orq $4, pd(,%rcx,8)
     inc %ecx
     cmp $44, %ecx
     jne restore_shell
-    mov $128, %ecx
+clear_pie:
+    mov ${pie_start}, %ecx
 drop_pie:
     movq $0, pd(,%rcx,8)
     inc %ecx
-    cmp $160, %ecx
+    cmp ${pie_end}, %ecx
     jne drop_pie
     movq $0, pdpt+32(%rip)
     lea pt(%rip), %rcx
@@ -435,9 +442,10 @@ video_pd: .skip 4096
 pt: .skip 4096
 high_pd: .skip 4096
 .global child_pt, child_ram, ticks
-child_pt: .skip 131072
+child_pt: .skip {pt_bytes}
 child_ram: .skip 2097152
 ticks: .skip 8
+.global child_ticks
 child_ticks: .skip 8
 .balign 16
 idt: .skip 14*16
@@ -451,9 +459,10 @@ user_page: .skip 4096
 user_stack: .skip 4096
 tss: .skip 104
 saved_user_sp: .skip 8
+saved_shell_page: .skip 8
 saved_fs: .skip 8
 .balign 16
 saved_fx: .skip 512
 .balign 16
-.skip 262144
+.skip 1572864
 stack_top:

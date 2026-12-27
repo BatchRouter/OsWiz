@@ -8,7 +8,7 @@ On Windows x64, the [hardware-assisted guest profile](docs/whp.md) uses the Wind
 
 [Packaged Linux programs on KernelWiz](docs/packaged.md) covers 20 executable startup checks and the fifth console shortcut. HashWiz CLI reads the boot filesystem directly using the same executable as the Linux package. A [static build](docs/boot-files.md) remains available. The full graphical HashWiz application keeps its existing Linux desktop icon.
 
-The [graphical guest profile](docs/guest-display.md) adds XEyes and XCalc to the hardware desktop. Each original Ubuntu client executes on standalone KernelWiz and displays its interactive window through a private Linux X server. ShellWiz itself reaches GLX in the guest and still requires Linux to display its full UI.
+The [graphical guest profile](docs/guest-display.md) adds XEyes and XCalc to the hardware desktop. Each original Ubuntu client executes on standalone KernelWiz and displays its interactive window through a private Linux X server. In the [separate ShellWiz preview](docs/guest-display.md#shellwiz-on-kernelwiz), the upstream ShellWiz app, Settings UI and Mesa software renderer execute inside KernelWiz. Launch VMWiz with `--kernelwiz-shell` after staging that image. The full session and installed suite still require Linux.
 
 ## Run the standalone kernel lab
 

@@ -12,7 +12,17 @@ mod process;
 mod session;
 use kernelwiz::{Abi, Call, PAGE, elf_text, span};
 
-global_asm!(include_str!("entry.S"), options(att_syntax));
+const HUGE: usize = 2 * 1024 * 1024;
+const PIE_SLOT: usize = kernelwiz::image::PIE_BASE as usize / HUGE;
+const PIE_END: usize = PIE_SLOT + kernelwiz::image::EXTENDED_SIZE / HUGE;
+const _: () = assert!(PIE_END <= 512 && kernelwiz::image::EXTENDED_SIZE.is_multiple_of(HUGE));
+global_asm!(
+    include_str!("entry.S"),
+    pie_start = const PIE_SLOT,
+    pie_end = const PIE_END,
+    pt_bytes = const kernelwiz::image::PAGES * size_of::<u64>(),
+    options(att_syntax)
+);
 
 const LINUX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/linux"));
 const DARWIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/darwin"));
@@ -81,7 +91,8 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     finish(false)
 }
 
-// The first nine words of the saved register frame in entry.S.
+// Complete syscall frame in entry.S. A scheduled thread resumes via sysretq.
+#[derive(Clone, Copy, Default)]
 #[repr(C)]
 struct Frame {
     nr: u64,
@@ -93,6 +104,13 @@ struct Frame {
     r8: u64,
     r9: u64,
     r10: u64,
+    r12: u64,
+    r13: u64,
+    r14: u64,
+    r15: u64,
+    rbp: u64,
+    rbx: u64,
+    rsp: u64,
 }
 
 #[unsafe(no_mangle)]

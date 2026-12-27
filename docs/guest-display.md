@@ -17,11 +17,25 @@ Each client ELF was compared against the corresponding file inside the original 
 
 This is a trusted-program lab. X clients share the nested display and can observe one another. Keep the environment disposable and use only the verified images. There is no general networking, host clipboard or file forwarding through the display device. Linux support is limited to the tested syscall subset. The [X11 protocol](https://www.x.org/releases/current/doc/xproto/x11protocol.html), [Unix socket addressing](https://man7.org/linux/man-pages/man7/unix.7.html), [epoll API](https://man7.org/linux/man-pages/man2/epoll_ctl.2.html) and [mapping rules](https://man7.org/linux/man-pages/man2/mmap.2.html) informed this implementation.
 
-## ShellWiz's current boundary
+## ShellWiz on KernelWiz
 
-The real 0.1.17 candidate previously stopped because it had no display. Its preview now opens three X11 connections, queries RANDR and XKEYBOARD, initializes its event loop and talks to GLX. It exits with code 1 when glutin finds no suitable GL configuration. The regular session also requests a supervisor process, pipes and process creation. The full desktop still needs WSL 2.
+Run the separate preview with `vmwiz.exe --kernelwiz-shell` from the checkout after the steps below. ShellWiz draws its own preview, Start menu and Settings. The Linux server sees an empty Wiz installation. Its only session script reports readiness, observes the window and sleeps. The X server, Openbox and compositor still live in WSL 2. Closing the outer window discards the VM.
 
-The Linux control loaded libGLX_mesa, a roughly 42 MiB Gallium library and a roughly 137 MiB LLVM library. Those two dependencies alone exceed the entire current 48 MiB boot archive and 64 MiB process address window. The [Mesa LLVMpipe documentation](https://docs.mesa3d.org/drivers/llvmpipe.html) explains its runtime code generation. Increasing the boot file limit alone will not provide the necessary memory management, worker scheduling and rendering services. The next comparison should measure a smaller Mesa software configuration and a VM graphics device while keeping ShellWiz unchanged.
+The ShellWiz ELF in this image matched the [0.1.17 candidate](https://github.com/BatchRouter/ShellWiz/actions/runs/52113453225) with SHA256 `ccc5d00d5471ab94d64cf3b7554260500435ba74734fd1ec9d1589f0e11f4ab6`. The launcher compares its bytes to the checked stage before boot. No changes to ShellWiz or its assets were required.
+
+### Renderer and memory
+
+The original GLVND-only image reached GLX but could not select a configuration. The Linux control loaded a 42 MiB Gallium library and a 137 MiB LLVM library. We tested the same preview with Softpipe on Linux, then built the [Mesa Xlib software driver](https://docs.mesa3d.org/xlibdriver.html) with Softpipe only. The stripped library is about 17 MiB. This implements the GLX API in the guest and presents through ordinary X11 calls. CPU rasterization and large pixel transfers make motion slow. Hardware virtualization accelerates the CPU. No GPU device is exposed to the guest.
+
+A 160 MiB application window still failed allocating texture caches. The Linux control grew its heap by about 196 MiB before the first worker. The tested guest archive is 65,720,320 bytes. It uses 512 MiB guest RAM. The loader bounds the archive at 80 MiB, checks its end at or below 96 MiB and places the 416 MiB process backing store above that boundary. The user mapping starts at 512 MiB. The smaller console and X11 images keep their existing RAM profiles. The display watchdog refreshes on successful X11 data transfers. Console watchdog tests retain the shorter fixed timeout.
+
+### Threads and limits
+
+A single CPU schedules up to 48 simultaneous threads cooperatively in the display profile. The [clone](https://man7.org/linux/man-pages/man2/clone.2.html) subset accepts glibc's thread flags after clone3 returns ENOSYS. Each thread has its own saved register frame, FS base, x87/SSE state, signal mask and clear-TID address. The scheduler handles sleep, basic [futex waits and wakes](https://man7.org/linux/man-pages/man2/futex.2.html), polling and thread exit. It switches at blocking calls or after a bounded number of syscalls. It cannot preempt arbitrary user code to schedule another thread. This is a trusted program experiment, with no general fork, process tree, robust futex handling or signal delivery.
+
+The glibc test starts 56 workers in 14 rounds and checks per-thread values, floating point rounding, barrier synchronization, TID clearing, joins, sleep and futex errors against Linux. The interactive test checks rendered desktop pixels, opens the real Settings UI, checks its navigation and tiles, closes it, verifies the restored desktop and requires a successful application and WHP exit. Synthetic Alt+F4 did not reliably close the preview after closing Settings, so the automated test clicks the visible close button.
+
+The default taskbar invocation still reports ENOSYS and the standalone settings command expects an existing taskbar. Full session mode needs the keeper, process creation and IPC. The preview has no installed app catalog, persistent settings, general networking or system service backends. Opening a settings page does not establish that its underlying device works. Use the existing Linux desktop profile for the complete installed suite.
 
 ## Reproduce
 
@@ -45,4 +59,22 @@ python3 tests/packaged.py --qemu "$QEMU" --stage "$REAL_STAGE"
 bash scripts/configure-viewer.sh
 ```
 
-The two display shortcuts appear only in the WHP profile. The software profile retains the original Linux desktop and the five diskless console entries. For the separate experimental ShellWiz preview run `python3 tests/guest_shell.py`. It currently returns a failure with the graphics diagnostic above. Keep the artifacts private.
+The two display shortcuts appear only in the WHP profile. The software profile retains the original Linux desktop and the five diskless console entries.
+
+### Build the Softpipe preview
+
+Use a fresh `out/gui/gl-lab` containing newly built Windows release binaries `whpwiz.exe` and `vmwiz.exe` from their respective locked Cargo manifests under `native/`. The Linux steps use the same `REAL_STAGE` and private `LAB` as above. Supply a local [Mesa source tarball](https://archive.mesa3d.org/mesa-25.2.8.tar.xz). The build script checks the SHA256 from the [upstream release notes](https://docs.mesa3d.org/relnotes/25.2.8.html), disables automatic dependency downloads and never installs a system driver.
+
+Build tools used include GCC, G++, [Meson](https://docs.mesa3d.org/meson.html) 1.8.5, Ninja, Bison, Flex, m4, pkg-config, Mako, PyYAML, packaging, PLY and the Ubuntu development headers for X11, XCB (including RandR), Xext, DRM, zlib, zstd and expat.
+
+```bash
+host=out/gui/gl-lab
+OUT="$host" bash scripts/build.sh
+bash scripts/mesa-softpipe.sh "$MESA_TAR" "$LAB/softpipe"
+python3 scripts/display-module.py shellwiz "$host/x11.tar" --mesa "$LAB/softpipe"
+python3 tests/pthreads.py
+python3 tests/guest_shell.py --out "$LAB/shell-check"
+OUT="$PWD/out/gui" bash scripts/configure-viewer.sh
+```
+
+Open `out/gui/gl-lab/vmwiz.exe --kernelwiz-shell` from Windows in the checkout. The preview uses the existing WSL runtime. Keep the local images and captures private.

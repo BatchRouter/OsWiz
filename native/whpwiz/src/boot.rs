@@ -6,14 +6,21 @@ pub const INFO: usize = 0x9000;
 const TABLE: usize = INFO + 4096;
 const RAM: usize = 32 * 1024 * 1024;
 const LARGE: usize = 192 * 1024 * 1024;
+const EXTENDED: usize = 512 * 1024 * 1024;
+const STANDARD_ARCHIVE: usize = 48 * 1024 * 1024;
 
 pub fn memory_size(app: Option<(&[u8], &str)>) -> usize {
-    if app.is_some_and(|(file, _)| {
-        file.len() > 2 * 1024 * 1024 && file.get(257..263) == Some(b"ustar\0")
-    }) {
-        LARGE
-    } else {
-        RAM
+    match app {
+        Some((file, _)) if file.get(257..263) == Some(b"ustar\0") => {
+            if file.len() > STANDARD_ARCHIVE {
+                EXTENDED
+            } else if file.len() > 2 * 1024 * 1024 {
+                LARGE
+            } else {
+                RAM
+            }
+        }
+        _ => RAM,
     }
 }
 
@@ -56,12 +63,17 @@ pub fn load(ram: &mut [u8], kernel: &[u8], app: Option<(&[u8], &str)>) -> io::Re
         let start = args + 4096;
         if bytes.is_empty()
             || bytes.len()
-                > if size == RAM {
-                    2 * 1024 * 1024
-                } else {
-                    48 * 1024 * 1024
+                > match size {
+                    EXTENDED => 80 * 1024 * 1024,
+                    LARGE => STANDARD_ARCHIVE,
+                    _ => 2 * 1024 * 1024,
                 }
-            || start + bytes.len() > size.min(64 * 1024 * 1024)
+            || start + bytes.len()
+                > if size == EXTENDED {
+                    96 * 1024 * 1024
+                } else {
+                    size.min(64 * 1024 * 1024)
+                }
             || !(1..256).contains(&command.len())
             || !command.bytes().all(|b| (32..=126).contains(&b))
         {
@@ -92,6 +104,10 @@ mod tests {
         assert_eq!(memory_size(Some((&bytes, "x"))), LARGE);
         assert_eq!(memory_size(Some((&bytes[..2048], "x"))), RAM);
         assert_eq!(memory_size(None), RAM);
+        bytes.resize(STANDARD_ARCHIVE, 0);
+        assert_eq!(memory_size(Some((&bytes, "x"))), LARGE);
+        bytes.push(0);
+        assert_eq!(memory_size(Some((&bytes, "x"))), EXTENDED);
     }
 
     #[test]
