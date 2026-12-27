@@ -4,16 +4,23 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import socket
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import warnings
 import zipfile
 
 import macmedia
 
 
+UNIX = os.name == "posix" and hasattr(socket, "AF_UNIX")
+
+
+@unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "IPSW inspection requires POSIX file flags")
 class RestoreMedia(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -80,7 +87,7 @@ class Screen(unittest.TestCase):
             with self.assertRaises(ValueError):
                 macmedia.commands(host, guest, "/tmp/test")
 
-    @unittest.skipUnless(shutil.which("ssh"), "OpenSSH required")
+    @unittest.skipUnless(UNIX and shutil.which("ssh"), "POSIX OpenSSH required")
     def test_openssh_parse_only(self):
         ssh, viewer = macmedia.commands("test@mac.example", "192.168.64.5", "/tmp/test")
         result = subprocess.check_output(["ssh", "-G", *ssh[1:]], text=True)
@@ -88,29 +95,105 @@ class Screen(unittest.TestCase):
         self.assertIn("/tmp/test", result)
         self.assertIn("-SecurityTypes=VncAuth", viewer)
 
+    def test_fragmented_greeting(self):
+        peer = Mock()
+        peer.recv.side_effect = [b"R", b"FB 003.", b"889\n"]
+        macmedia.read_greeting(peer, time.monotonic() + 5)
+        self.assertEqual([call.args[0] for call in peer.recv.call_args_list], [12, 11, 4])
+        peer.send.assert_not_called()
+        peer.sendall.assert_not_called()
+
+    def test_greeting_deadline_does_not_restart(self):
+        peer = Mock()
+        peer.recv.side_effect = [b"R", b"F"]
+        with patch("macmedia.time.monotonic", side_effect=[2, 4, 6]):
+            with self.assertRaises(TimeoutError):
+                macmedia.read_greeting(peer, 5)
+        self.assertEqual([call.args[0] for call in peer.settimeout.call_args_list], [3, 1])
+
+    def test_bad_greeting_or_eof(self):
+        for data in (b"", b"RFB 003", b"RFB 003.008!", b"RFB 004.008\n", b"RFB 003.0x8\n"):
+            with self.subTest(data=data):
+                peer = Mock()
+                peer.recv.side_effect = [data, b""]
+                with self.assertRaises(ValueError):
+                    macmedia.read_greeting(peer, time.monotonic() + 5)
+
+    @unittest.skipUnless(UNIX, "Unix sockets required")
+    def test_socket_failures(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+            sock = Path(folder) / "screen"
+            with self.assertRaisesRegex(ValueError, "Cannot reach"):
+                macmedia.check_screen(sock)
+            with socket.socket(socket.AF_UNIX) as server:
+                server.bind(str(sock))
+                server.listen()
+                with self.assertRaisesRegex(ValueError, "Timed out"):
+                    macmedia.check_screen(sock, timeout=0.1)
+
+    @unittest.skipUnless(UNIX, "Unix sockets required")
     def test_tunnel_lifetime(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             programs = {
-                "ssh": """import socket, sys, time
+                "ssh": r"""import socket, sys, time
 server = socket.socket(socket.AF_UNIX)
 server.bind(sys.argv[-2].split(':')[0])
 server.listen()
-server.accept()
+with server.accept()[0] as probe:
+    probe.settimeout(2)
+    probe.sendall(b'RFB 003.889\n')
+    assert probe.recv(1) == b''
+with server.accept()[0] as viewer:
+    viewer.sendall(b'RFB 003.008\n')
 time.sleep(10)""",
-                "xtigervncviewer": """import socket, sys, pathlib
+                "xtigervncviewer": r"""import socket, sys, pathlib
 client = socket.socket(socket.AF_UNIX)
 client.connect(sys.argv[-1])
+client.settimeout(2)
+assert client.makefile('rb').readline() == b'RFB 003.008\n'
 pathlib.Path(__file__).with_name('socket').write_text(sys.argv[-1])
 sys.exit(7)""",
             }
             for name, program in programs.items():
                 target = root / name
-                target.write_text("#!/usr/bin/env python3\n" + program)
+                target.write_text(f"#!{sys.executable}\n" + program)
                 target.chmod(0o700)
-            with patch.dict(os.environ, PATH=folder + os.pathsep + os.environ["PATH"]):
+            with patch.dict(os.environ, PATH=folder):
                 self.assertEqual(macmedia.view("test@mac.example", "10.1.1.2"), 7)
             self.assertFalse(Path((root / "socket").read_text()).parent.exists())
+
+    @unittest.skipUnless(UNIX, "Unix sockets required")
+    def test_check_command_and_rejected_forward(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ssh = root / "ssh"
+            ssh.write_text(f"#!{sys.executable}\n" + """
+import os, pathlib, socket, sys, time
+path, ip, port = sys.argv[-2].split(':')
+assert (ip, port) == ('10.1.1.2', '5900')
+server = socket.socket(socket.AF_UNIX)
+server.bind(path)
+server.listen()
+pathlib.Path(__file__).with_name('socket').write_text(path)
+with server.accept()[0] as probe:
+    probe.sendall(os.environ['GREETING'].encode())
+time.sleep(10)
+""")
+            ssh.chmod(0o700)
+            with patch.dict(os.environ, PATH=folder, GREETING="RFB 003.008\n"):
+                with patch("builtins.print") as output:
+                    self.assertEqual(macmedia.main(["check", "test@mac.example", "10.1.1.2"]), 0)
+                    self.assertIn("RFB greeting", output.call_args.args[0])
+                self.assertFalse(Path((root / "socket").read_text()).parent.exists())
+                for greeting, reason in [("", "closed"), ("RFB 003.", "closed"),
+                                         ("HTTP/1.1 200", "Expected"), ("RFB 003.abc\n", "Expected")]:
+                    with self.subTest(greeting=greeting):
+                        os.environ["GREETING"] = greeting
+                        with self.assertRaisesRegex(ValueError, reason):
+                            with macmedia.forward_screen("test@mac.example", "10.1.1.2"):
+                                self.fail("Forward published before greeting validation")
+                        self.assertFalse(Path((root / "socket").read_text()).parent.exists())
 
 
 if __name__ == "__main__":

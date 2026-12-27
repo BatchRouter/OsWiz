@@ -67,11 +67,26 @@ to this Linux user. No credentials go in the command. Substitute the host
 login and the current **guest** IP as seen from the host.
 
 ```sh
+# Check guest Screen Sharing without opening a viewer.
+python3 -B media/macos/macmedia.py check operator@mac.example 192.168.64.5
 # Show the viewer inside the KernelWiz desktop. Open the macOS shortcut.
 python3 -B media/boot.py "$ISO" --macos-ssh operator@mac.example 192.168.64.5
 # Or test the Mac display directly on the Linux host.
 python3 -B media/macos/macmedia.py view operator@mac.example 192.168.64.5
 ```
+
+The standalone `check`, `view` and `--macos-ssh` paths all test the specified
+guest on port 5900 through the SSH forward. After the local socket opens,
+the check waits up to five seconds for a complete RFB 3.x greeting. It
+closes that connection without sending a VNC response or password. The
+viewer opens a fresh connection. This verifies reachability at check time.
+It cannot establish guest identity, verify the VNC password or guarantee
+that the guest stays available until you open the shortcut.
+
+If the SSH tunnel fails, verify the Mac host key and key-based login. For
+a timeout, early disconnect or invalid greeting, confirm the guest is awake,
+its private address is current, Screen Sharing is enabled and SSH forwarding
+to the guest is permitted. Rerun `check` before restarting the desktop.
 
 [OpenSSH](https://man.openbsd.org/ssh.1) runs without a shell or configuration
 file, in batch mode with strict host key checking. It forwards a private
@@ -87,8 +102,10 @@ ends the corresponding tunnel and leaves the VM running. Shut it down from macOS
 python3 -B -m unittest discover -s media/macos -v
 ```
 
-The tests use synthetic ZIPs, OpenSSH configuration parsing and a temporary
-socket with simulated clients. On Ubuntu 24.04 under x86-64 WSL2 a separate
+The tests use synthetic ZIPs, OpenSSH configuration parsing and private
+Unix sockets with a simulated SSH forward. They cover fragmented greetings,
+timeouts, early disconnects, invalid replies and a fresh viewer connection.
+On Ubuntu 24.04 under x86-64 WSL2 a separate
 headless TigerVNC 1.13.1 test negotiated RFB 3.8 and selected VncAuth over
 a synthetic Unix socket. The Apple sample source ZIP was correctly rejected
 as restore media. No guest CPU accelerator was used. The inspector parsed the 36,513,175-byte Apple build manifest for VirtualMac2,1 from a real archive. Installation,

@@ -1,4 +1,4 @@
-"""Inspect a user-supplied IPSW or view a running Mac guest through its host."""
+"""Inspect an IPSW or check and view a running Mac guest through its host."""
 import argparse
 from contextlib import contextmanager
 import hashlib
@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import socket
 import stat
 import subprocess
 import tempfile
@@ -81,8 +82,41 @@ def commands(host, guest, sock):
     return ssh, viewer
 
 
+def read_greeting(peer, deadline):
+    # A single absolute deadline bounds slow, fragmented responses too.
+    greeting = bytearray()
+    while len(greeting) < 12:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        peer.settimeout(remaining)
+        part = peer.recv(12 - len(greeting))
+        if not part:
+            raise ValueError("Guest closed before the RFB greeting. Check the IP and Screen Sharing.")
+        greeting.extend(part)
+    # Apple Screen Sharing may advertise a vendor-specific minor version.
+    if not re.fullmatch(rb"RFB 003\.[0-9]{3}\n", greeting):
+        raise ValueError("Expected an RFB 3.x greeting. Check the guest IP and Screen Sharing.")
+
+
+def check_screen(sock, timeout=5):
+    """Read only the server greeting on a disposable connection through SSH."""
+    deadline = time.monotonic() + timeout
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            peer.settimeout(timeout)
+            peer.connect(str(sock))
+            read_greeting(peer, deadline)
+    except (TimeoutError, socket.timeout) as exc:
+        raise ValueError("Timed out waiting for the guest's Screen Sharing greeting.") from exc
+    except OSError as exc:
+        raise ValueError("Cannot reach Screen Sharing through SSH. Check forwarding and the guest IP.") from exc
+
+
 @contextmanager
 def forward_screen(host, guest):
+    if not hasattr(socket, "AF_UNIX") or os.name != "posix":
+        raise ValueError("Run the SSH screen connection on Linux or macOS.")
     with tempfile.TemporaryDirectory(prefix="oswiz-", dir="/tmp") as tmp:
         sock = Path(tmp) / "screen"
         ssh, viewer = commands(host, guest, sock)
@@ -93,6 +127,7 @@ def forward_screen(host, guest):
                     if tunnel.poll() is not None or time.monotonic() >= deadline:
                         raise ValueError("SSH tunnel unavailable. Check the host key and login.")
                     time.sleep(0.05)
+                check_screen(sock)
                 yield sock, viewer
             finally:
                 tunnel.terminate()
@@ -106,19 +141,28 @@ def view(host, guest):
         return subprocess.run(viewer, env=env).returncode
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     check = sub.add_parser("inspect")
     check.add_argument("image", type=Path)
     check.add_argument("--sha256")
-    show = sub.add_parser("view")
-    show.add_argument("host", metavar="USER@MAC")
-    show.add_argument("guest", metavar="GUEST_IPV4")
-    args = parser.parse_args()
+    for action in ("check", "view"):
+        show = sub.add_parser(action)
+        show.add_argument("host", metavar="USER@MAC")
+        show.add_argument("guest", metavar="GUEST_IPV4")
+    args = parser.parse_args(argv)
     try:
+        if args.action == "check":
+            with forward_screen(args.host, args.guest):
+                print("Received the guest's RFB greeting through SSH. VNC login was not tested.")
+            return 0
         if args.action == "view":
-            raise SystemExit(view(args.host, args.guest))
+            return view(args.host, args.guest)
         print(json.dumps(inspect(args.image, args.sha256), sort_keys=True))
     except (OSError, ValueError) as error:
         parser.error(str(error))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
