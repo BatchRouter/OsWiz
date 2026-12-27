@@ -8,7 +8,7 @@ KernelWiz is the first kernel in every test here. One disposable QEMU TCG machin
 |---|---|---|---|
 | 5 | Ubuntu Linux 6.8.0-163, 256 MiB | A separate boot of the same kernel and initramfs, 256 MiB | Two PID 1 processes, eight worker requests, eight checked answers and two ordered exits |
 | 6 | Same small Linux guest | Local OVMF firmware with 256 MiB of RAM | Linux requests the firmware run, receives its observed first write address and finishes |
-| 7 | Desktop Linux with 1,472 MiB | Local OVMF firmware with 64 MiB | Linux submits its first frame, KernelWiz runs firmware to CPU discovery, then the original Linux guest resumes and maps upstream ShellWiz Desktop and Taskbar |
+| 7 | Desktop Linux with 1,472 MiB | Local OVMF firmware with 64 MiB | Linux submits its first frame, KernelWiz runs firmware into DXE, then the original Linux guest resumes and maps upstream ShellWiz Desktop and Taskbar |
 
 Mode 5 passed on Linux QEMU 8.2.2 and Windows QEMU 11.2.0. Modes 6 and 7 use the Windows 11.2.0 TCG build. The older Linux build failed the nonpaged reset-vector checkpoint. The firmware launchers require the tested version family and verify the actual guest milestones. A version match alone proves nothing.
 
@@ -16,7 +16,7 @@ The interactive desktop previously stopped after two million I/O exits, even dur
 
 ## Reproduce the serial lab
 
-Use only the trusted local fixtures described in the [monitor guide](monitor-lab.md). The launchers attach no disk, NIC or shared host folder. Run the builds on x86-64 Linux, then invoke the Python launchers on a host with a suitable QEMU build. Set `KERNEL` to the trusted Linux bzImage and `QEMU` to the QEMU executable. The Windows host can use the same files copied locally. The default monitor and initramfs paths are under `out`. No operating system or firmware download runs here.
+Use only the trusted local fixtures described in the [monitor guide](monitor-lab.md). The launchers have no writable disk, NIC or shared host folder. The optional DVD check attaches a read-only optical slice. Run the builds on x86-64 Linux, then invoke the Python launchers on a host with a suitable QEMU build. Set `KERNEL` to the trusted Linux bzImage and `QEMU` to the QEMU executable. The Windows host can use the same files copied locally. The default monitor and initramfs paths are under `out`. No operating system or firmware download runs here.
 
 ```sh
 bash scripts/build-linux.sh
@@ -34,7 +34,7 @@ PID 1 requests temporary access to four virtual 32-bit I/O ports. These identify
 
 ## Run the desktop discovery CD
 
-Use the real compressed desktop archive from the [desktop media build](../media/README.md) as `DESKTOP_INITRD`. Build a new private image. The normal desktop and the Windows Setup companion use their own profiles. This CD has no Windows or macOS installer.
+Use the real compressed desktop archive from the [desktop media build](../media/README.md) as `DESKTOP_INITRD`. Build a new private image. The normal desktop and the Windows Setup companion use their own profiles. The following commands build the small base without installers. The [DVD instructions](firmware-dvd.md) describe adding local media.
 
 ```sh
 UEFI_PROBE=1 bash media/build-kernel.sh
@@ -49,8 +49,9 @@ Omit `--check` to show the VM. The first frame invokes the firmware slot once. T
 ## Where the firmware stops
 
 1. Enter the original x86 reset vector at `F000:FFF0`. Keep DRAM absent until a nested page fault proves the 32-bit transition and a write at `0x80b000`. Map the bounded second-slot DRAM and retry the instruction.
-2. Check 64-bit mode, paging and CR3. Supply the observed i440FX and power-management PCI fields, PIC masks, a scratch page for early APIC registers and selected CMOS bytes. The APIC page has no interrupt delivery or running timer.
-3. Answer the early [firmware configuration reads](https://www.qemu.org/docs/master/specs/fw_cfg.html) for the signature, revision, empty file directory and one CPU. Only the exact short byte-input operations on the checked firmware stack are supported.
-4. Observe the [PIIX CPU enumeration interface](https://www.qemu.org/docs/master/specs/acpi_cpu_hotplug.html) identify CPU zero and probe selector one. Stop on its command-data read. The exploratory run continuing beyond this read timed out. Its cause is still open. Unexpected I/O, wrong register state and missing, duplicated or reordered events fail the probe.
+2. Check 64-bit mode, paging and CR3. Supply the observed Q35 MCH and ICH9 PCI fields, PIC masks, a scratch page for early APIC registers and selected CMOS bytes. The APIC page has no interrupt delivery or running timer.
+3. Answer early [firmware configuration reads](https://www.qemu.org/docs/master/specs/fw_cfg.html) for the signature, revision, empty file directory and one CPU. Only the exact short byte-input operations on checked identity mappings are supported.
+4. Observe the [CPU enumeration interface](https://www.qemu.org/docs/master/specs/acpi_cpu_hotplug.html) identify CPU zero and probe selector one. Protect the top 8 MiB from ordinary guest accesses, report an absent TPM and provide the two PCIe configuration pages used during discovery.
+5. Find the system table in slot two and verify the CRCs of the debug pointer and three linked tables. Stop before answering the first SMI enable register read. If requested, KernelWiz now inspects a read-only Windows optical slice. Resume the original Linux slot.
 
-The next milestone is a reproducible trace beyond CPU enumeration with accurate interrupt and timer behavior. Other gaps include SMM, persistent flash, ACPI tables, block and display devices, a TPM, OS boot services and preemptive scheduling. Only the separate [Windows Setup preview](../media/windows/README.md) reached the Windows installer. macOS restore, login and window integration still require a separately verified [Apple host](../media/macos/host/README.md).
+See the [firmware and DVD lab](firmware-dvd.md) for the evidence and remaining work. Only the separate [Windows Setup preview](../media/windows/README.md) reached the Windows installer. macOS restore, login and window integration still require a separately verified [Apple host](../media/macos/host/README.md).

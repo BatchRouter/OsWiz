@@ -58,6 +58,32 @@ def module(kernelwiz, linux, initrd, smoke):
     return first, struct.pack("<7sBII", b"OSWIZL2", 1 if smoke else 4, n, r) + bz + data
 
 
+def base_probe(kernel, guest):
+    """Preserve the profile of an independently pinned desktop base."""
+    from uefi import FIRMWARE
+    if kernel.stat().st_size > 2 << 20 or guest.stat().st_size > 320 << 20:
+        raise ValueError("Base payload exceeds media profile")
+    first = kernel.read_bytes()
+    if b"KW_DISPLAY_FRAME" not in first:
+        raise ValueError("Expected a KernelWiz display monitor")
+    probe = b"KW_DESKTOP_UEFI_START" in first
+    with guest.open("rb") as stream:
+        header = stream.read(16)
+        if len(header) != 16 or header[:8] != (b"OSWIZL2\x07" if probe else b"OSWIZL2\x04"):
+            raise ValueError("Base desktop kernel and guest profiles disagree")
+        n, r = struct.unpack_from("<II", header, 8)
+        if n < 4096 or r < 110:
+            raise ValueError("Invalid base guest sizes")
+        stream.seek(16 + n + r)
+        if probe:
+            for name, length, expected in FIRMWARE:
+                if hashlib.sha256(stream.read(length)).hexdigest() != expected:
+                    raise ValueError(f"Unexpected embedded firmware for {name}")
+        if stream.tell() != guest.stat().st_size:
+            raise ValueError("Base payload length mismatch")
+    return probe
+
+
 def attach(src, out, expected, inspector=None):
     if not expected or not re.fullmatch("[0-9a-fA-F]{64}", expected):
         raise ValueError("Supply the expected SHA-256 for each optional OS image")
@@ -91,8 +117,8 @@ def bootloader(root, work, grub):
 
 def build(args):
     probe = getattr(args, "uefi_probe", None)
-    if probe and (args.base_iso or args.smoke or args.windows_iso or args.macos_image):
-        raise ValueError("The firmware test uses a dedicated desktop-only image")
+    if probe and (args.base_iso or args.smoke):
+        raise ValueError("The firmware test requires the special KernelWiz build and a desktop guest")
     iso = args.output.absolute()
     if iso.exists() or iso.is_symlink() or iso.suffix.lower() != ".iso":
         raise ValueError("Use a new output file with .iso extension")
@@ -114,11 +140,7 @@ def build(args):
                 subprocess.run(["xorriso", "-osirrox", "on", "-indev", args.base_iso,
                                 "-extract", "/boot/" + name, dest], check=True)
                 regular(dest)
-            with (root / "boot/guest.bin").open("rb") as stream:
-                if stream.read(8) != b"OSWIZL2\x04":
-                    raise ValueError("Expected a KernelWiz desktop payload")
-            if b"KW_DISPLAY_FRAME" not in (root / "boot/kernel.bin").read_bytes():
-                raise ValueError("Expected a KernelWiz display monitor")
+            probe = base_probe(root / "boot/kernel.bin", root / "boot/guest.bin")
         else:
             if not all((args.kernelwiz, args.linux, args.initrd)) or args.base_sha256:
                 raise ValueError("Supply --kernelwiz, --linux and --initrd or a verified base ISO")

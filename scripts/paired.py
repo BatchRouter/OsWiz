@@ -7,6 +7,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "media"))
+import optical_probe
 from uefi import firmware, require_backend
 
 if __package__:
@@ -29,16 +30,21 @@ def pack(kernel, initrd, folder=None):
     return data
 
 
-def markers(uefi):
+def markers(uefi, optical=None):
     start = [nested.IO_OK.decode(), nested.GUARD_OK.decode(), START, *READY]
     if uefi:
         return start + [
             "KW_OVMF_RESET slot=2 cs=f000 rip=fff0 bytes=4194304",
             "KW_OVMF_PROTECTED first_write=0x80b000",
             "KW_OVMF_LONG cr3=0x800000",
-            "KW_OVMF_PLATFORM pci=0x1237 pic=masked apic=0xfee000f0",
+            "KW_OVMF_PLATFORM pci=0x29c0 pic=masked apic=0xfee000f0",
             "KW_OVMF_CONFIG signature=QEMU revision=1 files=0 cpus=1",
             "KW_OVMF_CPU present=0 next_selector=1",
+            "KW_OVMF_TSEG mib=8 npt=absent",
+            "KW_OVMF_TPM absent=1",
+            "KW_OVMF_ECAM base=0xe0000000 access=read-only",
+            "KW_OVMF_DXE crc=system,boot,runtime tables=6 stop=smi-enable-read",
+            *([optical] if optical else []),
             "OSWIZ_FIRMWARE_OK slot=1 first_write=0x80b000",
             "OSWIZ_DONE", "KW_OVMF_OK linux_resumed=1",
         ]
@@ -50,13 +56,13 @@ def markers(uefi):
     return start + READY + words + end + ["KW_PAIR_OK guests=2 rounds=8"]
 
 
-def validate(output, status, uefi):
+def validate(output, status, uefi, optical=None):
     if status != 33 or any(word in output for word in
                           ("PANIC", "Kernel panic", "OSWIZ_FAIL", "BUG:", "Oops:", "SVM_REJECT")):
         raise RuntimeError(f"Failed guest or unexpected QEMU status {status}")
     transcript = [line for line in output.splitlines() if
-                  line.startswith(("SVM_IO_", "SVM_GUARD_", "OSWIZ_", "KW_PAIR_", "KW_OVMF_"))]
-    expected = markers(uefi)
+                  line.startswith(("SVM_IO_", "SVM_GUARD_", "OSWIZ_", "KW_PAIR_", "KW_OVMF_", "KW_OPTICAL_"))]
+    expected = markers(uefi, optical)
     if transcript != expected:
         for i, marker in enumerate(expected):
             if i >= len(transcript) or transcript[i] != marker:
@@ -72,6 +78,7 @@ def main():
     parser.add_argument("--initrd", type=Path, default=out / "oswiz.cpio")
     parser.add_argument("--monitor", type=Path, default=out / "monitor/kernelwiz-svm.bin")
     parser.add_argument("--ovmf", type=Path)
+    optical_probe.options(parser)
     args = parser.parse_args()
     uefi = args.mode == "firmware"
     if uefi != bool(args.ovmf):
@@ -83,6 +90,7 @@ def main():
     print(version.splitlines()[0], "accelerator=TCG", flush=True)
     if uefi:
         require_backend(version)
+    extra, optical = optical_probe.prepare(args, uefi)
     with tempfile.TemporaryDirectory(prefix="oswiz-pair-") as directory:
         payload = Path(directory) / "boot.bin"
         payload.write_bytes(pack(args.kernel, args.initrd, args.ovmf))
@@ -90,11 +98,11 @@ def main():
             nested.check(nested.machine(qemu, args.monitor, payload, nested.CPU + ",xsave=on"),
                          [nested.GUARD_OK, b"KW_PAIR_REJECT require=xsave-off,two-asids"], 35)
             return
-        result = subprocess.run(nested.machine(qemu, args.monitor, payload, CPU), timeout=180,
+        result = subprocess.run(nested.machine(qemu, args.monitor, payload, CPU) + extra, timeout=180,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         output = result.stdout.decode(errors="replace").replace("\r", "")
         print(output, end="", flush=True)
-        validate(output, result.returncode, uefi)
+        validate(output, result.returncode, uefi, optical)
         print("Verified ordered guest events and clean QEMU exit.")
 
 

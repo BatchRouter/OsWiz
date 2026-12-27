@@ -22,6 +22,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
+          bash media/macos/host/test.sh
           bash media/macos/host/build.sh "$RUNNER_TEMP/mac-host"
           bin="$RUNNER_TEMP/mac-host/oswiz-mac"
           codesign --verify --strict "$bin"

@@ -6,6 +6,10 @@ desktop through the [Linux viewer](../README.md#open-the-linux-window).
 The Mac's native window works independently of that network path. This
 tool creates its own bundle, separate from Apple's sample app.
 
+For a combined OsWiz ISO, [import and verify the IPSW](IMPORT.md) using
+the standalone Swift importer on the Mac. It reads a local file directly.
+Use the resulting IPSW with the host below.
+
 ## Build and run on the Mac
 
 Use a regular user's graphical login on macOS 14 or later with Xcode 15 or

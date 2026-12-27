@@ -14,7 +14,7 @@ PY
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 if command -v swiftc >/dev/null; then
-    swiftc -frontend -parse -swift-version 5 Portable.swift Bundle.swift Host.swift
+    swiftc -frontend -parse -swift-version 5 Portable.swift Bundle.swift Host.swift Import.swift ImportTests.swift
     swiftc -swift-version 5 -parse-as-library -module-cache-path "$scratch/modules" \
         Portable.swift PortableTests.swift -o "$scratch/portable-tests"
     "$scratch/portable-tests"
@@ -36,6 +36,10 @@ if [[ $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
     exit 0
 fi
 
+xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library Import.swift -o "$scratch/oswiz-import"
+xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -D IMPORT_TESTS \
+    Import.swift ImportTests.swift -o "$scratch/import-tests"
+"$scratch/import-tests"
 bash build.sh "$scratch/bin"
 bin="$scratch/bin/oswiz-mac"
 expect_failure() {

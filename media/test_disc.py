@@ -114,7 +114,9 @@ class DiscTest(unittest.TestCase):
 
     def test_archive_cannot_cross_the_dvd_boundary(self):
         with Disc(self.iso) as cd, Archive(cd.stream, cd.locate("windows/setup.iso")) as archive:
+            pos = cd.stream.tell()
             self.assertEqual(archive.read(1), b"a")
+            self.assertEqual(cd.stream.tell(), pos)
             self.assertEqual(archive.seek(-3, 2), 4093)
             self.assertEqual(archive.read(200), b"bbb")
             self.assertEqual(archive.read(), b"")
@@ -138,12 +140,58 @@ class DiscTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             record(bad, 18 * SECTOR)
 
-    def test_truncation_and_symlink(self):
+    def test_symlink(self):
         link = self.root / "link"
-        link.symlink_to(self.iso)
+        try:
+            link.symlink_to(self.iso)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("Windows user cannot create a test symlink")
+            raise
         with self.assertRaises(ValueError):
             Disc(link)
+
+    def test_truncation(self):
         with self.iso.open("r+b") as stream:
             stream.truncate(21 * SECTOR)
         with self.assertRaises(ValueError):
             Disc(self.iso)
+
+    def test_firmware_profile_requires_explicit_reader(self):
+        image = bytearray(self.iso.read_bytes())
+        key = b'"profile": "ShellWiz"'
+        new = b'"profile": "ShellWiz-UEFI-probe"'
+        data = bytes(image[21*SECTOR:22*SECTOR]).rstrip(b"\x00").replace(key, new)
+        image[21*SECTOR:21*SECTOR+len(data)] = data
+        start = image.index(b"MANIFEST.JSON;1") - 33
+        image[start+10:start+18] = dual(len(data))
+        self.iso.write_bytes(image)
+        with self.assertRaises(ValueError):
+            Disc(self.iso)
+        with Disc(self.iso, allow_probe=True) as cd:
+            self.assertEqual(cd.section("windows/setup.iso")[1], self.sha)
+
+    def test_optical_slice_and_loader_guard(self):
+        from types import SimpleNamespace
+        import optical_probe
+        args = SimpleNamespace(optical_iso=None, loader_sha256=None)
+        self.assertEqual(optical_probe.prepare(args, False), ([], None))
+        args.optical_iso = self.iso
+        with self.assertRaises(ValueError):
+            optical_probe.prepare(args, True)
+        args.loader_sha256 = "a" * 64
+        with self.assertRaises(ValueError):
+            optical_probe.prepare(args, False)
+        report = dict(catalog_lba=1, efi_lba=2, bytes=123, fat_bytes=4096,
+                      crc32="1234abcd", sha256="a" * 64)
+        with patch("windows.optical.inventory", return_value=report):
+            cmd, expected = optical_probe.prepare(args, True)
+            self.assertEqual(expected, "KW_OPTICAL_OK catalog=1 lba=2 bytes=123 crc32=1234abcd")
+            drive = json.loads(cmd[cmd.index("-blockdev") + 1])
+            self.assertEqual((drive["offset"], drive["size"]), (25 * SECTOR, 2 * SECTOR))
+            self.assertTrue(drive["read-only"] and drive["file"]["read-only"])
+            self.assertIn("ide-cd,drive=kwdvd,bus=ide.1,unit=1", cmd)
+            self.assertIn("name=opt/oswiz/cdprobe,string=OSWIZDVD", cmd)
+            args.loader_sha256 = "b" * 64
+            with self.assertRaises(ValueError):
+                optical_probe.prepare(args, True)

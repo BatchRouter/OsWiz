@@ -52,3 +52,13 @@ class PairedTests(unittest.TestCase):
                 module = paired.pack(kernel, initrd, root)
                 self.assertEqual(module[:8], b"OSWIZL2\x06")
                 self.assertEqual(module[8:], pair[8:] + b"test")
+
+    def test_optical_read_is_opt_in_and_checked(self):
+        marker = "KW_OPTICAL_OK catalog=1 lba=2 bytes=3 crc32=abcdef12"
+        valid = "\n".join(paired.markers(True, marker))
+        paired.validate(valid, 33, True, marker)
+        with self.assertRaises(RuntimeError):
+            paired.validate(valid, 33, True)
+        for bad in ("", "KW_OPTICAL_REJECT", marker * 2, marker + "\n" + marker, marker + "0"):
+            with self.assertRaises(RuntimeError):
+                paired.validate(valid.replace(marker, bad), 33, True, marker)

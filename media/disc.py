@@ -70,7 +70,7 @@ def unique(pairs):
 class Archive(io.RawIOBase):
     """Seek inside a single embedded IPSW without allocating another full image."""
     def __init__(self, stream, region):
-        self.fd = stream.fileno()
+        self.stream = stream
         self.region = region
         self.pos = 0
 
@@ -99,7 +99,18 @@ class Archive(io.RawIOBase):
             raise ValueError("Oversized ZIP directory or manifest")
         if not count:
             return b""
-        data = os.pread(self.fd, count, self.region.start + self.pos)
+        offset = self.region.start + self.pos
+        if hasattr(os, "pread"):
+            data = os.pread(self.stream.fileno(), count, offset)
+        else:
+            # Windows lacks pread. The inspector owns this one stream for
+            # the entire synchronous manifest read. Keep its cursor intact.
+            saved = self.stream.tell()
+            try:
+                self.stream.seek(offset)
+                data = self.stream.read(count)
+            finally:
+                self.stream.seek(saved)
         if len(data) != count:
             raise ValueError("Incomplete embedded archive")
         self.pos += count
@@ -107,15 +118,16 @@ class Archive(io.RawIOBase):
 
 
 class Disc:
-    def __init__(self, path):
+    def __init__(self, path, *, allow_probe=False):
         self.path = Path(path).absolute()
-        if not stat.S_ISREG(self.path.lstat().st_mode):
+        before = self.path.lstat()
+        if not stat.S_ISREG(before.st_mode):
             raise ValueError("Use a regular OsWiz ISO file")
-        fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        fd = os.open(self.path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
         self.stream = os.fdopen(fd, "rb")
         try:
             self.identity = os.fstat(fd)
-            if not stat.S_ISREG(self.identity.st_mode):
+            if not stat.S_ISREG(self.identity.st_mode) or not os.path.samestat(before, self.identity):
                 raise ValueError("Expected an optical image file")
             pvd = self.read(Extent(16 * SECTOR, SECTOR), SECTOR)
             if (pvd[:7] != b"\x01CD001\x01" or pvd[40:72].rstrip() != b"OSWIZ"
@@ -127,9 +139,10 @@ class Disc:
             _, self.root = record(pvd[156:156 + pvd[156]], self.limit)
             manifest = self.read(self.locate("manifest.json"), MAX_MANIFEST)
             self.meta = json.loads(manifest, object_pairs_hook=unique)
+            profiles = ("ShellWiz", "ShellWiz-UEFI-probe") if allow_probe else ("ShellWiz",)
             if (not isinstance(self.meta, dict) or self.meta.get("format") != 1
                     or self.meta.get("boot") != ["GRUB BIOS", "KernelWiz", "Linux"]
-                    or self.meta.get("profile") != "ShellWiz" or not isinstance(self.meta.get("files"), dict)):
+                    or self.meta.get("profile") not in profiles or not isinstance(self.meta.get("files"), dict)):
                 raise ValueError("Expected an OsWiz desktop manifest")
         except BaseException:
             self.stream.close()
@@ -253,7 +266,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        with Disc(args.iso) as cd:
+        with Disc(args.iso, allow_probe=True) as cd:
             name = "macos/restore.ipsw"
             if args.verify:
                 required = ["boot/kernel.bin", "boot/guest.bin", "boot/grub/grub.cfg"]

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 
+import optical_probe
 from relay import forward, private
 
 CPU = "max,svm=on,npt=on,la57=off,xsave=off"
@@ -26,7 +27,7 @@ def machine(qemu, iso, link=None, headless=False, mac_link=None):
            "-device", "virtio-tablet-pci,disable-legacy=on",
            "-device", "isa-debug-exit,iobase=0xf4,iosize=4",
            "-boot", "order=d,strict=on", "-drive",
-           "media=cdrom,format=raw,readonly=on,file=" + str(iso.absolute()).replace(",", ",,")]
+           "if=ide,index=0,media=cdrom,format=raw,readonly=on,file=" + str(iso.absolute()).replace(",", ",,")]
     if headless:
         cmd.extend(["-display", "none"])
     for name, addr, path in (("windows", 10, link), ("macos", 11, mac_link)):
@@ -45,17 +46,22 @@ HANDOFF = [
     "KW_OVMF_RESET slot=2 cs=f000 rip=fff0 bytes=4194304",
     "KW_OVMF_PROTECTED first_write=0x80b000",
     "KW_OVMF_LONG cr3=0x800000",
-    "KW_OVMF_PLATFORM pci=0x1237 pic=masked apic=0xfee000f0",
+    "KW_OVMF_PLATFORM pci=0x29c0 pic=masked apic=0xfee000f0",
     "KW_OVMF_CONFIG signature=QEMU revision=1 files=0 cpus=1",
     "KW_OVMF_CPU present=0 next_selector=1",
+    "KW_OVMF_TSEG mib=8 npt=absent",
+    "KW_OVMF_TPM absent=1",
+    "KW_OVMF_ECAM base=0xe0000000 access=read-only",
+    "KW_OVMF_DXE crc=system,boot,runtime tables=6 stop=smi-enable-read",
     "KW_DESKTOP_UEFI_RESUME",
 ]
 
 
-def verify(lines, probe=False):
+def verify(lines, probe=False, optical=None):
     if probe:
-        handoff = [line for line in lines if line.startswith(("KW_DISPLAY_FRAME", "KW_OVMF_", "KW_DESKTOP_UEFI"))]
-        if handoff != HANDOFF:
+        handoff = [line for line in lines if line.startswith(("KW_DISPLAY_FRAME", "KW_OVMF_", "KW_OPTICAL_", "KW_DESKTOP_UEFI"))]
+        expected = HANDOFF[:-1] + ([optical] if optical else []) + HANDOFF[-1:]
+        if handoff != expected:
             raise RuntimeError("Unexpected or incomplete firmware handoff")
         desktop = next((i for i, line in enumerate(lines) if "KWL_MAPPED ShellWiz Desktop" in line), -1)
         if lines.index(HANDOFF[-1]) >= desktop:
@@ -82,7 +88,8 @@ def attach(vm, name, link, display, preview, failures):
                 vm.terminate()
 
 
-def run(iso, display=None, check=False, mac=None, setup=None, probe=False):
+def run(iso, display=None, check=False, mac=None, setup=None, probe=False, dvd=((), None)):
+    extra, optical = dvd
     if probe:
         if display or mac or setup:
             raise ValueError("The UEFI discovery lab has no companion guests")
@@ -107,6 +114,7 @@ def run(iso, display=None, check=False, mac=None, setup=None, probe=False):
         links = {key: folder / key if value else None for key, value in sources.items()}
         command = machine(os.environ.get("QEMU", "qemu-system-x86_64"), iso, links["windows"],
                           check, links["macos"])
+        command.extend(extra)
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT) as vm:
             timeout = threading.Timer(420, vm.kill) if check else None
@@ -124,10 +132,11 @@ def run(iso, display=None, check=False, mac=None, setup=None, probe=False):
                     if any(m in line for m in ("KW_DISPLAY_INVALID", "KWL_DESKTOP_FAIL",
                                                "KERNELWIZ_PANIC", "Kernel panic", "SVM_REJECT")):
                         raise RuntimeError("Guest failed during startup")
-                    if check and "KWL_DESKTOP_DONE" in line:
-                        verify(lines, probe)
-                        print("Verified the KernelWiz boot order, display, desktop and taskbar.")
-                        return
+                    if (check or probe) and "KWL_DESKTOP_DONE" in line:
+                        verify(lines, probe, optical)
+                        print("Verified the KernelWiz boot order, display, desktop and taskbar.", flush=True)
+                        if check:
+                            return
                     if preview and line == "KWL_DESKTOP_INIT":
                         if not any("SVM_LINUX_ENTER" in x for x in lines):
                             raise RuntimeError("Windows preview requested before KernelWiz handoff")
@@ -174,6 +183,7 @@ if __name__ == "__main__":
     parser.add_argument("--windows-sha256", help="Expected digest of the original Windows ISO")
     parser.add_argument("--ovmf", type=Path, help="Directory holding the OVMF firmware pair")
     parser.add_argument("--uefi-probe", action="store_true", help="Require the two-slot desktop firmware probe")
+    optical_probe.options(parser)
     args = parser.parse_args()
     if args.uefi_probe and (args.macos_ssh or args.windows_socket or args.setup_preview or args.macos_socket):
         parser.error("Use --uefi-probe alone or with --check")
@@ -182,6 +192,7 @@ if __name__ == "__main__":
     if os.name == "posix":
         os.umask(0o077)
     try:
+        dvd = optical_probe.prepare(args, args.uefi_probe)
         config = (args.windows_sha256, args.ovmf) if args.setup_preview else None
         if args.macos_ssh:
             if sys.platform != "linux" or args.check:
@@ -190,6 +201,6 @@ if __name__ == "__main__":
             with forward_screen(*args.macos_ssh) as (sock, _):
                 run(args.iso, args.windows_socket, False, sock, config)
         else:
-            run(args.iso, args.windows_socket, args.check, args.macos_socket, config, args.uefi_probe)
+            run(args.iso, args.windows_socket, args.check, args.macos_socket, config, args.uefi_probe, dvd)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))

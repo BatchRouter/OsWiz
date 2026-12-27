@@ -1,0 +1,155 @@
+//! One-sector PIO reads in the explicit, single-CPU QEMU TCG lab profile.
+//! L1 owns the secondary IDE channel while this runs. Only ide.1 unit 1
+//! receives commands. No DMA, device-control writes, resets or guest CDBs.
+
+use crate::{input, output};
+use core::arch::asm;
+
+const DATA: u16 = 0x170;
+const FEATURE_ERROR: u16 = 0x171;
+const REASON: u16 = 0x172;
+const COUNT_LOW: u16 = 0x174;
+const COUNT_HIGH: u16 = 0x175;
+const SELECT: u16 = 0x176;
+const COMMAND_STATUS: u16 = 0x177;
+const ALT_STATUS: u16 = 0x376;
+const BUSY: u8 = 0x80;
+const FAULT: u8 = 0x20;
+const DRQ: u8 = 8;
+const ERR: u8 = 1;
+
+fn select_file(key: u16) {
+    // SAFETY: this is L1's emulated PIO fw_cfg device in the lab profile.
+    // The guest firmware uses a separate software-backed configuration.
+    unsafe {
+        asm!("out dx, ax", in("dx") 0x510u16, in("ax") key, options(nomem, nostack));
+    }
+}
+
+fn bytes<const N: usize>() -> [u8; N] {
+    core::array::from_fn(|_| input(0x511))
+}
+
+/// The ordinary firmware lab never selects or commands a DVD.
+pub(super) fn enabled() -> bool {
+    select_file(0);
+    if bytes::<4>() != *b"QEMU" {
+        return false;
+    }
+    select_file(0x19);
+    let count = u32::from_be_bytes(bytes());
+    if count > 512 {
+        return false;
+    }
+    for _ in 0..count {
+        let size = u32::from_be_bytes(bytes());
+        let key = u16::from_be_bytes(bytes());
+        let reserved = u16::from_be_bytes(bytes());
+        let name = bytes::<56>();
+        if name.starts_with(b"opt/oswiz/cdprobe\0")
+            && (0x20..0x4000).contains(&key)
+            && reserved == 0
+            && size == 8
+        {
+            select_file(key);
+            return bytes::<8>() == *b"OSWIZDVD";
+        }
+    }
+    false
+}
+
+fn settled() -> Option<u8> {
+    // Alternate status leaves the device interrupt latch alone. Allow for
+    // the drive-select/command delay, then bound a stalled device's wait.
+    for _ in 0..4 {
+        input(ALT_STATUS);
+    }
+    // Host file I/O can be delayed by WSL file sharing. Keep the wait
+    // finite without rejecting a healthy drive during a short stall.
+    for _ in 0..5_000_000 {
+        let status = input(ALT_STATUS);
+        if status == 0xff {
+            return None;
+        }
+        if status & BUSY == 0 {
+            return Some(status);
+        }
+    }
+    None
+}
+
+fn phase(reason: u8, drq: u8) -> bool {
+    if settled().is_none() {
+        return false;
+    }
+    // Acknowledge only the selected slave's completed phase. The low three
+    // reason bits encode C/D, I/O and REL (overlapped operation is forbidden).
+    let status = input(COMMAND_STATUS);
+    status & (BUSY | FAULT | DRQ | ERR) == drq && input(REASON) & 7 == reason
+}
+
+fn packet(cdb: [u8; 12], destination: &mut [u8]) -> bool {
+    let [low, high] = (destination.len() as u16).to_le_bytes();
+    output(FEATURE_ERROR, 0); // PIO, no overlap
+    output(COUNT_LOW, low);
+    output(COUNT_HIGH, high);
+    output(COMMAND_STATUS, 0xa0); // ATA PACKET
+    if !phase(1, DRQ) {
+        return false;
+    }
+    for pair in cdb.as_chunks::<2>().0 {
+        let word = u16::from_le_bytes([pair[0], pair[1]]);
+        // SAFETY: CPL0 in the gated disposable VM. The selected virtual
+        // slave requested a 12-byte command, never a media data-out phase.
+        unsafe {
+            asm!("out dx, ax", in("dx") DATA, in("ax") word, options(nomem, nostack));
+        }
+    }
+    // QEMU supplies one complete data-in phase for either supported size.
+    if !phase(2, DRQ) || input(COUNT_LOW) != low || input(COUNT_HIGH) != high {
+        return false;
+    }
+    for pair in destination.as_chunks_mut::<2>().0 {
+        let word: u16;
+        // SAFETY: L1 exclusively polls the emulated slave. The verified byte
+        // count bounds these reads, and each word fits the current pair.
+        unsafe {
+            asm!("in ax, dx", in("dx") DATA, out("ax") word, options(nomem, nostack));
+        }
+        pair.copy_from_slice(&word.to_le_bytes());
+    }
+    phase(3, 0)
+}
+
+/// Read one logical block. Callers must discard the buffer on failure.
+pub(super) fn sector(lba: u32, dst: &mut [u8; 2048]) -> bool {
+    // Do not change selection during an active transfer on either device.
+    if lba > i32::MAX as u32 || !matches!(settled(), Some(s) if s & DRQ == 0) {
+        return false;
+    }
+    output(SELECT, 0xb0); // Secondary slave only
+    if !matches!(settled(), Some(s) if s & (DRQ | FAULT) == 0) || input(SELECT) & 0x10 == 0 {
+        return false;
+    }
+    let mut read = [0u8; 12];
+    read[0] = 0xa8; // SCSI READ(12)
+    read[2..6].copy_from_slice(&lba.to_be_bytes());
+    read[9] = 1; // one block, big-endian transfer length
+    for attempt in 0..3 {
+        if packet(read, dst) {
+            return true;
+        }
+        // QEMU can report NOT READY then UNIT ATTENTION after insertion.
+        // REQUEST SENSE clears pending attention without resetting the bus.
+        if attempt == 2 || input(ALT_STATUS) & (BUSY | FAULT | DRQ | ERR) != ERR {
+            break;
+        }
+        let mut sense = [0u8; 18];
+        if !packet([3, 0, 0, 0, 18, 0, 0, 0, 0, 0, 0, 0], &mut sense)
+            || !matches!(sense[2] & 15, 2 | 6)
+        {
+            break;
+        }
+    }
+    false
+}

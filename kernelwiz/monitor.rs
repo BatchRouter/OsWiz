@@ -3,6 +3,8 @@
 #[cfg(any(not(feature = "svm-media"), feature = "svm-uefi"))]
 mod duo;
 mod linux;
+#[cfg(any(not(feature = "svm-media"), feature = "svm-uefi"))]
+mod optical;
 #[cfg(not(feature = "svm-media"))]
 mod pair;
 mod projection;

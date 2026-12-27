@@ -20,6 +20,25 @@ class MediaTests(unittest.TestCase):
         self.initrd = self.root / "rd"
         self.initrd.write_bytes(b"\x1f\x8b\x08" + bytes(140))
 
+    def test_base_profile_and_firmware_must_match(self):
+        from unittest.mock import patch
+        import uefi
+        first, data = make.module(self.first, self.bz, self.initrd, False)
+        path = self.root / "guest"
+        path.write_bytes(data)
+        self.assertFalse(make.base_probe(self.first, path))
+        self.first.write_bytes(first + b"KW_DESKTOP_UEFI_START")
+        with self.assertRaises(ValueError):
+            make.base_probe(self.first, path)
+        probe = data[:7] + bytes([7]) + data[8:] + b"test"
+        with patch.object(uefi, "FIRMWARE", [("firmware", 4, hashlib.sha256(b"test").hexdigest())]):
+            path.write_bytes(probe)
+            self.assertTrue(make.base_probe(self.first, path))
+            for invalid in [probe[:-1], probe + b"x", probe[:-1] + b"q", probe[:10]]:
+                path.write_bytes(invalid)
+                with self.assertRaises(ValueError):
+                    make.base_probe(self.first, path)
+
     def test_module(self):
         first, data = make.module(self.first, self.bz, self.initrd, False)
         self.assertEqual(first, self.first.read_bytes())
@@ -34,11 +53,18 @@ class MediaTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             boot.verify(boot.MARKERS[::-1] + ["KW_DISPLAY_FRAME bytes=3317760"])
 
-    def test_link_and_digest(self):
+    def test_symlink(self):
         link = self.root / "bad"
-        link.symlink_to(self.first)
+        try:
+            link.symlink_to(self.first)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("Windows user cannot create a test symlink")
+            raise
         with self.assertRaises(ValueError):
             make.regular(link)
+
+    def test_digest(self):
         with self.assertRaises(ValueError):
             make.attach(self.first, self.root / "companion", "a" * 64)
         self.assertEqual(make.digest(self.first), hashlib.sha256(self.first.read_bytes()).hexdigest())

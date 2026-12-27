@@ -1,6 +1,9 @@
 //! Unmodified OVMF reset vector and protected-mode transition.
 //! Observe the first DRAM write, retry it and exercise early PC discovery.
 use super::*;
+mod board;
+mod config;
+mod io_pages;
 mod platform;
 
 pub(in crate::monitor) const SIZE: usize = 4 * M;
@@ -20,6 +23,9 @@ pub(in crate::monitor) fn exercise(mut vm: Machine, flash: &[u8]) -> Result<(), 
     // firmware address space. The second GiB is absent in both profiles.
     c[0x7000 + B_BYTES / (2 * M) * 8..0x9000].fill(0);
     qword(c, 0x6008, 0);
+    // V_INTR_MASKING keeps the foreground Linux timer on the outer PIC
+    // while L1 (IF=0) runs this firmware, even when DXE enables IF.
+    dword(c, 0x60, 1 << 24);
     qword(c, 0x6000, 0);
     qword(c, 0x6018, (CONTROL_B + 0x9000) as u64 | 7);
     qword(c, 0x9ff0, FLASH as u64 | 0x85);
@@ -71,6 +77,31 @@ pub(in crate::monitor) fn exercise(mut vm: Machine, flash: &[u8]) -> Result<(), 
     if platform::enumerate(&mut vm).is_err() {
         vm.detail();
         return Err(());
+    }
+    if optical::enabled() {
+        const WORK: usize = FLASH + 5 * M;
+        const _: () = assert!(WORK + 4 * M <= if MEDIA { RAM } else { 1024 * M });
+        // SAFETY: L1 owns this reserved region above the ROM and MMIO
+        // scratch pages. Neither guest has a mapping of this memory.
+        let buf = unsafe { slice::from_raw_parts_mut((ALIAS + WORK) as *mut u8, 4 * M) };
+        let read = |lba, dst: &mut [u8; 2048]| {
+            let ok = optical::sector(lba, dst);
+            if !ok {
+                line!("KW_OPTICAL_IO_ERROR lba={lba}");
+            }
+            ok
+        };
+        let Some(loader) = kernelwiz::eltorito::inspect(read, buf) else {
+            line!("KW_OPTICAL_REJECT");
+            return Err(());
+        };
+        line!(
+            "KW_OPTICAL_OK catalog={} lba={} bytes={} crc32={:08x}",
+            loader.catalog,
+            loader.lba,
+            loader.bytes,
+            loader.crc32
+        );
     }
     Ok(())
 }
