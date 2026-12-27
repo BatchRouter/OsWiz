@@ -82,6 +82,28 @@ class PairedTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             paired.validate(full, 35, True, dvd, "board")
 
+    def test_nt_requires_kernel_controller_and_resume(self):
+        dvd = "KW_OPTICAL_OK catalog=22 lba=536 bytes=1037120 crc32=8c0dba77"
+        stop = "KW_EFI_STOP reader_reads=11 dvd_reads=820"
+        fb = "EFI_GOP_FB base=0x000000003e530000 bytes=3145728 width=1024 height=768 stride=4096"
+        trace = paired.optical_probe.reader_events("nt", dvd, paired.markers(True, dvd), [stop, fb])
+        full = "\n".join(trace)
+        paired.validate(full, 33, True, dvd, "nt")
+        for marker in ("KW_NT_DMA", "KW_EFI_NT", "EFI_EXIT_BOOT_SERVICES", "KW_NT_EXIT",
+                       "KW_NT_PCI", "ntoskrnl.exe", "cpl=0", "KW_NT_IOAPIC", "pin0-read",
+                       "KW_EFI_STOP", "KW_EFI_TSC", "KW_OVMF_OK"):
+            with self.subTest(marker=marker), self.assertRaises(RuntimeError):
+                paired.validate(full.replace(marker, "missing"), 33, True, dvd, "nt")
+        for mode in ("board", "wim", "manager", None):
+            with self.assertRaises(RuntimeError):
+                paired.validate(full, 33, True, dvd, mode)
+        for bad in [full + "\nKW_NT_EXEC", full.replace("ntoskrnl.exe", "winload.efi"),
+                    full.replace("KW_NT_EXIT callback=1", "KW_EFI_EXIT stop=exit-notify")]:
+            with self.assertRaises(RuntimeError):
+                paired.validate(bad, 33, True, dvd, "nt")
+        with self.assertRaises(RuntimeError):
+            paired.validate(full, 35, True, dvd, "nt")
+
     def test_backend(self):
         paired.require_backend("QEMU emulator version 11.2.0 (build)")
         for version in ("QEMU emulator version 8.2.2", "11.2.0", "QEMU emulator version 11.2.01"):

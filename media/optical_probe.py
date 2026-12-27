@@ -9,7 +9,7 @@ LOADER = "7cd32d9c2b3b976b3d4546b18d8f8bbdfc7093d83220729e8b7d624a1fafa2e8"
 
 
 def options(parser, manager=False):
-    modes = ("load", "start", "manager", "wim", "board") if manager else ("load", "start")
+    modes = ("load", "start", "manager", "wim", "board", "nt") if manager else ("load", "start")
     parser.add_argument("--reader", choices=modes, help="Require a matching EFI_LAB profile")
     parser.add_argument("--optical-iso", type=Path, help="Local OsWiz ISO containing windows/setup.iso")
     parser.add_argument("--loader-sha256", help="Trusted digest of the x64 EFI file on that DVD")
@@ -64,7 +64,7 @@ def prepare(args, probe, scratch=None):
 def reader_events(mode, optical, original, actual):
     """Replace the secure DXE checkpoint with the plain firmware protocol."""
     import re
-    if mode not in ("load", "start", "manager", "wim", "board") or not optical:
+    if mode not in ("load", "start", "manager", "wim", "board", "nt") or not optical:
         raise RuntimeError("Missing UEFI lab profile or independent DVD inspection")
     pos = original.index("KW_OVMF_LONG cr3=0x800000") + 1
     end = original.index(optical, pos) + 1
@@ -75,9 +75,12 @@ def reader_events(mode, optical, original, actual):
                "start": "KW_EFI_HANDOFF dvd=5112850432",
                "manager": "KW_EFI_MANAGER dvd=5112850432 ram_mib=1024",
                "wim": "KW_EFI_FULL dvd=5112850432 ram_mib=1024",
+               "nt": "KW_EFI_NT dvd=5112850432 ram_mib=1024",
                "board": "KW_EFI_BOARD dvd=5112850432 ram_mib=1024"}
     events = [
-        optical, profile[mode],
+        optical,
+        *(["KW_NT_DMA channel=secondary mode=read-only"] if mode == "nt" else []),
+        profile[mode],
         "KW_OVMF_PLATFORM pci=0x29c0 pic=masked apic=0xfee000f0",
         "KW_OVMF_CONFIG signature=QEMU revision=1 files=0 cpus=1",
         "KW_OVMF_CPU present=0 next_selector=1",
@@ -90,7 +93,7 @@ def reader_events(mode, optical, original, actual):
         "EFI_READER_OK bytes=1037120 crc32=0x8c0dba77",
         "EFI_IMAGE_LOADED bytes=1298432 type=application",
     ]
-    if mode == "board":
+    if mode in ("board", "nt"):
         frames = [line for line in actual if line.startswith("EFI_GOP_FB ")]
         if len(frames) != 1:
             raise RuntimeError("Missing or repeated graphical framebuffer")
@@ -106,7 +109,13 @@ def reader_events(mode, optical, original, actual):
                    "KW_EFI_TIMER vector=32", "KW_EFI_INPUT com1=space"]
         events += [f"KW_EFI_TRANSFER bytes={i << 27}" for i in range(1, 5)]
         events += ["KW_EFI_WIM lba=10688 bytes=538987776 crc32=8fec27c3 continue=1",
-                   "EFI_EXIT_BOOT_SERVICES", "KW_EFI_EXIT stop=exit-notify"]
+                   "EFI_EXIT_BOOT_SERVICES"]
+        if mode == "nt":
+            events += ["KW_NT_EXIT callback=1", "KW_NT_PCI bridge=8086 config=private",
+                       "KW_NT_EXEC image=ntoskrnl.exe cpl=0 device=ioapic",
+                       "KW_NT_IOAPIC version=0x20 id=1 pins=24 stop=pin0-read"]
+        else:
+            events.append("KW_EFI_EXIT stop=exit-notify")
     elif mode in ("manager", "wim"):
         events += ["EFI_CALL_START", "KW_EFI_COM1 Press any key to boot from CD or DVD",
                    "KW_EFI_TIMER vector=32", "KW_EFI_INPUT com1=space",
@@ -120,5 +129,5 @@ def reader_events(mode, optical, original, actual):
                    "EFI_RETURN status=0x8000000000000012"]
     else:
         events.append("EFI_IMAGE_UNLOADED")
-    resume = ["KW_EFI_TSC resumed=1"] if mode == "board" else []
+    resume = ["KW_EFI_TSC resumed=1"] if mode in ("board", "nt") else []
     return original[:pos] + events + stop + resume + original[end:]

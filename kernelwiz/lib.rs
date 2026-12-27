@@ -3,12 +3,17 @@
 use core::ops::Range;
 pub mod acpi;
 pub mod bootfs;
+pub mod bootstage;
 pub mod efi;
 pub mod eltorito;
 pub mod events;
 pub mod folder;
 pub mod image;
+pub mod ioapic;
+pub mod mmio;
 pub mod paths;
+pub mod pciconfig;
+pub mod prd;
 
 pub const BASE: u64 = 0x400000;
 pub const PAGE: usize = 4096;

@@ -15,7 +15,10 @@ pub(super) struct Drive {
     pfn: u32,
     status: u32,
     features: u32,
+    // Lifetime evidence survives the queue reset on firmware shutdown.
+    // The device ring cursor itself must restart at zero.
     pub(super) reads: u32,
+    cursor: u16,
     pub(super) wim_bytes: usize,
     pub(super) wim_crc: u32,
     dvd: bool,
@@ -56,6 +59,7 @@ impl Drive {
                 *self = Self {
                     bytes: self.bytes,
                     dvd: self.dvd,
+                    reads: self.reads,
                     ..Default::default()
                 }
             }
@@ -70,7 +74,7 @@ impl Drive {
         // SAFETY: only this stopped VM's ordinary RAM, disjoint from L1,
         // both device sources and the active Linux address space.
         let ram = unsafe { slice::from_raw_parts_mut((ALIAS + RAM_B) as *mut u8, B_BYTES) };
-        let last = self.reads as u16;
+        let last = self.cursor;
         let mut wim = 0;
         let mut crc = self.wim_crc;
         let next = if !self.dvd {
@@ -85,6 +89,17 @@ impl Drive {
                     return None;
                 }
                 let dst = buf.get_mut(..len)?;
+                #[cfg(feature = "svm-nt")]
+                if !optical::dma::blocks(
+                    (at / 2048) as u32,
+                    dst,
+                    FLASH + SIZE + 33 * 4096,
+                    FLASH + 5 * M,
+                ) {
+                    line!("KW_NT_DMA_REFUSED at={at} len={len}");
+                    return None;
+                }
+                #[cfg(not(feature = "svm-nt"))]
                 for (i, b) in dst.as_chunks_mut::<2048>().0.iter_mut().enumerate() {
                     if !optical::sector((at / 2048 + i) as u32, b) {
                         return None;
@@ -114,6 +129,7 @@ impl Drive {
         if BOARD && wim != 0 && self.wim_bytes.is_multiple_of(128 * M) {
             line!("KW_EFI_TRANSFER bytes={}", self.wim_bytes);
         }
+        self.cursor = last.wrapping_add(1);
         self.reads += 1;
         Ok(())
     }

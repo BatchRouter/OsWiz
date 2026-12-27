@@ -14,6 +14,7 @@ One simulated AMD CPU under QEMU 11.2.0 TCG on Windows ran the following experim
 | `EFI_LAB=manager` (serial only) | Boot Manager displays `Loading files...`, completes the first 16 MiB of sequential WIM reads and yields to Linux when KernelWiz stops that slot. | Windows PE startup and the remaining firmware requirements |
 | `EFI_LAB=wim` (serial only) | KernelWiz checks the entire 538,987,776-byte Windows PE file transfer against an independent CRC and resumes Linux. | Execution of the transferred environment |
 | `EFI_LAB=board` | Windows draws its prompt and logo on a live framebuffer. The monitor verifies the WIM, observes the UEFI exit notification and resumes Linux. | Windows kernel entry and a running PE environment |
+| `EFI_LAB=nt` | The monitor identifies `ntoskrnl.exe` at two privileged I/O APIC accesses. Linux resumes after the first masked pin read. | Interrupt delivery, Windows PE userspace, Setup and Windows applications |
 
 The [separate Windows Setup viewer](../media/windows/README.md) reached the license page in another host VM. No Windows application windows have been exported from the KernelWiz firmware slot. The [macOS importer](../media/macos/host/IMPORT.md) can be tested with synthetic media on Linux. Native restore and display validation are still pending on Apple silicon.
 
@@ -51,7 +52,7 @@ The `board` profile uses 256 MiB for Linux and 1 GiB for the UEFI guest. It is s
 1. The [Rust table builder](../kernelwiz/acpi.rs) generates the fixed hardware description, firmware control structure, AML and interrupt table. The [EFI application](../experiments/efi-reader/platform.h) asks OVMF's [ACPI table protocol](https://uefi.org/specs/UEFI/2.11/20_Protocols_ACPI_Protocols.html) to install them. It follows the live RSDP, XSDT, FADT and their links, verifying the lengths and checksums. The tables describe one CPU. They do not implement general interrupt routing, sleep or device hotplug.
 2. A [software graphics driver](../experiments/efi-reader/gop.h) publishes one 1024 × 768 BGRX mode using loader memory. The monitor checks the address against the slot's RAM and writes one 28-byte display configuration through the outer [QEMU firmware interface](https://www.qemu.org/docs/master/specs/fw_cfg.html). [RAMFB](https://github.com/qemu/qemu/blob/v11.2.0/hw/display/ramfb.c) displays those guest pixels directly. A QMP screen capture of the prompt and logo matched independent snapshots of that range byte for byte after removing the unused color byte. This allocation has no post-boot display lifetime guarantee.
 3. With graphics available the Windows bootloader stopped writing the countdown to COM1. The entire countdown elapsed between port exits. The monitor briefly intercepts timestamp reads on the identity-mapped firmware CPU so it can sample the screen and service timer interrupts. It checks a 472 × 24 pixel rectangle starting at row 16, including the first countdown dot, against CRC32 `8aa9a707`. Only a matching frame and visible dot permit a space on the virtual serial keyboard, with at most three attempts. There is no OCR, host input or OS installer automation.
-4. The full WIM checksum must match before the monitor accepts the reader's `EVT_SIGNAL_EXIT_BOOT_SERVICES` notification. That callback marks entry into firmware shutdown. It cannot certify successful return from the call or execution of the Windows kernel. A run that continued beyond the notification reached an unsupported PCI configuration read at port `0xcfc`. Another diagnostic variant stopped at SVM shutdown before the notification. The monitor's checked endpoint intentionally stops slot two inside the callback.
+4. The full WIM checksum must match before the monitor accepts the reader's `EVT_SIGNAL_EXIT_BOOT_SERVICES` notification. That callback marks entry into firmware shutdown. It cannot certify successful return from the call or execution of the Windows kernel. A run that continued beyond the notification reached an unsupported PCI configuration read at port `0xcfc`. Another diagnostic variant stopped at SVM shutdown before the notification. The `board` profile intentionally stops slot two inside the callback.
 5. The first long notification run reproduced a Linux watchdog warning when the suspended guest resumed. The board now subtracts the descheduled interval from the primary VMCB's TSC offset on the same simulated CPU. The watchdog stays enabled. The passing run returned `OSWIZ_DONE` and `KW_OVMF_OK linux_resumed=1`. This remains cooperative scheduling and a test clock.
 
 For isolated graphics tests, the following commands use an executable temporary directory on Linux.
@@ -62,11 +63,33 @@ gcc -std=c11 -O1 -fshort-wchar -Wall -Wextra -Werror -fsanitize=address,undefine
 "$OUT/test-gop"
 ```
 
+## Early Windows kernel execution
+
+Set `EFI_LAB=nt` for this opt-in experiment. It uses the paired Linux test image, one simulated CPU, and a 1 GiB Windows slot. Linux waits while the second slot runs. The test stops early enough that the visible screen can still show the Windows logo. Use the serial evidence to tell this run apart from `board`.
+
+1. KernelWiz checks the same read-only disc and WIM as the graphical board. For bulk reads, the outer virtual PIIX3 IDE controller transfers at most 4 MiB into a fixed private buffer. KernelWiz builds the [DMA descriptors](../kernelwiz/prd.rs), checks device identity and port layout, and restores the PCI command word on return. The second slot supplies no outer hardware addresses or packet commands. See QEMU's [IDE bus master](https://github.com/qemu/qemu/blob/v11.2.0/hw/ide/pci.c) and [ATAPI implementation](https://github.com/qemu/qemu/blob/v11.2.0/hw/ide/atapi.c). Do not use this test on bare metal.
+2. The UEFI notification returns. Firmware resets the virtio queues. Each reset clears the ring cursor and preserves the monitor's count of completed reads. Subsequent PCI configuration accesses use the slot's private ECAM data. The test requires the expected host bridge vendor read.
+3. At a nested page fault in the I/O APIC window, the [probe](../kernelwiz/monitor/duo/firmware/nt.rs) checks CPL 0, long mode, four-level paging, a high kernel instruction pointer and the fault direction. It decodes a bounded 32-bit memory move and checks the guest virtual address against the physical address reported by the CPU model. Unsupported accesses fail the test.
+4. The [image check](../kernelwiz/bootstage.rs) walks guest page tables and requires an executable mapping and section inside an AMD64 PE32+ image exporting the exact module name `ntoskrnl.exe`. It checks both the initial selector write and the later read of the first masked redirection entry. This identifies executing code in the pinned test. It provides no signature verification or attestation. See Microsoft's [PE format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format).
+5. The [I/O APIC register model](../kernelwiz/ioapic.rs) exposes ID 1 and 24 initially masked pins, following the [QEMU register layout](https://github.com/qemu/qemu/blob/v11.2.0/hw/intc/ioapic.c). The guest must read the version, ID and pin 0 in sequence. The model stores state only. It cannot deliver interrupts yet.
+
+Expected evidence includes these lines in order, followed by two positive read counts, the TSC adjustment, `OSWIZ_DONE` and `KW_OVMF_OK linux_resumed=1`. The host also requires QEMU status 33.
+
+```text
+EFI_EXIT_BOOT_SERVICES
+KW_NT_EXIT callback=1
+KW_NT_PCI bridge=8086 config=private
+KW_NT_EXEC image=ntoskrnl.exe cpl=0 device=ioapic
+KW_NT_IOAPIC version=0x20 id=1 pins=24 stop=pin0-read
+```
+
+An exploratory run allowed the guest to continue past these accesses. It timed out without a Windows PE or Setup milestone. The cause remains open. This test proves early kernel activity only.
+
 ## Reproduce
 
 Use the [paired lab prerequisites](paired-guests.md), GCC, GNU ld with `i386pep`, Python 3 and the plain `OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd` from Ubuntu ovmf 2024.02-2ubuntu0.10. The exact firmware pins are in [uefi.py](../media/uefi.py). Use a trusted local Windows 11 Enterprise LTSC 2024 evaluation DVD with SHA-256 `67cec5865eaa037a72ddc633a717a10a2bed50778862267223ddb9c60ef5da68` inside a private OsWiz image. No automatic download is performed. Other DVD versions are outside this test.
 
-Set `KERNEL`, `QEMU`, `OVMF` and `COMBINED` to the Linux kernel, tested QEMU executable, firmware directory and private combined image. Use the same mode for every step. Choose `load` first, `start` to exercise the prompt `manager` for 16 MiB of Windows PE reads or `wim` for the full file. Both file tests are serial only. Choose `board` for a graphical Windows loader and add `--show` to the Python command to open the SDL window. Both full-file profiles allow up to 30 minutes in QEMU. With a slow shared path add `--stage-dvd`. This checks and temporarily copies the embedded DVD before launch, needs 5.2 GB plus free space for the test and removes the private copy when the command exits.
+Set `KERNEL`, `QEMU`, `OVMF` and `COMBINED` to the Linux kernel, tested QEMU executable, firmware directory and private combined image. Use the same mode for every step. Choose `load` first, `start` to exercise the prompt `manager` for 16 MiB of Windows PE reads or `wim` for the full file. Both file tests are serial only. Choose `board` for a graphical Windows loader or `nt` for early kernel execution. Add `--show` to either graphical test to open the SDL window. All full-file profiles allow up to 30 minutes in QEMU. With a slow shared path add `--stage-dvd`. This checks and temporarily copies the embedded DVD before launch, needs 5.2 GB plus free space for the test and removes the private copy when the command exits.
 
 ```sh
 export EFI_LAB=start
@@ -93,7 +116,7 @@ Omit `--check` for a visible desktop. The Windows prompt appears in the serial t
 
 ## Next tests
 
-Follow the next PCI accesses after firmware shutdown and test interrupt delivery, including the I/O APIC. Verify Windows kernel execution independently before claiming a Windows boot. Test timer behavior across repeated launches. The current desktop assigns only 64 MiB to its second slot and requires a separate layout before attempting the larger test. No persistent installation belongs in these tests.
+Trace the wait after controller discovery, test real interrupt delivery and require a Windows PE userspace signal before claiming a complete boot. Test timer behavior across repeated launches. The current desktop assigns only 64 MiB to its second slot and requires a separate layout before attempting the larger test. No persistent installation belongs in these tests.
 
 ## Technical references
 

@@ -61,7 +61,7 @@ def validate(output, status, uefi, optical=None, reader=None):
                           ("PANIC", "Kernel panic", "OSWIZ_FAIL", "BUG:", "Oops:", "SVM_REJECT")):
         raise RuntimeError(f"Failed guest or unexpected QEMU status {status}")
     transcript = [line for line in output.splitlines() if
-                  line.startswith(("SVM_IO_", "SVM_GUARD_", "OSWIZ_", "KW_PAIR_", "KW_OVMF_", "KW_OPTICAL_", "KW_EFI_", "EFI_"))]
+                  line.startswith(("SVM_IO_", "SVM_GUARD_", "OSWIZ_", "KW_PAIR_", "KW_OVMF_", "KW_OPTICAL_", "KW_EFI_", "KW_NT_", "EFI_"))]
     expected = markers(uefi, optical)
     if reader:
         expected = optical_probe.reader_events(reader, optical, expected, transcript)
@@ -81,14 +81,14 @@ def main():
     parser.add_argument("--monitor", type=Path, default=out / "monitor/kernelwiz-svm.bin")
     parser.add_argument("--ovmf", type=Path)
     optical_probe.options(parser, manager=True)
-    parser.add_argument("--show", action="store_true", help="Display the board profile in a QEMU window")
+    parser.add_argument("--show", action="store_true", help="Display the board or nt profile in a QEMU window")
     parser.add_argument("--stage-dvd", action="store_true",
                         help="Cache the pinned DVD in temporary storage while verifying its digest")
     args = parser.parse_args()
     if args.stage_dvd and not args.reader:
         parser.error("--stage-dvd requires a pinned --reader")
-    if args.show and args.reader != "board":
-        parser.error("--show requires --reader board")
+    if args.show and args.reader not in ("board", "nt"):
+        parser.error("--show requires --reader board or nt")
     uefi = args.mode == "firmware"
     if uefi != bool(args.ovmf):
         parser.error("Use --ovmf DIRECTORY only and always with firmware")
@@ -112,21 +112,31 @@ def main():
             nested.check(nested.machine(qemu, args.monitor, payload, nested.CPU + ",xsave=on"),
                          [nested.GUARD_OK, b"KW_PAIR_REJECT require=xsave-off,two-asids"], 35)
             return
-        timeout = 1800 if args.reader in ("wim", "board") else 180
+        timeout = 1800 if args.reader in ("wim", "board", "nt") else 180
         cmd = nested.machine(qemu, args.monitor, payload, CPU) + extra
-        if args.reader == "board":
-            cmd += ["-device", "ramfb", "-name", "OsWiz - KernelWiz - Windows loader"]
+        if args.reader in ("board", "nt"):
+            title = "Windows kernel probe" if args.reader == "nt" else "Windows loader"
+            cmd += ["-device", "ramfb", "-name", "OsWiz - KernelWiz - " + title]
             if args.show:
                 cmd[cmd.index("-display") + 1] = "sdl"
+        if args.reader == "nt":
+            # Keep QEMU serial output independent of host console buffering.
+            serial = Path(directory) / "guest.log"
+            cmd[cmd.index("-serial") + 1] = "file:" + str(serial)
         result = subprocess.run(cmd, timeout=timeout,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         output = result.stdout.decode(errors="replace").replace("\r", "")
+        if args.reader == "nt" and serial.is_file():
+            output += serial.read_text(errors="replace")
         print(output, end="", flush=True)
         validate(output, result.returncode, uefi, optical, args.reader)
         print("Verified ordered guest events and clean QEMU exit.")
         if args.reader == "board":
             print("Observed the Windows loader's ExitBootServices notification and Linux resume.")
             print("Windows kernel entry and Setup are unverified.")
+        if args.reader == "nt":
+            print("Observed early ntoskrnl.exe execution, I/O APIC access and Linux resume.")
+            print("Stopped during hardware discovery. Windows PE startup and Setup remain unverified.")
         if args.reader == "wim":
             print("Verified the complete boot.wim transfer and Linux resume. Stopped before Windows PE startup.")
         if args.reader == "manager":

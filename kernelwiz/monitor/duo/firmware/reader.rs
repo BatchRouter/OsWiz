@@ -34,7 +34,11 @@ impl Devices {
         self.cmos = [0, 0, 0, 0, 0, 0, 5, 1, 1, 0x26, 0x26, 2, 0, 128, 0, 0];
         if BOARD {
             self.pm1 = 1;
-            line!("KW_EFI_BOARD dvd={cap} ram_mib=1024");
+            if cfg!(feature = "svm-nt") {
+                line!("KW_EFI_NT dvd={cap} ram_mib=1024");
+            } else {
+                line!("KW_EFI_BOARD dvd={cap} ram_mib=1024");
+            }
         } else if WHOLE_WIM {
             line!("KW_EFI_FULL dvd={cap} ram_mib=1024");
         } else if MANAGER {
@@ -309,10 +313,22 @@ impl Devices {
         Ok(())
     }
 
+    #[cfg(feature = "svm-nt")]
+    pub(super) fn handoff(&self) -> bool {
+        self.checked && self.delivered && self.fb != 0 && self.timer
+    }
+
     pub(super) fn finish(&self, code: u32) -> Result<bool, ()> {
         // Only our UEFI notification callback uses 0x14. A normal
         // StartImage return or an earlier marker is never a handoff.
-        if BOARD && code == 0x14 && self.checked && self.delivered && self.fb != 0 && self.timer {
+        if BOARD
+            && !cfg!(feature = "svm-nt")
+            && code == 0x14
+            && self.checked
+            && self.delivered
+            && self.fb != 0
+            && self.timer
+        {
             line!("KW_EFI_EXIT stop=exit-notify");
             return self.stop();
         }
@@ -334,7 +350,7 @@ impl Devices {
         self.stop()
     }
 
-    fn stop(&self) -> Result<bool, ()> {
+    pub(super) fn stop(&self) -> Result<bool, ()> {
         let [a, b] = &self.drives;
         line!("KW_EFI_STOP reader_reads={} dvd_reads={}", a.reads, b.reads);
         Ok(true)

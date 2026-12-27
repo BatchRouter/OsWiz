@@ -22,10 +22,21 @@ struct Pc {
     tick: u32,
     tpm_probed: bool,
     ecam: bool,
+    #[cfg(feature = "svm-reader")]
+    exited: bool,
+    #[cfg(feature = "svm-nt")]
+    nt: nt::Probe,
 }
 
 impl Pc {
     fn output(&mut self, vm: &mut Machine, port: u64, width: u64, value: u32) -> Result<(), ()> {
+        #[cfg(feature = "svm-nt")]
+        if self.exited && matches!(port, 0xcf8 | 0xcfc..=0xcff) {
+            // SAFETY: stopped CPU and private shadows, never host PCI.
+            let pages =
+                unsafe { slice::from_raw_parts_mut((ALIAS + FLASH + SIZE) as *mut u8, 11 * 4096) };
+            return kernelwiz::pciconfig::write(&mut self.board.address, pages, port, width, value);
+        }
         match (port, width, value) {
             (0xcf8..=0xcff, _, _) if port == 0xcf8 || port >= 0xcfc => {
                 self.board.write(vm, port, width, value)?
@@ -48,6 +59,17 @@ impl Pc {
     }
 
     fn input(&mut self, port: u64, width: u64) -> Result<u32, ()> {
+        #[cfg(feature = "svm-nt")]
+        if self.exited && matches!(port, 0xcf8 | 0xcfc..=0xcff) {
+            // SAFETY: same private range as the write path above.
+            let pages =
+                unsafe { slice::from_raw_parts((ALIAS + FLASH + SIZE) as *const u8, 11 * 4096) };
+            let result = kernelwiz::pciconfig::read(self.board.address, pages, port, width)?;
+            if self.board.address == 0x80000000 && (port, width, result) == (0xcfc, 2, 0x8086) {
+                self.nt.bridge();
+            }
+            return Ok(result);
+        }
         let below_4g = ((B_BYTES / M - 16) * 16) as u16;
         match (port, width) {
             (0xcf8, 4) | (0xcfc..=0xcff, _) => self.board.read(port, width),
@@ -119,6 +141,13 @@ impl Pc {
         } else if info & 1 == 0 {
             #[cfg(feature = "svm-reader")]
             if port == 0xf4 && width == 4 && self.ecam {
+                #[cfg(feature = "svm-nt")]
+                if acc as u32 == 0x14 && !self.exited && self.reader.handoff() {
+                    self.exited = true;
+                    line!("KW_NT_EXIT callback=1");
+                    qword(vm.ctl, RIP, next);
+                    return Ok(false);
+                }
                 return self.reader.finish(acc as u32);
             }
             self.output(vm, port, width, (acc & mask) as u32)?;
@@ -175,6 +204,8 @@ impl Pc {
 
 pub(super) fn enumerate(vm: &mut Machine) -> Result<(), ()> {
     let mut pc = Pc::default();
+    #[cfg(feature = "svm-nt")]
+    let _master = optical::dma::detect().ok_or(())?;
     #[cfg(feature = "svm-reader")]
     pc.reader.initialize()?;
     let budget = if WHOLE_WIM {
@@ -186,6 +217,13 @@ pub(super) fn enumerate(vm: &mut Machine) -> Result<(), ()> {
     };
     for _ in 0..budget {
         match get(vm.ctl, EXIT) {
+            #[cfg(feature = "svm-nt")]
+            0x400 if pc.exited && (0xfec00000..0xfec01000).contains(&get(vm.ctl, INFO2)) => {
+                if pc.nt.access(vm)? {
+                    pc.reader.stop()?;
+                    return Ok(());
+                }
+            }
             #[cfg(feature = "svm-reader")]
             0x6e | 0x87 if BOARD => pc.reader.clock(vm)?,
             0x400 => pc.fault(vm)?,
@@ -197,7 +235,7 @@ pub(super) fn enumerate(vm: &mut Machine) -> Result<(), ()> {
             _ => return Err(()),
         }
         #[cfg(feature = "svm-reader")]
-        if MANAGER && pc.reader.progress(vm)? {
+        if MANAGER && !pc.exited && pc.reader.progress(vm)? {
             return Ok(());
         }
         vm.switch();

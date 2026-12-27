@@ -6,6 +6,8 @@ mod blk;
 mod board;
 mod config;
 mod io_pages;
+#[cfg(feature = "svm-nt")]
+mod nt;
 mod platform;
 #[cfg(feature = "svm-reader")]
 mod reader;

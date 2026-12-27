@@ -1,7 +1,10 @@
 //! One-sector PIO reads in the explicit, single-CPU QEMU TCG lab profile.
 //! L1 owns the secondary IDE channel while this runs. Only ide.1 unit 1
-//! receives commands. No DMA, device-control writes, resets or guest CDBs.
+//! receives commands. No device-control writes, resets or guest CDBs.
+//! Only the separate svm-nt module uses DMA for the bulk DVD transfer.
 
+#[cfg(feature = "svm-nt")]
+pub(super) mod dma;
 use crate::{input, output};
 use core::arch::asm;
 

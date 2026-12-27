@@ -7,7 +7,7 @@ pub(super) const TOP: usize = if READER { B_BYTES } else { B_BYTES - TSEG };
 
 #[derive(Default)]
 pub(super) struct Board {
-    address: u32,
+    pub(super) address: u32,
     pub(super) detected: bool,
     tseg_query: bool,
     smbase_query: bool,
