@@ -20,6 +20,7 @@ class Display(unittest.TestCase):
         with self.assertRaises(EOFError):
             display.request({}, None, BytesIO(struct.pack("<4I", 2, 0, 12, 0)), BytesIO())
 
+    @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "Private Unix sockets required")
     def test_guest_channel(self):
         with tempfile.TemporaryDirectory() as temp, socket.socket(socket.AF_UNIX) as server:
             path = Path(temp) / "X71"

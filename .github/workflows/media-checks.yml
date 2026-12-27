@@ -30,6 +30,12 @@ jobs:
           grep -F 'Usage:' "$RUNNER_TEMP/usage"
           if "$bin" inspect "$RUNNER_TEMP/nonexistent.ipsw" >"$RUNNER_TEMP/inspect" 2>&1; then exit 1; fi
           grep -F 'nonempty regular file' "$RUNNER_TEMP/inspect"
+      - name: Compile the selected-window provider and verify its synthetic stream
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/synthetic.wzm"
+          bash media/macos/windows/test.sh --fixture "$file"
+          test "$(shasum -a 256 "$file" | cut -d' ' -f1)" = 22b7a99a8b88fcb0ea13aedd53c3fe894806b1674bc3bf2fec397b6125f77fa3
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 6
@@ -40,11 +46,12 @@ jobs:
       - name: Exercise synthetic media, sockets, launch contracts and the Mac host guard
         run: |
           set -euo pipefail
-          for path in media media/macos media/windows media/integration; do
+          for path in tests media media/macos media/windows media/windows/slim media/integration media/integration/macwindows; do
             python3 -B -m unittest discover -s "$path" -v
           done
           bash media/macos/host/test.sh
           cc -Wall -Wextra -Werror -O2 media/display/console.c -o "$RUNNER_TEMP/wiz-console"
+          cc -std=c11 -Wall -Wextra -Werror -O2 media/integration/macwindows/viewer.c -lX11 -o "$RUNNER_TEMP/mac-viewer"
   windows:
     runs-on: windows-2025
     timeout-minutes: 6
@@ -58,6 +65,8 @@ jobs:
           python -B -m unittest discover -s media -p test_builder.py -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B -m unittest discover -s media/windows -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -m unittest discover -s media/windows/slim -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\media\windows\slim\Test-Offline.ps1 -TempRoot $env:RUNNER_TEMP
       - name: Exercise the offline mocks on Windows PowerShell
