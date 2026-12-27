@@ -2,7 +2,7 @@
 
 **The default viewer starts [the upstream ShellWiz desktop and 20 Wiz apps](docs/upstream-desktop.md).** These are real Linux programs in a temporary Ubuntu 24.04 environment under WSL 2. Open Settings or double-click the app shortcuts. Closing the viewer discards the session. Network and host files are unavailable to the apps.
 
-KernelWiz is the intended standalone base. Its [graphical lab](docs/graphical.md) boots in QEMU and exercises display, input and small user programs. Its experimental desktop is separate from the upstream Linux session. [The runtime inventory](docs/suite-port.md) describes the work needed for the same upstream apps to run on KernelWiz.
+[Run console programs from ShellWiz](docs/upstream-desktop.md#start-diskless-kernelwiz-programs-from-shellwiz) in separate diskless KernelWiz guests. KernelWiz is the intended standalone base. Its [graphical lab](docs/graphical.md) boots in QEMU and exercises display, input and small user programs. Its experimental desktop is separate from the upstream Linux session. [The runtime inventory](docs/suite-port.md) describes the work needed for the same upstream apps to run on KernelWiz.
 
 ## Run the standalone kernel lab
 

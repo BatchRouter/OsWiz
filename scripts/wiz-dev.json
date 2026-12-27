@@ -23,13 +23,21 @@
     "deb": "copywiz-linux-x64.deb",
     "digest": "de2fb747e81c9da226dac3201790257e23a31d07ade02d8e1c9dd2c716d7157a"
   },
+  "FileWiz": {
+    "sha": "f25b58a9bba767b15fcc1d6f60a8582d52e11f98",
+    "run": 52111649807,
+    "artifact": 17976668085,
+    "archive_sha256": "36bb8c72ca686b869055aae76ed2c2b7db24d8e766b8cfd98ed8fc1080b8a0fa",
+    "deb": "filewiz-linux-x64.deb",
+    "digest": "cd50743e6c2b5cebe24c90432f3152c3b917ed11ebffefd3df3fdef7a23f5169"
+  },
   "GrepWiz": {
-    "sha": "647c68ee7b2f79cc9b1a5747d19ce647586d9725",
-    "run": 52105815903,
-    "artifact": 17975600116,
-    "archive_sha256": "eec79b0b58926418157cb4f0895a09e8f8626581bfd5986addc47585f5561f74",
+    "sha": "87d0152daf7ad38c1a361c4ac16d30b483848b90",
+    "run": 52107204556,
+    "artifact": 17974399756,
+    "archive_sha256": "c2df5306a2d08dc7fab8b97f746f80099c715dee62d786a40a6d17fd0861a35c",
     "deb": "grepwiz-linux-x64.deb",
-    "digest": "a80068dc545c32cbf3ba46f1fd3d1e2145b73e542d628a6aff854bea91e63c80"
+    "digest": "13f4f83c3719b185408e9286feeb50a1b91e7bfb7fe30952408a14ed92ca01dd"
   },
   "HashWiz": {
     "sha": "6dad8b8a11d09e6f8afa13ce5c4e979392d5dc48",

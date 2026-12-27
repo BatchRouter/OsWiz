@@ -20,7 +20,7 @@ bash scripts/configure-viewer.sh
 
 [ShellWiz candidate run 52108819329](https://github.com/BatchRouter/ShellWiz/actions/runs/52108819329) produced the Linux package for [PR #123](https://github.com/BatchRouter/ShellWiz/pull/123) at head b97247a. It reports 0.1.17. This is a development artifact. The build also accepts the prior [dev run 52103830508](https://github.com/BatchRouter/ShellWiz/actions/runs/52103830508) when downloaded separately and staged with SHELLWIZ_PROFILE=dev. The assembly script compares the DEB digest before extraction. It selects only the shell, desktop metadata, artwork and notices. No package hooks run. The user session does not replace a host taskbar or register a login session.
 
-[Development pins](../scripts/wiz-dev.json) identify GitHub run, artifact, source commit, archive checksum and inner DEB checksum. The other [pinned tools](real-apps.md) include a verified ExeWiz archive and locked StartWiz and DiskWiz builds. Omit `--dev-packages` for the release baseline plus four source builds. Development artifacts expire. Retain the verified cache for replay or review a new run before refreshing the lock. A package job succeeding is separate from the full multi-platform workflow or release approval. The source manifest and staged file checksums are in `$LAB/real/desktop/share/doc/oswiz-suite`. The ExeWiz desktop entry points to its relocated installation at /opt/wiz. No application binary is patched.
+[Development pins](../scripts/wiz-dev.json) identify GitHub run, artifact, source commit, archive checksum and inner DEB checksum. The [FileWiz candidate](https://github.com/BatchRouter/FileWiz/actions/runs/52111649807) includes both desktop entries. OsWiz preserves the launcher content, using the same desktop filename as the source fallback to keep shortcut order stable. The other [pinned tools](real-apps.md) include a verified ExeWiz archive and locked StartWiz and DiskWiz builds. Omit `--dev-packages` for the release baseline plus four source builds. Development artifacts expire. Retain the verified cache for replay or review a new run before refreshing the lock. A package job succeeding is separate from the full multi-platform workflow or release approval. The source manifest and staged file checksums are in `$LAB/real/desktop/share/doc/oswiz-suite`. The ExeWiz desktop entry points to its relocated installation at /opt/wiz. No application binary is patched.
 
 ## Launch and verify
 
@@ -32,10 +32,10 @@ cargo run --manifest-path native/vmwiz/Cargo.toml --release --locked -- --shellw
 
 The Windows viewer relays RFB over the child process pipes to a private per-session Unix socket. It does not listen on a TCP port. It maps the client area to the 1440 × 900 framebuffer. For the [independent kernel lab](graphical.md), build its diskless image and use `--kernelwiz`. Set OUT and QEMU before running configure-viewer.sh if using custom paths for that lab.
 
-Two independent tests run inside fresh private Linux sessions. The first opens each program directly and requires a titled window owned by the launched PID. The second dismisses the first-use wizard and double-clicks each shortcut at the recorded coordinates, checks the window title and records its process executable. The coordinates apply to this 1440 × 900 layout and set of entries.
+Three independent tests run inside fresh private Linux sessions. The first opens each program directly and requires a titled window owned by the launched PID. The second dismisses the first-use wizard and double-clicks each shortcut at the recorded coordinates, checks the window title and records its process executable. The coordinates apply to this 1440 × 900 layout and set of entries. The third uses the upstream FileWiz verification mode to test browsing, sorting, filtering, tabs, navigation and previews in a synthetic project.
 
 ```bash
-for test in verify shortcuts; do
+for test in verify shortcuts file-check; do
     REAL_RUN="$LAB/real/$test" bash scripts/real-display.sh "$PWD/scripts/real-session.sh" "$test"
 done
 ```
@@ -45,3 +45,40 @@ A visible window confirms a launch. It does not certify every app feature. [Kern
 ## Offline copy for the same machine
 
 After the staged file hashes pass, run `bash scripts/local-bundle.sh out/offline out/gui/VMWiz.exe` with the built viewer and the same LAB and REAL_STAGE values. Use a new destination. Start VMWiz.exe with that folder as its working directory. This profile needs the same Ubuntu 24.04 distribution. It verifies and unpacks the private archive into a fresh Linux directory, uses a disposable home and cleans up on normal exit. Startup includes verification of about a gigabyte of uncompressed data. The local bundle omits all session homes and run logs. It is not a distributable operating system image. Keep the payload out of Git and review redistribution obligations separately.
+
+## Start diskless KernelWiz programs from ShellWiz
+
+Run the following from the repository root after staging the Linux desktop. Use the same compiler tools as the graphical lab. QEMU_BUNDLE points to a private directory with the QEMU x86-64 executable named qemu, the lib directory including its TCG module, and a firmware directory containing bios-256k.bin and the Multiboot option ROM. This is a local integration test. Do not publish the runtime bundle.
+
+```bash
+export REAL_STAGE="$LAB/real/desktop"
+export QEMU_BUNDLE="$PWD/out/demo"
+bash scripts/stage-kernel-apps.sh "$LAB/real/unified"
+export REAL_STAGE="$LAB/real/unified"
+bash scripts/configure-viewer.sh
+REAL_RUN="$LAB/real/reports" bash scripts/real-display.sh "$PWD/scripts/real-session.sh" modules
+python3 tests/modules.py --qemu "$(command -v qemu-system-x86_64)" \
+  --kernel "${OUT:-out}/kernelwiz.bin" --apps "${OUT:-out}/modules" --reports "$LAB/real/reports"
+```
+
+Open Linux Primes, Win Temperatures or Mac Calendar. ShellWiz opens a dedicated TermWiz profile. RunWiz boots a new KernelWiz guest with one program. Type R and Enter to rerun, S and Enter to save once to Documents, or Q and Enter to quit. Closing the desktop discards Documents. There is no host file association or installer.
+
+The [QEMU Multiboot loader](https://github.com/qemu/qemu/blob/master/hw/i386/multiboot.c) passes the file specified with [the initrd option](https://www.qemu.org/docs/master/system/invocation.html) as a boot module. KernelWiz checks its address and length, loads the x86-64 image and enters ring 3. The serial kernel contains no copies of the three program files. RunWiz checks the type, size, exit status, output length and text before displaying it. The automated test compares the reports saved via the real desktop with independent expected results. It also checks rejection of all three truncated files, a three-byte module, multiple modules and a module over 2 MiB.
+
+These three small programs in [apps](../apps) were built specifically for the supported interfaces. Only the programs execute on KernelWiz. The desktop and TermWiz run on Linux. The guest uses software CPU translation, no disk and no network. No Windows or macOS kernel runs here. Arbitrary downloaded executables, installers, shared libraries and GUI applications remain unsupported.
+
+### Run an unmodified Linux distribution program
+
+The optional BusyBox shortcut runs [Alpine v3.22 busybox-static 1.37.0-r24](https://pkgs.alpinelinux.org/package/v3.22/main/x86_64/busybox-static) under KernelWiz. This is the original 1,034,152-byte ELF file. No relinking, patched machine instructions or Linux guest kernel. For local testing, extract bin/busybox.static from the signed x86-64 package and set BUSYBOX_STATIC to the absolute path before running stage-kernel-apps.sh. No download occurs in this step. The script checks the exact file digest. Keep the local bundle private. BusyBox is GPL-2.0-only and the [upstream packaging source](https://gitlab.alpinelinux.org/alpine/aports/-/tree/e5808491252be4fa64843c0390813fd8d33edb40/main/busybox) identifies the release and patches.
+
+The reference check verified the Alpine index and package control signatures with the [Alpine release key](https://alpinelinux.org/keys/alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub), then matched the compressed data stream to the signed control metadata. SHA-256 values follow.
+
+| Input | SHA-256 |
+| --- | --- |
+| APK | df999906665ef6e59baf870715fc8a19bd350788ba016747f726f29ed3040f22 |
+| Data stream | ff35d35d3bce0d80cee88fee4b4056e088d2a39f39345960f5d60754e58a7be6 |
+| ELF | 5493562116f854d59f948e56c16f747a57dd9c8f6382e02015dfb79b0f5f86a9 |
+
+Type `cal 2 2028`, `factor 65535 2027` or `seq 10` in the BusyBox tab. Each command boots a fresh diskless guest. Only these applets and bounded decimal inputs are accepted by the launcher. The command text is passed to the executable as arguments without a command shell. Add `--busybox "$BUSYBOX_STATIC"` to the modules test above for seven comparisons to the same executable under Linux, including printf and expr. The optional reports check expects the BusyBox shortcut test to have run in that build.
+
+The loader supplies a 16-byte aligned stack with up to 16 arguments, an empty environment and a small auxiliary vector. It supports a single synchronous process, a fixed program break, anonymous private mappings with non-executable permissions, bounded writev, per-process FS base and x87/SSE state, and a small set of thread and identity operations. The test in [memory.S](../tests/memory.S) checks zeroing on reuse, isolation of text and stack from allocation changes, mapping removal, invalid vectors and rejection of executable heap pages. No complete signal delivery, secure randomness interface, dynamic loader, filesystem, networking, graphics API or general shell is available to this process. This experiment provides evidence for the specific applets and inputs tested.

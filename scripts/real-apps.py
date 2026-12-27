@@ -309,7 +309,7 @@ def inventory(root, dev=None):
     wanted = RELEASES.keys() - {"DesignWiz", "DocWiz"}
     found = set()
     for name, executables in PROGRAMS.items():
-        if (root / "src" / name).exists():
+        if (root / "src" / name).exists() or (dev and name in dev):
             for binary in executables:
                 if not (usr / "bin" / binary).is_file():
                     raise ValueError(f"Missing build output {binary}")
@@ -345,9 +345,12 @@ def inventory(root, dev=None):
             row = dev[name]
             tag, rev, filename, sha = f"dev-{row['run']}", row["sha"], row["deb"], row["digest"]
         records.append(f"{name}\t{tag}\t{rev}\t{filename}\t{sha}")
+    for name in sorted((dev or {}).keys() - RELEASES.keys()):
+        row = dev[name]
+        records.append(f"{name}\tdev-{row['run']}\t{row['sha']}\t{row['deb']}\t{row['digest']}")
     records += [f"{name}\tsource\t{rev}\t{name}-{rev}.tar.gz\t{sha}"
                 for name, (rev, sha) in SOURCES.items()
-                if name not in PROGRAMS or (usr / "bin" / PROGRAMS[name][0]).exists()]
+                if name not in PROGRAMS or (root / "src" / name).exists()]
     if dev:
         for name, (rev, sha) in DEV_SOURCE.items():
             records.append(f"{name}\tdev-source\t{rev}\t{name}-{rev}.tar.gz\t{sha}")
@@ -484,7 +487,7 @@ def main():
         if args.only_releases:
             parser.error("--only-releases cannot be combined with --dev-packages")
         dev = json.loads(Path(__file__).with_name("wiz-dev.json").read_text())
-        if not dev.keys() <= RELEASES.keys():
+        if not dev.keys() <= RELEASES.keys() | {"FileWiz"}:
             raise ValueError("Unrecognized development project")
 
     def package(name):
@@ -493,14 +496,15 @@ def main():
         return verify_release(root, name, args.download)
 
     with ThreadPoolExecutor(4) as workers:
-        packages = dict(zip(RELEASES, workers.map(
-            package, RELEASES
-        )))
-    selected = SOURCES.keys() - PROGRAMS.keys() if args.only_releases else SOURCES
+        projects = [*RELEASES, *sorted(dev.keys() - RELEASES.keys())]
+        packages = dict(zip(projects, workers.map(package, projects)))
+    selected = SOURCES.keys() - PROGRAMS.keys() if args.only_releases else SOURCES.keys() - (dev.keys() & PROGRAMS.keys())
     inputs = {name: source(root, name, args.download) for name in sorted(selected)}
     stage_release(root, packages, inputs, dev)
     if not args.only_releases:
         for name in PROGRAMS:
+            if name in dev:
+                continue
             build(root, name, inputs[name], not args.download)
             stage_source(root, name, inputs[name])
     if dev:
