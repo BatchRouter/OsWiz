@@ -76,6 +76,13 @@ def wait_ready(vm, serial):
 def move(qmp, x, y, tx, ty):
     if not (0 <= tx < 1152 and 0 <= ty < 720):
         raise ValueError(f"outside 1152x720 desktop: {tx},{ty}")
+    if any(m["current"] and m["absolute"] for m in qmp.request("query-mice")):
+        qmp.input_events(*[
+            {"type": "abs", "data": {"axis": axis, "value": round(pos * 32767 / end)}}
+            for axis, pos, end in (("x", tx, 1151), ("y", ty, 719))
+        ])
+        time.sleep(0.15)
+        return tx, ty
     while (x, y) != (tx, ty):
         dx = max(-40, min(tx - x, 40))
         dy = max(-40, min(ty - y, 40))
@@ -127,20 +134,20 @@ def smoke(qmp, out):
         "shot:terminal", "mouse:412,154", "down", "mouse:325,104", "up",
         "key:f3", "type:6*7", "key:ret", "shot:multi",
         "mouse:333,693", "click", "shot:start", "type:notes", "key:ret",
-        "type:hello from KernelWiz", "shot:notes", "key:f4", "key:2", "key:spc",
-        "shot:theme", "mouse:780,138", "click", "shot:maximized",
-        "mouse:1081,21", "click", "shot:restored", "mouse:736,137", "click",
-        "shot:minimized", "mouse:758,688", "click", "mouse:821,137", "click",
+        "type:hello from KernelWiz", "shot:notes", "key:f4", "mouse:214,364", "click", "mouse:904,217", "click",
+        "shot:theme", "mouse:920,69", "click", "shot:maximized",
+        "mouse:1081,21", "click", "shot:restored", "mouse:877,69", "click",
+        "shot:minimized", "mouse:758,688", "click", "mouse:963,69", "click",
         "shot:closed", "mouse:970,692", "click", "shot:confirm"
     ]
     run(qmp, out, actions, 905, 570)
     expected = [
         ("boot", 321, 451, "1a2c40"), ("terminal", 300, 400, "07121e"),
         ("multi", 140, 400, "07121e"), ("multi", 960, 490, "38d2d4"),
-        ("start", 360, 400, "28455d"), ("notes", 330, 300, "1a2c40"),
-        ("theme", 818, 300, "f7fbff"), ("maximized", 100, 300, "f7fbff"),
-        ("restored", 818, 300, "f7fbff"), ("minimized", 330, 300, "e4eef8"),
-        ("closed", 330, 300, "e4eef8"), ("confirm", 642, 410, "b43e50"),
+        ("start", 360, 310, "28455d"), ("notes", 330, 300, "101d2d"),
+        ("theme", 382, 300, "f7fbff"), ("maximized", 100, 300, "f7fbff"),
+        ("restored", 382, 300, "f7fbff"), ("minimized", 330, 300, "f7fbff"),
+        ("closed", 330, 300, "f7fbff"), ("confirm", 642, 410, "b43e50"),
     ]
     for name, x, y, color in expected:
         magic, size, maximum, rgb = (out / (name + ".ppm")).read_bytes().split(b"\n", 3)
@@ -159,6 +166,7 @@ def main():
     parser.add_argument("--kernel", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--start", default="905,570", help="initial pointer coordinates")
+    parser.add_argument("--ps2", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("actions", nargs="*", help="wait:2 shot:boot key:f2 type:status key:ret mouse:100,100 click down up quit")
     args = parser.parse_args()
@@ -171,6 +179,8 @@ def main():
            "-nic", "none", "-m", "64", "-smp", "1", "-accel", "tcg", "-cpu", "Nehalem",
            "-device", "VGA", "-device", "isa-debug-exit,iobase=0xf4,iosize=4",
            "-kernel", str(args.kernel.resolve()), "-qmp", "stdio"]
+    if not args.ps2:
+        cmd.extend(["-device","virtio-tablet-pci,disable-legacy=on"])
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as vm:
         try:
             qmp = Monitor(vm)

@@ -19,7 +19,7 @@ boot32:
     mov $pd, %eax
     or $7, %eax
     mov %eax, pdpt
-    # Supervisor-only 2 MiB pages for the first 32 MiB. The user area
+    # Supervisor-only 2 MiB pages for the first 64 MiB. The user area
     # at 4 MiB overrides the corresponding huge page with a sparse table.
     xor %ecx, %ecx
     mov $0x83, %eax
@@ -27,8 +27,38 @@ map_ram:
     mov %eax, pd(,%ecx,8)
     add $0x200000, %eax
     inc %ecx
-    cmp $16, %ecx
+    cmp $32, %ecx
     jne map_ram
+    # Reserve supervisor aliases for the dynamic image backing store.
+    # Only a loader reporting sufficient RAM can activate this range.
+    # 64..96 MiB can hold the tail of a large boot archive. A built-in
+    # desktop replaces those aliases only when no external module exists.
+    mov $32, %ecx
+    mov $0x04000083, %eax
+map_dynamic_ram:
+    mov %eax, pd(,%ecx,8)
+    movl $0x80000000, pd+4(,%ecx,8)
+    add $0x200000, %eax
+    inc %ecx
+    cmp ${pie_start}, %ecx
+    jne map_dynamic_ram
+    # Supervisor-only NX window at 2..4 GiB over physical 0..2 GiB.
+    # Secondary process slots are accessible through this window only after
+    # verifying the boot loader supplied enough RAM. No user bit in PDPT.
+    mov $process_pd, %eax
+    or $3, %eax
+    mov %eax, pdpt+16
+    add $4096, %eax
+    mov %eax, pdpt+24
+    xor %ecx, %ecx
+    mov $0x83, %eax
+map_process_ram:
+    mov %eax, process_pd(,%ecx,8)
+    movl $0x80000000, process_pd+4(,%ecx,8)
+    add $0x200000, %eax
+    inc %ecx
+    cmp $1024, %ecx
+    jne map_process_ram
     # A supervisor-only aperture at 1 GiB for the VGA PCI BAR.
     mov $video_pd, %eax
     or $3, %eax
@@ -45,7 +75,7 @@ map_ram:
     mov %eax, pt+16
     movl $0x80000000, pt+20
     mov %cr4, %eax
-    or $0x20, %eax
+    or $0x620, %eax   # PAE, OSFXSR and OSXMMEXCPT
     mov %eax, %cr4
     mov $pml4, %eax
     mov %eax, %cr3
@@ -54,7 +84,8 @@ map_ram:
     or $0x901, %eax   # long mode, NX and SYSCALL
     wrmsr
     mov %cr0, %eax
-    or $0x80010001, %eax
+    and $-13, %eax   # clear EM and TS
+    or $0x80010003, %eax
     mov %eax, %cr0
     ljmp $8, $long_mode
 stop32:
@@ -77,6 +108,19 @@ long_mode:
     movw $104, tss+102(%rip)
     mov $40, %eax
     ltr %ax
+    # Install gates for synchronous CPU exceptions from child tasks.
+    lea user_trap(%rip), %rax
+    lea idt(%rip), %rdi
+    mov $32, %ecx
+trap_gate:
+    mov %ax, (%rdi)
+    movw $8, 2(%rdi)
+    movb $0x8e, 5(%rdi)
+    mov %eax, %edx
+    shr $16, %edx
+    mov %dx, 6(%rdi)
+    add $16, %rdi
+    loop trap_gate
     lea page_fault(%rip), %rax
     mov %ax, gate14(%rip)
     movw $8, gate14+2(%rip)
@@ -91,7 +135,9 @@ long_mode:
     mov %ax, gate32+6(%rip)
     lidt idt_ptr(%rip)
     mov $0xc0000081, %ecx   # STAR
-    mov $0x00100008, %edx
+    # SYSRET adds 8 for SS and 16 for CS. Include RPL 3 in the base
+    # so timer IRET can reload 0x1b and 0x23 even on CPUs preserving RPL.
+    mov $0x00130008, %edx
     xor %eax, %eax
     wrmsr
     inc %ecx                # LSTAR
@@ -101,6 +147,7 @@ long_mode:
     mov $0xc0000084, %ecx   # clear TF, IF, DF and AC on entry
     mov $0x40700, %eax
     wrmsr
+    mov %ebx, %edi   # Multiboot information pointer, preserved since boot32
     call kmain
     ud2
 
@@ -167,6 +214,91 @@ unmap_shell_page:
     mov %rcx, %cr3
     ret
 
+# A child runs synchronously under a suspended shell syscall. Its page table
+# contains the image, private stack and optional Windows service page only.
+# rdi=entry rsi=stack rdx=1 for 4 GiB Mach-O, 2 for 512 MiB Linux PIE.
+.global enter_child
+enter_child:
+    pushq tss+4(%rip)
+    mov pd+256(%rip), %r11
+    mov %r11, saved_shell_page(%rip)
+    mov $32, %ecx
+hide_shell:
+    andq $-5, pd(,%rcx,8)
+    inc %ecx
+    cmp $44, %ecx
+    jne hide_shell
+    movq $0, pd+16(%rip)
+    lea child_pt(%rip), %rax
+    or $7, %rax
+    cmp $2, %rdx
+    je pie_child
+    test %rdx, %rdx
+    jnz high_child
+    mov %rax, pd+16(%rip)
+    jmp child_ready
+pie_child:
+    mov ${pie_start}, %ecx
+pie_table:
+    mov %rax, pd(,%rcx,8)
+    add $4096, %rax
+    inc %ecx
+    cmp ${pie_end}, %ecx
+    jne pie_table
+    jmp child_ready
+high_child:
+    mov %rax, high_pd(%rip)
+    lea high_pd(%rip), %rax
+    or $7, %rax
+    mov %rax, pdpt+32(%rip)
+child_ready:
+    mov %cr3, %rax
+    mov %rax, %cr3
+    # Kernel and shell use integer registers. Give each child a clean
+    # x87/SSE environment and restore the caller even on fault or timeout.
+    fxsave64 saved_fx(%rip)
+    fxrstor64 initial_fx(%rip)
+    mov $0xc0000100, %ecx
+    rdmsr
+    mov %eax, saved_fs(%rip)
+    mov %edx, saved_fs+4(%rip)
+    xor %eax, %eax
+    xor %edx, %edx
+    wrmsr
+    movq $100, child_ticks(%rip)
+    call enter_task
+    movq $0, child_ticks(%rip)
+    mov %rax, %rdi
+    mov $0xc0000100, %ecx
+    mov saved_fs(%rip), %eax
+    mov saved_fs+4(%rip), %edx
+    wrmsr
+    mov %rdi, %rax
+    fxrstor64 saved_fx(%rip)
+    popq tss+4(%rip)
+    testq $4, saved_shell_page(%rip)
+    jz clear_pie
+    mov $32, %ecx
+restore_shell:
+    orq $4, pd(,%rcx,8)
+    inc %ecx
+    cmp $44, %ecx
+    jne restore_shell
+clear_pie:
+    mov ${pie_start}, %ecx
+drop_pie:
+    movq $0, pd(,%rcx,8)
+    inc %ecx
+    cmp ${pie_end}, %ecx
+    jne drop_pie
+    movq $0, pdpt+32(%rip)
+    lea pt(%rip), %rcx
+    or $7, %rcx
+    mov %rcx, pd+16(%rip)
+    mov %cr3, %rcx
+    mov %rcx, %cr3
+    ret
+
 # One CPU, one synchronous user task. Save the kernel continuation in RSP0.
 .global enter_user
 enter_user:
@@ -183,7 +315,7 @@ enter_task:
     mov %rsp, tss+4(%rip)
     pushq $0x1b
     push %rsi
-    pushq $2
+    pushq $0x202
     pushq $0x23
     push %rdi
     xor %eax, %eax
@@ -248,14 +380,33 @@ timer_tick:
     push %rax
     mov $0x20, %al
     out %al, $0x20
+    incq ticks(%rip)
+    cmpq $0, child_ticks(%rip)
+    je timer_done
+    subq $1, child_ticks(%rip)
+    jnz timer_done
+    mov $0x402, %eax
+    jmp leave_user
+timer_done:
     pop %rax
     iretq
 
+user_trap:
+    cld
+    cmpq $0, child_ticks(%rip)
+    je bad_fault
+    mov $0x401, %eax
+    jmp leave_user
 page_fault:
     cld
     # Accept only a user read of the precise supervisor page in the probe.
     cmpq $0x23, 16(%rsp)
     jne bad_fault
+    cmpq $0, child_ticks(%rip)
+    je probe_fault
+    mov $0x400, %eax
+    jmp leave_user
+probe_fault:
     cmpq $5, (%rsp)
     jne bad_fault
     mov %cr2, %rax
@@ -280,6 +431,12 @@ bad_fault:
     jmp bad_fault
 
 .section .data
+.balign 16
+initial_fx:
+    .word 0x037f
+    .zero 22
+    .long 0x1f80
+    .zero 484
 .balign 8
 gdt:
     .quad 0, 0x00af9a000000ffff, 0x00cf92000000ffff
@@ -297,19 +454,34 @@ idt_ptr:
 .balign 4096
 pml4: .skip 4096
 pdpt: .skip 4096
+.global pd
 pd: .skip 4096
+process_pd: .skip 8192
 video_pd: .skip 4096
 pt: .skip 4096
+high_pd: .skip 4096
+.global child_pt, child_ram, ticks
+child_pt: .skip {pt_bytes}
+child_ram: .skip 2097152
+ticks: .skip 8
+.global child_ticks
+child_ticks: .skip 8
+.balign 16
 idt: .skip 14*16
 gate14: .skip 16
 .skip (32-15)*16
 gate32: .skip 16
 .skip (256-33)*16
+.balign 4096
 .global user_page, user_stack
 user_page: .skip 4096
 user_stack: .skip 4096
 tss: .skip 104
 saved_user_sp: .skip 8
+saved_shell_page: .skip 8
+saved_fs: .skip 8
 .balign 16
-.skip 262144
+saved_fx: .skip 512
+.balign 16
+.skip 1572864
 stack_top:

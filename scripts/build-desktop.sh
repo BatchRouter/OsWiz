@@ -24,6 +24,9 @@ if [[ ${CHECK_SESSION:-0} == 1 ]]; then
     cargo test --locked --offline --manifest-path "$src/freestanding/Cargo.toml"
 fi
 
+export OSWIZ_APPS="$d/apps"
+mkdir -p "$OSWIZ_APPS"
+bash apps/build.sh "$OSWIZ_APPS"
 target=x86_64-unknown-none
 export OSWIZ_DESKTOP="$d/session.bin" OSWIZ_ASSETS="$d"
 args=(--target "$target" -C panic=abort -C opt-level=3 -C relocation-model=static --edition 2024)
@@ -34,7 +37,8 @@ if [[ -n ${KW_SYSROOT:-} ]]; then
 fi
 rustc "${args[@]}" --crate-type rlib --crate-name shellwiz_session \
   "$src/freestanding/src/lib.rs" -o "$d/libshellwiz_session.rlib"
-rustc "${args[@]}" --crate-name oswiz_session -C link-arg=-Tdesktop/link.ld \
+rustc "${args[@]}" --crate-type rlib --crate-name notewiz native/notewiz/src/lib.rs -o "$d/libnotewiz.rlib"
+rustc "${args[@]}" --extern notewiz="$d/libnotewiz.rlib" --crate-name oswiz_session -C link-arg=-Tdesktop/link.ld \
   --extern shellwiz_session="$d/libshellwiz_session.rlib" desktop/main.rs -o "$d/session.elf"
 objcopy -O binary "$d/session.elf" "$OSWIZ_DESKTOP"
 cargo build --locked --release --bin kernelwiz --target "$target" --features desktop

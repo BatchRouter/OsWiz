@@ -1,0 +1,23 @@
+#!/bin/sh
+# Only the fixed companion sockets inside this throwaway guest are valid.
+set -eu
+[ -f /etc/kw-desktop ] && [ "$#" -eq 1 ] || exit 64
+case "$1" in
+    windows) name=Windows; auth=None; geometry=1030x580+104+55; log=/tmp/viewer.log ;;
+    macos) name=macOS; auth=VncAuth; geometry=1030x580+118+80; log=/tmp/macos-viewer.log ;;
+    *) exit 64 ;;
+esac
+notice() {
+    printf '%s\n' "$1" >&2
+    xmessage -center -title "$name companion" -buttons OK "$1" || :
+    exit 1
+}
+socket=/run/wiz/$1.sock
+[ -S "$socket" ] || notice "$name is offline. Start the $name companion and reopen this shortcut."
+exec 9>"/run/wiz/$1.lock"
+flock -n 9 || notice "$name is already open. Select the viewer in the taskbar."
+unset VNC_PASSWORD
+xtigervncviewer -SecurityTypes "$auth" -RemoteResize=0 -geometry "$geometry" \
+    -SendClipboard=0 -AcceptClipboard=0 -SendPrimary=0 -SetPrimary=0 \
+    -ReconnectOnError=0 -AlertOnFatalError=0 "$socket" >"$log" 2>&1 ||
+    notice "Could not open $name. Check the companion connection and reopen this shortcut."

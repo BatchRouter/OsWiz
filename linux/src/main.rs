@@ -1,3 +1,5 @@
+mod pair;
+
 use std::ffi::CStr;
 use std::fs;
 use std::io::{self, Write};
@@ -9,7 +11,12 @@ const USER: u32 = 1000;
 const WINE: &str = "/usr/lib/wine/wine64";
 
 fn main() -> io::Result<()> {
-    if std::env::args_os().nth(1).as_deref() == Some("native".as_ref()) {
+    let mut args = std::env::args_os().skip(1);
+    let command = args.next();
+    if command.as_deref() == Some("pair-worker".as_ref()) {
+        return pair::worker(args);
+    }
+    if command.as_deref() == Some("native".as_ref()) {
         // SAFETY: geteuid has no preconditions.
         if unsafe { libc::geteuid() } != USER {
             return Err(io::Error::other("expected an unprivileged user"));
@@ -31,11 +38,19 @@ fn main() -> io::Result<()> {
     let mode = boot_mode(&args)?;
     println!("OsWiz 0.0.1  /  x86-64 Linux  /  RAM only");
     status()?;
+    let finish = match mode {
+        Mode::Pair(slot) => Some(slot),
+        Mode::Firmware => Some(1),
+        _ => None,
+    };
     let result = run(mode);
     if let Err(e) = result {
         eprintln!("OSWIZ_FAIL {e}");
     } else {
         println!("OSWIZ_DONE");
+        if let Some(slot) = finish {
+            return pair::finish(slot);
+        }
     }
     io::stdout().flush()?;
     // SAFETY: this path is restricted to our explicitly marked lab boot.
@@ -48,6 +63,8 @@ enum Mode {
     Console,
     Smoke,
     Windows,
+    Pair(u32),
+    Firmware,
 }
 
 fn boot_mode(args: &str) -> io::Result<Mode> {
@@ -58,6 +75,19 @@ fn boot_mode(args: &str) -> io::Result<Mode> {
         (Some("console"), None) => Ok(Mode::Console),
         (Some("smoke"), None) => Ok(Mode::Smoke),
         (Some("windows"), None) => Ok(Mode::Windows),
+        (Some(mode @ ("pair" | "firmware")), None) => {
+            let mut slots = args
+                .split_ascii_whitespace()
+                .filter_map(|s| s.strip_prefix("oswiz.slot="));
+            match (mode, slots.next(), slots.next()) {
+                ("pair", Some("1"), None) => Ok(Mode::Pair(1)),
+                ("pair", Some("2"), None) => Ok(Mode::Pair(2)),
+                ("firmware", Some("1"), None) => Ok(Mode::Firmware),
+                _ => Err(io::Error::other(
+                    "missing, duplicate or invalid slot for lab mode",
+                )),
+            }
+        }
         _ => Err(io::Error::other("missing, duplicate or invalid lab mode")),
     }
 }
@@ -138,6 +168,8 @@ fn run(mode: Mode) -> io::Result<()> {
     match mode {
         Mode::Smoke => return Ok(()),
         Mode::Windows => return check(true),
+        Mode::Pair(slot) => return pair::run(slot),
+        Mode::Firmware => return pair::firmware(),
         Mode::Console => {}
     }
     println!("Commands: status, native, poweroff");
@@ -178,6 +210,42 @@ mod tests {
             assert!(boot_mode(bad).is_err());
         }
     }
+    #[test]
+    fn pair_requires_one_exact_slot() {
+        for slot in [1, 2] {
+            let cmdline = format!("quiet oswiz.slot={slot} oswiz.mode=pair");
+            assert_eq!(boot_mode(&cmdline).unwrap(), Mode::Pair(slot));
+        }
+        for args in [
+            "",
+            "oswiz.slot=0",
+            "oswiz.slot=3",
+            "oswiz.slot=01",
+            "noswiz.slot=1",
+            "oswiz.slot=1 oswiz.slot=2",
+            "oswiz.slot=1 oswiz.slot=1",
+        ] {
+            assert!(boot_mode(&format!("oswiz.mode=pair {args}")).is_err());
+        }
+    }
+
+    #[test]
+    fn firmware_requires_slot_one_only() {
+        assert_eq!(
+            boot_mode("oswiz.mode=firmware oswiz.slot=1").unwrap(),
+            Mode::Firmware
+        );
+        for args in [
+            "",
+            "oswiz.slot=2",
+            "oswiz.slot=01",
+            "oswiz.slot=1 oswiz.slot=1",
+            "oswiz.slot=1 oswiz.mode=pair",
+        ] {
+            assert!(boot_mode(&format!("oswiz.mode=firmware {args}")).is_err());
+        }
+    }
+
     #[test]
     fn require_exact_output_and_exit() {
         assert!(matches_result(b"OK\r\n", Some(37), "OK", 37));

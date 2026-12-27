@@ -1,0 +1,883 @@
+[
+  {
+    "id": "C1",
+    "arm": "combined",
+    "status": "pass",
+    "record": {
+      "windows": "HARDWARE NVIDIA GeForce RTX 3080 feature=0xb000",
+      "linux": "D3D12 (NVIDIA GeForce RTX 3080)",
+      "samples": [
+        {
+          "phase": "before",
+          "elapsed_s": 0.004,
+          "d3d11_readbacks": 32,
+          "glx_intervals": 0,
+          "x11_bytes": [
+            34844416,
+            280228
+          ]
+        },
+        {
+          "phase": "open-0",
+          "elapsed_s": 5.85,
+          "d3d11_readbacks": 64,
+          "glx_intervals": 1,
+          "x11_bytes": [
+            75524652,
+            297012
+          ]
+        },
+        {
+          "phase": "closed-0",
+          "elapsed_s": 9.388,
+          "d3d11_readbacks": 96,
+          "glx_intervals": 1,
+          "x11_bytes": [
+            88743084,
+            303772
+          ]
+        },
+        {
+          "phase": "open-1",
+          "elapsed_s": 13.838,
+          "d3d11_readbacks": 128,
+          "glx_intervals": 2,
+          "x11_bytes": [
+            127608620,
+            316328
+          ]
+        },
+        {
+          "phase": "closed-1",
+          "elapsed_s": 15.544,
+          "d3d11_readbacks": 160,
+          "glx_intervals": 3,
+          "x11_bytes": [
+            140628944,
+            319628
+          ]
+        }
+      ],
+      "guest": "WHP / KernelWiz / ShellWiz / CPU Softpipe / external X11",
+      "sha256": {
+        "kernelwiz.bin": "b0347404af4b883f9a91012e5163da5a636e113cbbec2adb1e022c64399958e0",
+        "whpwiz.exe": "ae4e9728531a614675902425a8af3e77ad0cad5cf98f3316c0d1cccb68147604",
+        "session.tar": "bf5ebc429d15164f73d7c46608bce3b8af8687d5e41ead9c5ae64e74a8ee04e4",
+        "host_gpu.exe": "1b240c683fc83875a1f01d5a625997366f363efbcaa87ef9ef247625dea3befe",
+        "shellwiz": "ccc5d00d5471ab94d64cf3b7554260500435ba74734fd1ec9d1589f0e11f4ab6"
+      }
+    },
+    "frame_checks": {
+      "initial": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "1d86d974b296508919b7956b6c34a8aed5b127691a6aae7f96e84c6fe30f1448"
+      },
+      "open-0": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "bf47761299de56429163935e22ed64702bf10d10604a9937b866f3db36ddfa09"
+      },
+      "closed-0": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "1bd465588bccb0f1d843900e920e17d323c9bdfa1c110b8db076a0a31c7100a5"
+      },
+      "open-1": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "44823e9d8277782af8de82a2cc0405ef72a08b5d9725563385ce9cb4f52cf2fe"
+      },
+      "closed-1": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "a23836cd51e7ac6227341419900576f7690a57f77614cb03ea710ca1c082e389"
+      }
+    }
+  },
+  {
+    "id": "C2",
+    "arm": "combined",
+    "status": "pass",
+    "record": {
+      "windows": "HARDWARE NVIDIA GeForce RTX 3080 feature=0xb000",
+      "linux": "D3D12 (NVIDIA GeForce RTX 3080)",
+      "samples": [
+        {
+          "phase": "before",
+          "elapsed_s": 0.014,
+          "d3d11_readbacks": 32,
+          "glx_intervals": 0,
+          "x11_bytes": [
+            37010040,
+            281044
+          ]
+        },
+        {
+          "phase": "open-0",
+          "elapsed_s": 6.794,
+          "d3d11_readbacks": 64,
+          "glx_intervals": 1,
+          "x11_bytes": [
+            80804796,
+            299764
+          ]
+        },
+        {
+          "phase": "closed-0",
+          "elapsed_s": 10.736,
+          "d3d11_readbacks": 96,
+          "glx_intervals": 2,
+          "x11_bytes": [
+            105780264,
+            307464
+          ]
+        },
+        {
+          "phase": "open-1",
+          "elapsed_s": 14.676,
+          "d3d11_readbacks": 128,
+          "glx_intervals": 3,
+          "x11_bytes": [
+            135443636,
+            317488
+          ]
+        },
+        {
+          "phase": "closed-1",
+          "elapsed_s": 17.698,
+          "d3d11_readbacks": 160,
+          "glx_intervals": 3,
+          "x11_bytes": [
+            161484564,
+            324472
+          ]
+        }
+      ],
+      "guest": "WHP / KernelWiz / ShellWiz / CPU Softpipe / external X11",
+      "sha256": {
+        "kernelwiz.bin": "b0347404af4b883f9a91012e5163da5a636e113cbbec2adb1e022c64399958e0",
+        "whpwiz.exe": "ae4e9728531a614675902425a8af3e77ad0cad5cf98f3316c0d1cccb68147604",
+        "session.tar": "bf5ebc429d15164f73d7c46608bce3b8af8687d5e41ead9c5ae64e74a8ee04e4",
+        "host_gpu.exe": "1b240c683fc83875a1f01d5a625997366f363efbcaa87ef9ef247625dea3befe",
+        "shellwiz": "ccc5d00d5471ab94d64cf3b7554260500435ba74734fd1ec9d1589f0e11f4ab6"
+      }
+    },
+    "frame_checks": {
+      "initial": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "bdce29061b32851f9be939c542d2dfa95f088bb992d8b586a4f526181083859d"
+      },
+      "open-0": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "a3a720947ff37deb0f54117cca5bd4ec93117bcb765c4658718cad4c32ff5bf7"
+      },
+      "closed-0": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "ea2a4f735d75ca5847c397ab596624b1c3013b2483e2aacd0b29c117330eb0f6"
+      },
+      "open-1": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "44823e9d8277782af8de82a2cc0405ef72a08b5d9725563385ce9cb4f52cf2fe"
+      },
+      "closed-1": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "0864b0bc721efbff7006f04d9e320eb70a25b43aaddf6d0a8d5ff732ff4b3586"
+      }
+    }
+  },
+  {
+    "id": "C3",
+    "arm": "combined",
+    "status": "fail",
+    "error": "RuntimeError: Unexpected frame for open-1.bgra",
+    "frame_checks": {
+      "initial": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "bdce29061b32851f9be939c542d2dfa95f088bb992d8b586a4f526181083859d"
+      },
+      "open-0": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "8abfb14979c3976125d53204bd4505c4e311c30c1c679dd43a06a348c4bb0920"
+      },
+      "closed-0": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "f4c57395f6826f276fbb5834d1542f5830630bcfdf2de5d67364ac2a8e040251"
+      },
+      "open-1": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "bc41244e0b1ec13e7ae071dfdb8e98997e8fc76aa3c4d3b0f89faf5b1cec9783"
+      }
+    }
+  },
+  {
+    "id": "D1",
+    "arm": "guest-only",
+    "status": "pass",
+    "record": {
+      "guest": "WHP / KernelWiz / ShellWiz / CPU Softpipe / external X11",
+      "samples": [
+        {
+          "phase": "open-0",
+          "elapsed_s": 3.966,
+          "x11_bytes": [
+            79442052,
+            297716
+          ]
+        },
+        {
+          "phase": "closed-0",
+          "elapsed_s": 6.538,
+          "x11_bytes": [
+            92660076,
+            303500
+          ]
+        },
+        {
+          "phase": "open-1",
+          "elapsed_s": 10.015,
+          "x11_bytes": [
+            127607664,
+            314468
+          ]
+        },
+        {
+          "phase": "closed-1",
+          "elapsed_s": 12.57,
+          "x11_bytes": [
+            149731144,
+            320932
+          ]
+        }
+      ]
+    },
+    "frame_checks": {
+      "initial": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "96232103b8335bb53ed5c75b9f3b7b91f7979a9eb20fcfd693f6df782f90cbf0"
+      },
+      "open-0": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "72f58382b61044d15ddc7f07ae807a980073bafc94177d65e6ab0f4cc938c1c6"
+      },
+      "closed-0": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "b0ecbedb02f7b26a6b8e69b2c348bed9252ff6fddd6d211c376180cdb5bb1219"
+      },
+      "open-1": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "44d074f1be579954635e335dba0b886b4fee04c9beb08207622e578b6adcf33c"
+      },
+      "closed-1": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "0da8320395b081ef69274a6f376820d4c84010fbedd8acb07603f0be691fc2e2"
+      }
+    }
+  },
+  {
+    "id": "D2",
+    "arm": "guest-only",
+    "status": "pass",
+    "record": {
+      "guest": "WHP / KernelWiz / ShellWiz / CPU Softpipe / external X11",
+      "samples": [
+        {
+          "phase": "open-0",
+          "elapsed_s": 3.476,
+          "x11_bytes": [
+            79442352,
+            298344
+          ]
+        },
+        {
+          "phase": "closed-0",
+          "elapsed_s": 7.417,
+          "x11_bytes": [
+            106751444,
+            307292
+          ]
+        },
+        {
+          "phase": "open-1",
+          "elapsed_s": 11.374,
+          "x11_bytes": [
+            141895972,
+            318888
+          ]
+        },
+        {
+          "phase": "closed-1",
+          "elapsed_s": 13.488,
+          "x11_bytes": [
+            161623408,
+            324432
+          ]
+        }
+      ]
+    },
+    "frame_checks": {
+      "initial": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "9c2d74e23b4734b9ab7b2651863f5325c24708a7d28c4fbca90d67963761709f"
+      },
+      "open-0": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "12a9f2e5ee1d0855502b8161ba244200458753b17227cf62b37bcc94089ee734"
+      },
+      "closed-0": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "1d883e72f1db73d085bb318e903779f4a3a9da6fa3b2daacefa80156a8160014"
+      },
+      "open-1": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "b1319eb32f95c0b97b7f25d2a8dade0bf34bdbca2ec490f96a01a9dd48c7d83e"
+      },
+      "closed-1": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "752f8057bfdf438a5b1ef29c32bff07267576b536d293ce8db2ee1f1c1e53560"
+      }
+    }
+  },
+  {
+    "id": "D3",
+    "arm": "guest-only",
+    "status": "pass",
+    "record": {
+      "guest": "WHP / KernelWiz / ShellWiz / CPU Softpipe / external X11",
+      "samples": [
+        {
+          "phase": "open-0",
+          "elapsed_s": 4.906,
+          "x11_bytes": [
+            79442772,
+            299060
+          ]
+        },
+        {
+          "phase": "closed-0",
+          "elapsed_s": 8.412,
+          "x11_bytes": [
+            92854056,
+            303944
+          ]
+        },
+        {
+          "phase": "open-1",
+          "elapsed_s": 13.997,
+          "x11_bytes": [
+            132793256,
+            316364
+          ]
+        },
+        {
+          "phase": "closed-1",
+          "elapsed_s": 17.062,
+          "x11_bytes": [
+            149732240,
+            323100
+          ]
+        }
+      ]
+    },
+    "frame_checks": {
+      "initial": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "9c2d74e23b4734b9ab7b2651863f5325c24708a7d28c4fbca90d67963761709f"
+      },
+      "open-0": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "12a9f2e5ee1d0855502b8161ba244200458753b17227cf62b37bcc94089ee734"
+      },
+      "closed-0": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "b0ecbedb02f7b26a6b8e69b2c348bed9252ff6fddd6d211c376180cdb5bb1219"
+      },
+      "open-1": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "f5c9bc8e99274500badc2a3f13bb25983b34826e1b58a6be7ee91bcb91a7763c"
+      },
+      "closed-1": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "cc20c0b1eb91f4db87b3aabfa50a63f67cf9c26e409e2a70d9a2e6b065ad710c"
+      }
+    }
+  },
+  {
+    "id": "E1",
+    "arm": "combined",
+    "status": "pass",
+    "record": {
+      "windows": "HARDWARE NVIDIA GeForce RTX 3080 feature=0xb000",
+      "linux": "D3D12 (NVIDIA GeForce RTX 3080)",
+      "samples": [
+        {
+          "phase": "before",
+          "elapsed_s": 0.008,
+          "d3d11_readbacks": 32,
+          "glx_intervals": 0,
+          "x11_bytes": [
+            35195320,
+            280796
+          ]
+        },
+        {
+          "phase": "open-0",
+          "elapsed_s": 5.363,
+          "d3d11_readbacks": 64,
+          "glx_intervals": 1,
+          "x11_bytes": [
+            75525068,
+            297908
+          ]
+        },
+        {
+          "phase": "closed-0",
+          "elapsed_s": 8.419,
+          "d3d11_readbacks": 96,
+          "glx_intervals": 1,
+          "x11_bytes": [
+            89323952,
+            303456
+          ]
+        },
+        {
+          "phase": "open-1",
+          "elapsed_s": 13.811,
+          "d3d11_readbacks": 128,
+          "glx_intervals": 2,
+          "x11_bytes": [
+            132793248,
+            316508
+          ]
+        },
+        {
+          "phase": "closed-1",
+          "elapsed_s": 16.866,
+          "d3d11_readbacks": 160,
+          "glx_intervals": 3,
+          "x11_bytes": [
+            157019564,
+            323424
+          ]
+        }
+      ],
+      "guest": "WHP / KernelWiz / ShellWiz / CPU Softpipe / external X11",
+      "sha256": {
+        "kernelwiz.bin": "b0347404af4b883f9a91012e5163da5a636e113cbbec2adb1e022c64399958e0",
+        "whpwiz.exe": "ae4e9728531a614675902425a8af3e77ad0cad5cf98f3316c0d1cccb68147604",
+        "session.tar": "bf5ebc429d15164f73d7c46608bce3b8af8687d5e41ead9c5ae64e74a8ee04e4",
+        "host_gpu.exe": "1b240c683fc83875a1f01d5a625997366f363efbcaa87ef9ef247625dea3befe",
+        "shellwiz": "ccc5d00d5471ab94d64cf3b7554260500435ba74734fd1ec9d1589f0e11f4ab6"
+      }
+    },
+    "frame_checks": {
+      "initial": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "5dc2b722784c1bf72909516d4ea5819394cfebd4b824f18c17dc0f6e15978f7c"
+      },
+      "open-0": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "813fb192cc2caa6af21c65f316bb56c3b9e5a7036baf5f032e2393728ababcd3"
+      },
+      "closed-0": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "35d2fd8806019afa198d4307c1883141e3a013b7f94812fbbe07629de29b2a4d"
+      },
+      "open-1": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "3c4eb05831971aebe1e73b7a3c9a0cdb4daa6b7698c85da7f981034b1fd7672a"
+      },
+      "closed-1": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "cefe4537da56eef755a49186e59ba6b00b09711869e6657a4739878c73ee2db3"
+      }
+    }
+  },
+  {
+    "id": "F1",
+    "arm": "guest-only",
+    "status": "fail",
+    "error": "RuntimeError: Unexpected frame for open-1.bgra",
+    "frame_checks": {
+      "initial": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "5dc2b722784c1bf72909516d4ea5819394cfebd4b824f18c17dc0f6e15978f7c"
+      },
+      "open-0": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "813fb192cc2caa6af21c65f316bb56c3b9e5a7036baf5f032e2393728ababcd3"
+      },
+      "closed-0": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "2fd16458f2fa2938844b05d495373f5b556fb92aa20e268edf8d80c37292ddb0"
+      },
+      "open-1": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "8b903e7c24163819885ec43f3155871955935f20e10704aca0e78844a947224c"
+      }
+    }
+  },
+  {
+    "id": "F2",
+    "arm": "guest-only",
+    "status": "pass",
+    "record": {
+      "guest": "WHP / KernelWiz / ShellWiz / CPU Softpipe / external X11",
+      "samples": [
+        {
+          "phase": "open-0",
+          "elapsed_s": 4.401,
+          "x11_bytes": [
+            79442572,
+            298844
+          ]
+        },
+        {
+          "phase": "closed-0",
+          "elapsed_s": 9.491,
+          "x11_bytes": [
+            112484292,
+            309696
+          ]
+        },
+        {
+          "phase": "open-1",
+          "elapsed_s": 14.958,
+          "x11_bytes": [
+            153974344,
+            323040
+          ]
+        },
+        {
+          "phase": "closed-1",
+          "elapsed_s": 18.445,
+          "x11_bytes": [
+            179690348,
+            329928
+          ]
+        }
+      ]
+    },
+    "frame_checks": {
+      "initial": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "e60aacfaaae88f40d14fdd0a34e1efe7bd3bed756efaa0f5d6c1cfbf8df05210"
+      },
+      "open-0": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "390552c419319ff593a2dcda6e0e9a41ccc689e98b6c898ba236eb7271285ce5"
+      },
+      "closed-0": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "97ba189de40def3542010e56f9593407d18a15e983b24708868db29fa6fbc0f8"
+      },
+      "open-1": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "ae2cee31f73cad6e5225ff5345d3ec5e1d8b2d6222a6e513edb26669add73da9"
+      },
+      "closed-1": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "845fe65ee9ed0cfb358b229e05fd82f62e4a1d5fc49ccdb3737267351d0f8975"
+      }
+    }
+  },
+  {
+    "id": "E2",
+    "arm": "combined",
+    "status": "pass",
+    "record": {
+      "windows": "HARDWARE NVIDIA GeForce RTX 3080 feature=0xb000",
+      "linux": "D3D12 (NVIDIA GeForce RTX 3080)",
+      "samples": [
+        {
+          "phase": "before",
+          "elapsed_s": 0.011,
+          "d3d11_readbacks": 32,
+          "glx_intervals": 0,
+          "x11_bytes": [
+            37010040,
+            281044
+          ]
+        },
+        {
+          "phase": "open-0",
+          "elapsed_s": 5.113,
+          "d3d11_readbacks": 64,
+          "glx_intervals": 1,
+          "x11_bytes": [
+            70339620,
+            296068
+          ]
+        },
+        {
+          "phase": "closed-0",
+          "elapsed_s": 8.183,
+          "d3d11_readbacks": 96,
+          "glx_intervals": 1,
+          "x11_bytes": [
+            88546040,
+            302956
+          ]
+        },
+        {
+          "phase": "open-1",
+          "elapsed_s": 13.114,
+          "d3d11_readbacks": 128,
+          "glx_intervals": 2,
+          "x11_bytes": [
+            119772768,
+            313132
+          ]
+        },
+        {
+          "phase": "closed-1",
+          "elapsed_s": 15.298,
+          "d3d11_readbacks": 160,
+          "glx_intervals": 3,
+          "x11_bytes": [
+            136710976,
+            318212
+          ]
+        }
+      ],
+      "guest": "WHP / KernelWiz / ShellWiz / CPU Softpipe / external X11",
+      "sha256": {
+        "kernelwiz.bin": "b0347404af4b883f9a91012e5163da5a636e113cbbec2adb1e022c64399958e0",
+        "whpwiz.exe": "ae4e9728531a614675902425a8af3e77ad0cad5cf98f3316c0d1cccb68147604",
+        "session.tar": "bf5ebc429d15164f73d7c46608bce3b8af8687d5e41ead9c5ae64e74a8ee04e4",
+        "host_gpu.exe": "1b240c683fc83875a1f01d5a625997366f363efbcaa87ef9ef247625dea3befe",
+        "shellwiz": "ccc5d00d5471ab94d64cf3b7554260500435ba74734fd1ec9d1589f0e11f4ab6"
+      }
+    },
+    "frame_checks": {
+      "initial": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "cb4db071d0d549b1dc3ebbcb6fd40af10e68cf425ff4dbec9061e61e36de8ae2"
+      },
+      "open-0": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "d1f129b0daaf74f21f81358d0a9bf0a2495b0419ef5a4793889eff2cc964b659"
+      },
+      "closed-0": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "5493c0288a21ddbaa6c7bf0722314d9a8f044b02306f3d2696c3bacdb907f2e1"
+      },
+      "open-1": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "4b4d4d19b9c8edcb419bd88ba637be0991119f0834611581e5ad7019163b9171"
+      },
+      "closed-1": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "958a42d240acc8759280f49e73e3b0daba495e578c68ee57cb9aba4a01d6c279"
+      }
+    }
+  },
+  {
+    "id": "E3",
+    "arm": "combined",
+    "status": "pass",
+    "record": {
+      "windows": "HARDWARE NVIDIA GeForce RTX 3080 feature=0xb000",
+      "linux": "D3D12 (NVIDIA GeForce RTX 3080)",
+      "samples": [
+        {
+          "phase": "before",
+          "elapsed_s": 0.01,
+          "d3d11_readbacks": 32,
+          "glx_intervals": 0,
+          "x11_bytes": [
+            37009896,
+            280828
+          ]
+        },
+        {
+          "phase": "open-0",
+          "elapsed_s": 5.268,
+          "d3d11_readbacks": 64,
+          "glx_intervals": 1,
+          "x11_bytes": [
+            79442172,
+            297844
+          ]
+        },
+        {
+          "phase": "closed-0",
+          "elapsed_s": 8.347,
+          "d3d11_readbacks": 96,
+          "glx_intervals": 1,
+          "x11_bytes": [
+            95964968,
+            304568
+          ]
+        },
+        {
+          "phase": "open-1",
+          "elapsed_s": 13.385,
+          "d3d11_readbacks": 128,
+          "glx_intervals": 2,
+          "x11_bytes": [
+            132793340,
+            316656
+          ]
+        },
+        {
+          "phase": "closed-1",
+          "elapsed_s": 16.019,
+          "d3d11_readbacks": 160,
+          "glx_intervals": 3,
+          "x11_bytes": [
+            153649144,
+            322412
+          ]
+        }
+      ],
+      "guest": "WHP / KernelWiz / ShellWiz / CPU Softpipe / external X11",
+      "sha256": {
+        "kernelwiz.bin": "b0347404af4b883f9a91012e5163da5a636e113cbbec2adb1e022c64399958e0",
+        "whpwiz.exe": "ae4e9728531a614675902425a8af3e77ad0cad5cf98f3316c0d1cccb68147604",
+        "session.tar": "bf5ebc429d15164f73d7c46608bce3b8af8687d5e41ead9c5ae64e74a8ee04e4",
+        "host_gpu.exe": "1b240c683fc83875a1f01d5a625997366f363efbcaa87ef9ef247625dea3befe",
+        "shellwiz": "ccc5d00d5471ab94d64cf3b7554260500435ba74734fd1ec9d1589f0e11f4ab6"
+      }
+    },
+    "frame_checks": {
+      "initial": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "cb4db071d0d549b1dc3ebbcb6fd40af10e68cf425ff4dbec9061e61e36de8ae2"
+      },
+      "open-0": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "d56ab69eb9dd9e1a4414c11cae23ef758be00dba55c249491d799450b547a05b"
+      },
+      "closed-0": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "13971579a5a3046115935414349ee1a6ca770de4f870a039b813544f362cce11"
+      },
+      "open-1": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "6c0055139edb6f2b1bc7c2807b963978f76ec6eafd0becf0cfa3e4e942659c52"
+      },
+      "closed-1": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "9270fee9906ed3f971f3b24e7445f4a05d1ef48384fecabb9a91e37a780d99b4"
+      }
+    }
+  },
+  {
+    "id": "F3",
+    "arm": "guest-only",
+    "status": "pass",
+    "record": {
+      "guest": "WHP / KernelWiz / ShellWiz / CPU Softpipe / external X11",
+      "samples": [
+        {
+          "phase": "open-0",
+          "elapsed_s": 3.954,
+          "x11_bytes": [
+            75525284,
+            298472
+          ]
+        },
+        {
+          "phase": "closed-0",
+          "elapsed_s": 10.002,
+          "x11_bytes": [
+            123690136,
+            312744
+          ]
+        },
+        {
+          "phase": "open-1",
+          "elapsed_s": 14.37,
+          "x11_bytes": [
+            158835024,
+            324976
+          ]
+        },
+        {
+          "phase": "closed-1",
+          "elapsed_s": 16.484,
+          "x11_bytes": [
+            176876016,
+            330568
+          ]
+        }
+      ]
+    },
+    "frame_checks": {
+      "initial": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "4730a1f336d76d51d7893640a8421e851f6bfc6a7e5e9c57e43aab79fde55de7"
+      },
+      "open-0": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "e16ada7e596989ce7c78b60849f16e2f40db90fdfb2c9f00a45ad12505fb6fe0"
+      },
+      "closed-0": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "f49fd75defbacd342410e34b5b607942afe33d9b439a0c3fcb8adb9eeba121fd"
+      },
+      "open-1": {
+        "desktop": false,
+        "menu": true,
+        "sha256_bgra": "e1dc8551af50727a652eebfb7d11670557225cab69da98cc11024cc365dff137"
+      },
+      "closed-1": {
+        "desktop": true,
+        "menu": false,
+        "sha256_bgra": "a65d18e094999e4d77193829bca2843faffc410f8e37e648c0f236cc13e417e8"
+      }
+    }
+  }
+]

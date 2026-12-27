@@ -1,4 +1,4 @@
-//! One built-in, synchronous ShellWiz session on the single guest CPU.
+//! One built-in, synchronous lab session on the single guest CPU.
 use super::{CALLS, Frame, PID, Serial, devices, finish};
 use core::arch::asm;
 use core::fmt::Write;
@@ -12,10 +12,12 @@ const WIDTH: usize = 1152;
 const HEIGHT: usize = 720;
 const _: () = assert!(!IMAGE.is_empty() && IMAGE.len() <= SHADOW - BASE);
 
+static SHELL_PID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static READY: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "C" {
+    static ticks: u64;
     fn activate_shell();
     fn seal_shell();
     fn enter_shell() -> u64;
@@ -36,6 +38,7 @@ pub fn launch() {
         seal_shell();
     }
     let id = PID.fetch_add(1, Ordering::Relaxed) + 1;
+    SHELL_PID.store(id, Ordering::Relaxed);
     READY.store(false, Ordering::Relaxed);
     ACTIVE.store(true, Ordering::Relaxed);
     // SAFETY: the initialized image and empty stack are mapped for ring 3.
@@ -66,6 +69,13 @@ fn input(wait: bool) -> u64 {
     match event {
         None => 0,
         Some(devices::Event::Key(key)) => 0x100 | u64::from(key),
+        Some(devices::Event::Absolute { x, y, left, right }) => {
+            0x600
+                | u64::from(left)
+                | (u64::from(right) << 1)
+                | ((x as u64) << 16)
+                | ((y as u64) << 32)
+        }
         Some(devices::Event::Mouse {
             dx,
             dy,
@@ -119,7 +129,13 @@ pub(super) fn service(f: &mut Frame) -> u64 {
         2 => present(f.fd, f.ptr),
         3 => time(),
         4 => CALLS.load(Ordering::Relaxed),
-        39 => PID.load(Ordering::Relaxed),
+        // SAFETY: the single CPU updates this aligned PIT counter in entry.S.
+        5 => unsafe { core::ptr::read_volatile(&raw const ticks) },
+        6 => u64::from(devices::absolute_pointer()),
+        7 => super::process::file_size(f.fd),
+        8 => super::process::launch(f.fd),
+        9 => u64::from(super::process::self_test()),
+        39 => SHELL_PID.load(Ordering::Relaxed),
         60 => return 0x100 | (f.fd & 255),
         _ => u64::MAX,
     };

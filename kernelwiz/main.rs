@@ -4,13 +4,25 @@
 use core::arch::{asm, global_asm};
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "svm-media"))]
 mod devices;
+mod modules;
+mod process;
 #[cfg(feature = "desktop")]
 mod session;
 use kernelwiz::{Abi, Call, PAGE, elf_text, span};
 
-global_asm!(include_str!("entry.S"), options(att_syntax));
+const HUGE: usize = 2 * 1024 * 1024;
+const PIE_SLOT: usize = kernelwiz::image::PIE_BASE as usize / HUGE;
+const PIE_END: usize = PIE_SLOT + kernelwiz::image::EXTENDED_SIZE / HUGE;
+const _: () = assert!(PIE_END <= 512 && kernelwiz::image::EXTENDED_SIZE.is_multiple_of(HUGE));
+global_asm!(
+    include_str!("entry.S"),
+    pie_start = const PIE_SLOT,
+    pie_end = const PIE_END,
+    pt_bytes = const kernelwiz::image::PAGES * kernelwiz::image::PROCESSES * size_of::<u64>(),
+    options(att_syntax)
+);
 
 const LINUX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/linux"));
 const DARWIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/darwin"));
@@ -60,6 +72,9 @@ impl Write for Serial {
 }
 macro_rules! line { ($($t:tt)*) => {let _ = writeln!(Serial,$($t)*);}; }
 
+#[cfg(feature = "svm-lab")]
+mod monitor;
+
 fn finish(ok: bool) -> ! {
     let code: u32 = if ok { 0x10 } else { 0x11 };
     // SAFETY: the boot script attaches QEMU's test exit device here.
@@ -79,7 +94,8 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     finish(false)
 }
 
-// The first six words of the saved register frame in entry.S.
+// Complete syscall frame in entry.S. A scheduled thread resumes via sysretq.
+#[derive(Clone, Copy, Default)]
 #[repr(C)]
 struct Frame {
     nr: u64,
@@ -88,6 +104,16 @@ struct Frame {
     len: u64,
     rip: u64,
     flags: u64,
+    r8: u64,
+    r9: u64,
+    r10: u64,
+    r12: u64,
+    r13: u64,
+    r14: u64,
+    r15: u64,
+    rbp: u64,
+    rbx: u64,
+    rsp: u64,
 }
 
 #[unsafe(no_mangle)]
@@ -98,6 +124,9 @@ extern "C" fn dispatch(f: &mut Frame) -> u64 {
         Abi::Linux
     };
     CALLS.fetch_add(1, Ordering::Relaxed);
+    if process::active() {
+        return process::service(f);
+    }
     #[cfg(feature = "desktop")]
     if session::active() {
         return session::service(f);
@@ -190,7 +219,7 @@ fn suite() -> bool {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn kmain() -> ! {
+extern "C" fn kmain(boot_info: usize) -> ! {
     for (p, b) in [(1, 0), (3, 0x80), (0, 1), (1, 0), (3, 3), (2, 0xc7), (4, 3)] {
         output(0x3f8 + p, b);
     }
@@ -214,11 +243,28 @@ extern "C" fn kmain() -> ! {
     }
     line!("OsWiz  /  KernelWiz 0.1.0  /  x86-64");
     #[cfg(feature = "desktop")]
-    line!("Standalone kernel   |   ShellWiz desktop   |   one CPU");
+    line!("Standalone kernel   |   lab desktop   |   one CPU");
     #[cfg(not(feature = "desktop"))]
     line!("Standalone kernel   |   serial lab   |   one CPU");
+    #[cfg(feature = "svm-lab")]
+    if boot_info != 0 {
+        finish(monitor::run(boot_info));
+    }
     if !suite() {
         finish(false);
+    }
+    match modules::executable(boot_info) {
+        Ok(Some(module)) => finish(process::run_file(
+            module.file,
+            module.command,
+            module.large_ram,
+            module.session_ram,
+        )),
+        Err(()) => {
+            line!("MODULE_REJECT invalid multiboot record");
+            finish(false);
+        }
+        Ok(None) => {}
     }
     #[cfg(feature = "desktop")]
     session::launch();

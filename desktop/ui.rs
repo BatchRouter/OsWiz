@@ -1,14 +1,14 @@
 use super::*;
 use Box2 as R;
 #[derive(Clone, Copy)]
-struct Theme {
-    bg: u32,
-    fg: u32,
-    sub: u32,
-    tile: u32,
-    line: u32,
-    hot: u32,
-    blue: u32,
+pub(super) struct Theme {
+    pub(super) bg: u32,
+    pub(super) fg: u32,
+    pub(super) sub: u32,
+    pub(super) tile: u32,
+    pub(super) line: u32,
+    pub(super) hot: u32,
+    pub(super) blue: u32,
 }
 const DARK: Theme = Theme {
     bg: 0x101d2d,
@@ -29,25 +29,30 @@ const LIGHT: Theme = Theme {
     blue: 0x006a83,
 };
 impl Desk {
-    fn theme(&self) -> Theme {
-        if self.session.dark { DARK } else { LIGHT }
+    pub(super) fn theme(&self) -> Theme {
+        let mut t = if self.session.dark { DARK } else { LIGHT };
+        t.blue = self.session.preferences.accent(self.session.dark);
+        t
     }
     pub fn draw(&mut self, c: &mut Canvas) {
         self.len = 0;
         c.background(self.session.wallpaper);
-        for (i, a) in [App::Terminal, App::Notes, App::Calculator, App::Settings]
-            .into_iter()
-            .enumerate()
-        {
-            let y = 22 + i as i32 * 92;
-            if self.bind(R(12, y, 92, 84), Hit::Open(a)) {
-                c.tint(R(12, y, 92, 84), 10, 0xffffff, 38);
+        if self.session.preferences.desktop_icons {
+            self.shortcuts(c);
+            for (i, a) in [App::Terminal, App::Notes, App::Calculator, App::Settings]
+                .into_iter()
+                .enumerate()
+            {
+                let y = 22 + i as i32 * 92;
+                if self.bind(R(12, y, 92, 84), Hit::Open(a)) {
+                    c.tint(R(12, y, 92, 84), 10, 0xffffff, 38);
+                }
+                c.icon(a.index(), 38, y + 7, 40);
+                c.center(59, y + 55, a.title(), 2, 0x051022);
+                c.center(58, y + 54, a.title(), 2, 0xffffff);
             }
-            c.icon(a.index(), 38, y + 7, 40);
-            c.center(59, y + 55, a.title(), 2, 0x051022);
-            c.center(58, y + 54, a.title(), 2, 0xffffff);
         }
-        let mut order = [App::Welcome; 6];
+        let mut order = [App::Welcome; APPS.len()];
         let mut n = 0;
         for a in self.session.visible() {
             order[n] = a;
@@ -106,24 +111,34 @@ impl Desk {
         let t = self.theme();
         c.tint(R(0, 660, 1152, 60), 0, t.bg, 247);
         c.rect(R(0, 660, 1152, 1), t.line);
-        c.icon(6, 23, 680, 20);
-        c.text(52, 682, "OsWiz", 2, t.fg);
-        let start = R(312, 668, 46, 44);
+        let pref = self.session.preferences.clone();
+        let shift = if pref.centered {
+            if pref.show_search { 0 } else { 82 }
+        } else {
+            -294
+        };
+        if pref.centered {
+            c.icon(6, 23, 680, 20);
+            c.text(52, 682, "OsWiz", 2, t.fg);
+        }
+        let start = R(312 + shift, 668, 46, 44);
         if self.bind(start, Hit::Start) || self.session.start {
             c.round(start, 9, t.hot);
         }
         for i in 0..4 {
             c.round(
-                R(322 + i % 2 * 14, 677 + i / 2 * 14, 12, 12),
+                R(322 + shift + i % 2 * 14, 677 + i / 2 * 14, 12, 12),
                 3,
                 [0x40cef2, 0x50e3ca, 0x378df8, 0x37b7ff][i as usize],
             );
         }
-        let search = R(368, 672, 153, 36);
-        let over = self.bind(search, Hit::Search);
-        c.round(search, 18, if over { t.hot } else { t.tile });
-        c.icon(8, 381, 680, 20);
-        c.text(411, 682, "Search", 1, t.sub);
+        if pref.show_search {
+            let search = R(368 + shift, 672, 153, 36);
+            let over = self.bind(search, Hit::Search);
+            c.round(search, 18, if over { t.hot } else { t.tile });
+            c.icon(8, 381 + shift, 680, 20);
+            c.text(411 + shift, 682, "Search", 1, t.sub);
+        }
         for (i, a) in [
             App::Welcome,
             App::Terminal,
@@ -131,11 +146,12 @@ impl Desk {
             App::Calculator,
             App::Settings,
             App::About,
+            App::Applications,
         ]
         .into_iter()
         .enumerate()
         {
-            let x = 535 + i as i32 * 51;
+            let x = 535 + shift - if pref.show_search { 0 } else { 165 } + i as i32 * 51;
             let r = R(x, 668, 46, 44);
             let active = self.session.focused() == Some(a);
             if self.bind(r, Hit::Pin(a)) || active {
@@ -155,22 +171,48 @@ impl Desk {
             c.round(R(950, 671, 40, 40), 9, t.hot);
         }
         c.icon(7, 960, 681, 20);
-        c.center(1060, 670, self.clock.time().as_str(), 2, t.fg);
-        c.center(1060, 692, self.clock.date().as_str(), 0, t.sub);
+        let mut clock = Text::<24>::new();
+        let hr = self.clock.hour;
+        let _ = write!(
+            clock,
+            "{:02}:{:02}",
+            if pref.use_12_hours {
+                (hr + 11) % 12 + 1
+            } else {
+                hr
+            },
+            self.clock.minute
+        );
+        if pref.show_seconds {
+            let _ = write!(clock, ":{:02}", self.clock.second);
+        }
+        if pref.use_12_hours {
+            clock.push_str(if hr >= 12 { " PM" } else { " AM" });
+        }
+        c.center(
+            1060,
+            if pref.show_date { 670 } else { 681 },
+            clock.as_str(),
+            2,
+            t.fg,
+        );
+        if pref.show_date {
+            c.center(1060, 692, self.clock.date().as_str(), 0, t.sub);
+        }
         let over = self.bind(R(1131, 660, 21, 60), Hit::Hide);
         c.rect(R(1135, 673, 2, 34), if over { t.blue } else { t.line });
     }
     fn launcher(&mut self, c: &mut Canvas) {
         let t = self.theme();
-        let r = R(323, 257, 506, 391);
+        let r = R(323, 167, 506, 481);
         c.panel(r, t.bg, t.line);
         self.bind(r, Hit::None);
-        c.round(R(350, 282, 452, 42), 18, t.tile);
-        c.icon(8, 364, 293, 20);
+        c.round(R(350, 192, 452, 42), 18, t.tile);
+        c.icon(8, 364, 203, 20);
         let search = self.session.search.as_str();
         c.text(
             394,
-            294,
+            204,
             if search.is_empty() {
                 "Search apps"
             } else {
@@ -181,7 +223,7 @@ impl Desk {
         );
         c.text(
             353,
-            347,
+            257,
             if search.is_empty() {
                 "Pinned"
             } else {
@@ -194,7 +236,7 @@ impl Desk {
         for a in APPS {
             if self.session.matches(a) {
                 let x = 350 + i % 3 * 153;
-                let y = 378 + i / 3 * 95;
+                let y = 288 + i / 3 * 95;
                 let r = R(x, y, 145, 88);
                 if self.bind(r, Hit::Open(a)) || self.session.selected == a.index() {
                     c.round(r, 9, t.hot);
@@ -225,7 +267,12 @@ impl Desk {
         if w.maximized {
             c.rect(frame, t.bg);
         } else {
-            c.panel(frame, t.bg, if active { t.hot } else { t.line });
+            c.frame(
+                frame,
+                t.bg,
+                if active { t.hot } else { t.line },
+                self.session.preferences.corners * 7 / 4,
+            );
         }
         self.bind(R(x + 1, y + 1, b - 2, 44), Hit::Move(a));
         c.icon(a.index(), x + 16, y + 12, 20);
@@ -274,13 +321,7 @@ impl Desk {
                 let y = y + (h - 442) / 2;
                 c.photo(R(x + 1, y + 45, 582, 163), 1, true);
                 c.text(x + 30, y + 89, "Welcome to OsWiz", 5, 0xffffff);
-                c.text(
-                    x + 32,
-                    y + 139,
-                    "ShellWiz running on KernelWiz",
-                    1,
-                    0xe0f3ff,
-                );
+                c.text(x + 32, y + 139, "KernelWiz lab desktop", 1, 0xe0f3ff);
                 c.text(x + 29, y + 230, "Quick launch", 3, t.fg);
                 for (i, app) in [App::Terminal, App::Notes, App::Calculator, App::Settings]
                     .into_iter()
@@ -347,20 +388,8 @@ impl Desk {
                     active,
                 );
             }
-            App::Notes => {
-                c.text(x + 24, y + 66, "Notes are kept until shutdown.", 1, t.sub);
-                let r = R(x + b - 100, y + 57, 78, 35);
-                let over = self.bind(r, Hit::EmptyNotes);
-                c.round(r, 7, if over { t.hot } else { t.tile });
-                c.center(r.0 + 39, y + 66, "Clear", 2, t.fg);
-                c.round(R(x + 20, y + 107, b - 40, h - 127), 10, t.tile);
-                c.lines(
-                    R(x + 38, y + 125, b - 76, h - 160),
-                    self.session.notes.as_str(),
-                    t.fg,
-                    active,
-                );
-            }
+            App::Notes => self.notes(c, w, active),
+            App::Applications => self.programs(c, w),
             App::Calculator => {
                 let x = mid - 166;
                 let y = y + (h - 480) / 2;
@@ -422,64 +451,7 @@ impl Desk {
                     );
                 }
             }
-            App::Settings => {
-                let x = mid - 274;
-                let y = y + (h - 410) / 2;
-                c.text(x + 26, y + 68, "Appearance", 4, t.fg);
-                c.text(x + 26, y + 122, "Color mode", 2, t.fg);
-                for (i, label) in ["Light", "Dark"].into_iter().enumerate() {
-                    let r = R(x + 303 + i as i32 * 112, y + 108, 106, 42);
-                    let dark = i == 1;
-                    let over = self.bind(r, Hit::Theme(dark));
-                    c.round(
-                        r,
-                        9,
-                        if dark == self.session.dark {
-                            t.blue
-                        } else if over {
-                            t.hot
-                        } else {
-                            t.tile
-                        },
-                    );
-                    c.center(
-                        r.0 + 53,
-                        y + 121,
-                        label,
-                        2,
-                        if dark == self.session.dark {
-                            t.bg
-                        } else {
-                            t.fg
-                        },
-                    );
-                }
-                c.text(x + 26, y + 180, "Desktop wallpaper", 2, t.fg);
-                for (i, label) in ["Silk", "Lake", "Dunes"].into_iter().enumerate() {
-                    let r = R(x + 25 + i as i32 * 170, y + 214, 158, 100);
-                    let over = self.bind(r, Hit::Wallpaper(i as u8));
-                    c.round(
-                        r,
-                        5,
-                        if self.session.wallpaper == i as u8 {
-                            t.blue
-                        } else if over {
-                            t.sub
-                        } else {
-                            t.line
-                        },
-                    );
-                    c.photo(r.inset(4), i as u8, false);
-                    c.center(r.0 + 79, y + 324, label, 1, t.fg);
-                }
-                c.text(
-                    x + 26,
-                    y + 368,
-                    "Press 1, 2 or 3 for wallpaper. Space changes color mode.",
-                    0,
-                    t.sub,
-                );
-            }
+            App::Settings => self.settings(c, w),
         }
     }
 }

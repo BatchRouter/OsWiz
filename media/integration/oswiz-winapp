@@ -1,0 +1,42 @@
+#!/bin/sh
+# Linux guest only. A desktop action can request an offline check, never an endpoint.
+set -eu
+client=/usr/bin/xfreerdp3
+approval=/run/oswiz/remoteapp
+endpoint=127.0.0.1:13389
+
+report() {
+    printf '%s\n' "$2" >&2
+    if [ -n "${DISPLAY:-}" ] && [ -x /usr/bin/xmessage ]; then
+        /usr/bin/xmessage -center -title "Windows apps" -buttons OK "$2" || :
+    fi
+    exit "$1"
+}
+
+[ "$#" -eq 2 ] || exit 64
+case "$1" in
+    open|check|plan) action=$1 ;;
+    *) exit 64 ;;
+esac
+case "$2" in
+    notepad|mspaint) app=$2 ;;
+    *) exit 64 ;;
+esac
+
+set -- "/v:$endpoint" "/app:program:||$app" "/wm-class:oswiz-win-$app" \
+    /sec:nla /cert:deny /proxy:ignore -clipboard -grab-keyboard /audio-mode:none /timeout:5000
+if [ "$action" = plan ]; then
+    printf '%s\n' "$client" "$@"
+    exit 0
+fi
+[ -n "${DISPLAY:-}" ] || report 69 "An X11 display is required."
+[ -x "$client" ] || report 69 "FreeRDP 3 is missing."
+# Only the fixed address plus a newline. No shell sourcing or user-supplied flags.
+if [ ! -f "$approval" ] || [ -L "$approval" ] ||
+   ! printf '%s\n' "$endpoint" | /bin/busybox cmp -s - "$approval"; then
+    report 77 "Windows apps are disabled. The local RemoteApp service has not been approved."
+fi
+if [ "$action" = check ]; then
+    report 0 "Local launch is enabled for $app. The Windows service has not been contacted."
+fi
+"$client" "$@" </dev/null || report "$?" "FreeRDP could not run $app. Check the Windows service and its published apps."

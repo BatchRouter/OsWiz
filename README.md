@@ -1,16 +1,28 @@
 # OsWiz
 
-**KernelWiz is the base of OsWiz.** The current build boots a standalone Rust kernel on one x86-64 CPU in QEMU. It has a live serial console, user-mode tasks, page protection and a few system calls. The VM has no drives, shared folders or network. No Linux, Windows or macOS guest image is involved.
+[Bootable KernelWiz desktop CD](media/README.md) starts KernelWiz first. Its RAM-only Linux guest runs the upstream ShellWiz and FileWiz. The private builder can include a Windows DVD, an answer image and a macOS restore archive. Windows 11 Setup ran from the embedded DVD in a separate QEMU process and reached its license screen on ShellWiz. A second channel passed a simulated VNC handshake. The [Mac host helper](media/macos/host/README.md) still needs testing on Apple silicon.
 
-The [graphical build](docs/graphical.md) boots into a native freestanding port of ShellWiz with a taskbar, Start search, mouse and keyboard input, and six built-in windows. It runs one user-mode process. All state is temporary. There is no installer or general application loader. The [Linux reference lab](docs/linux-lab.md) is a separate comparison environment for Wine and the hosted desktop stack.
+[Two guests under KernelWiz](docs/paired-guests.md) covers two independent Linux boots, eight cross-guest worker requests and a separate desktop test that enters UEFI in slot two and resumes the real ShellWiz environment. The [UEFI and DVD experiment](docs/firmware-dvd.md) reaches the DXE driver phase and independently reads the Windows x64 EFI file through KernelWiz. The [plain firmware handoff](docs/efi-reader.md) runs the Windows DVD bootstrap in slot two and reaches the boot prompt. A 1 GiB serial variant checks the complete Windows PE image transfer requested by Windows Boot Manager and resumes Linux. The [graphical board](docs/efi-reader.md#graphical-board) displays the Windows boot logo and reaches the UEFI exit notification. The Windows kernel and Setup remain unverified in this guest. Running the installer still needs the companion VM.
 
-## Run it
+[KernelWiz monitor lab](docs/monitor-lab.md) boots Linux inside a disposable KernelWiz VM using QEMU software virtualization. The [storage prototype](docs/storage-design.md) projects one folder into a read-only FAT16 volume and tests NTFS and ext4 image files. Windows Setup runs separately in QEMU.
+
+**The default viewer starts [the upstream ShellWiz desktop and 20 Wiz apps](docs/upstream-desktop.md).** These are real Linux programs in a temporary Ubuntu 24.04 environment under WSL 2. Open Settings or double-click the app shortcuts. Closing the viewer discards the session. Network and host files are unavailable to the apps.
+
+[Run console programs from ShellWiz](docs/upstream-desktop.md#start-diskless-kernelwiz-programs-from-shellwiz) in separate diskless KernelWiz guests. KernelWiz is the intended standalone base. Its [graphical lab](docs/graphical.md) boots in QEMU and exercises display, input and small user programs. Its experimental desktop is separate from the upstream Linux session. [The runtime inventory](docs/suite-port.md) describes the work needed for the same upstream apps to run on KernelWiz.
+
+On Windows x64, the [hardware-assisted guest profile](docs/whp.md) uses the Windows Hypervisor Platform to boot the serial kernel directly for each console program. Run VMWiz with `--shellwiz-whp` after staging that profile. The Linux desktop uses Mesa D3D12 separately. QEMU TCG remains available for comparison and for hosts without hardware support.
+
+[Packaged Linux programs on KernelWiz](docs/packaged.md) covers 20 executable startup checks and the fifth console shortcut. HashWiz CLI reads the boot filesystem directly using the same executable as the Linux package. A [static build](docs/boot-files.md) remains available. The full graphical HashWiz application keeps its existing Linux desktop icon.
+
+The [graphical guest profile](docs/guest-display.md) adds XEyes and XCalc to the hardware desktop. Each original Ubuntu client executes on standalone KernelWiz and displays its interactive window through a private Linux X server. In the [separate ShellWiz preview](docs/guest-display.md#shellwiz-on-kernelwiz), the upstream ShellWiz app, Settings UI and Mesa software renderer execute inside KernelWiz. Launch VMWiz with `--kernelwiz-shell` after staging that image. The full session and installed suite still require Linux.
+
+## Run the standalone kernel lab
 
 On x86-64 Linux or WSL2, use stable Rust, GNU binutils for x86-64, Python 3, Bash, GNU coreutils and QEMU system x86 with its Multiboot firmware. The build uses Rust's [freestanding target](https://doc.rust-lang.org/rustc/platform-support/x86_64-unknown-none.html).
 
 ```sh
 rustup target add x86_64-unknown-none
-# Desktop requires a sibling ShellWiz clone, Git, tar, patch and QEMU SDL.
+# Desktop requires a sibling ShellWiz clone, Git, tar, patch, LLVM 18 with LLD and QEMU SDL.
 CHECK_SESSION=1 bash scripts/build-desktop.sh
 bash scripts/desktop.sh
 
