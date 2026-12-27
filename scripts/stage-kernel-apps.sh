@@ -30,8 +30,24 @@ cat > "$guest/profiles.json" <<'JSON'
   ]
 }
 JSON
+if [[ -n ${BUSYBOX_STATIC:-} ]]; then
+    # Alpine v3.22 main x86_64 busybox-static 1.37.0-r24. Local test only.
+    printf '%s  %s\n' 5493562116f854d59f948e56c16f747a57dd9c8f6382e02015dfb79b0f5f86a9 "$BUSYBOX_STATIC" | sha256sum -c -
+    install -m 644 "$BUSYBOX_STATIC" "$guest/busybox"
+    printf 'BusyBox\t1.37.0-r24\te5808491252be4fa64843c0390813fd8d33edb40\tbin/busybox.static\t%s\n' \
+      "$(sha256sum "$guest/busybox" | cut -d' ' -f1)" >> "$tree/share/doc/oswiz-suite/sources.tsv"
+    python3 - "$guest/profiles.json" <<'PYTHON'
+import json, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+settings = json.loads(path.read_text())
+settings["custom"].append(dict(name="BusyBox", exe="/opt/wiz/bin/runwiz", args=["busybox"]))
+path.write_text(json.dumps(settings))
+PYTHON
+fi
 # These sort after the real Wiz package entries, preserving their positions.
 while read -r order profile label; do
+    if [[ $profile == BusyBox && ! -f $guest/busybox ]]; then continue; fi
     cat > "$tree/share/applications/zz-$order.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -47,6 +63,7 @@ done <<'APPS'
 1 Linux-ELF Linux Primes
 2 Windows-PE Win Temperatures
 3 Mac-MachO Mac Calendar
+4 BusyBox BusyBox
 APPS
 (cd "$tree" && find bin lib share -type f ! -path share/doc/oswiz-suite/SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > share/doc/oswiz-suite/SHA256SUMS)
 mv -T "$tree" "$dest"

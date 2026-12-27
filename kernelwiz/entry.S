@@ -45,7 +45,7 @@ map_ram:
     mov %eax, pt+16
     movl $0x80000000, pt+20
     mov %cr4, %eax
-    or $0x20, %eax
+    or $0x620, %eax   # PAE, OSFXSR and OSXMMEXCPT
     mov %eax, %cr4
     mov $pml4, %eax
     mov %eax, %cr3
@@ -54,7 +54,8 @@ map_ram:
     or $0x901, %eax   # long mode, NX and SYSCALL
     wrmsr
     mov %cr0, %eax
-    or $0x80010001, %eax
+    and $-13, %eax   # clear EM and TS
+    or $0x80010003, %eax
     mov %eax, %cr0
     ljmp $8, $long_mode
 stop32:
@@ -208,9 +209,27 @@ high_child:
 child_ready:
     mov %cr3, %rax
     mov %rax, %cr3
+    # Kernel and shell use integer registers. Give each child a clean
+    # x87/SSE environment and restore the caller even on fault or timeout.
+    fxsave64 saved_fx(%rip)
+    fxrstor64 initial_fx(%rip)
+    mov $0xc0000100, %ecx
+    rdmsr
+    mov %eax, saved_fs(%rip)
+    mov %edx, saved_fs+4(%rip)
+    xor %eax, %eax
+    xor %edx, %edx
+    wrmsr
     movq $100, child_ticks(%rip)
     call enter_task
     movq $0, child_ticks(%rip)
+    mov %rax, %rdi
+    mov $0xc0000100, %ecx
+    mov saved_fs(%rip), %eax
+    mov saved_fs+4(%rip), %edx
+    wrmsr
+    mov %rdi, %rax
+    fxrstor64 saved_fx(%rip)
     popq tss+4(%rip)
     mov $32, %ecx
 restore_shell:
@@ -358,6 +377,12 @@ bad_fault:
     jmp bad_fault
 
 .section .data
+.balign 16
+initial_fx:
+    .word 0x037f
+    .zero 22
+    .long 0x1f80
+    .zero 484
 .balign 8
 gdt:
     .quad 0, 0x00af9a000000ffff, 0x00cf92000000ffff
@@ -396,6 +421,9 @@ user_page: .skip 4096
 user_stack: .skip 4096
 tss: .skip 104
 saved_user_sp: .skip 8
+saved_fs: .skip 8
+.balign 16
+saved_fx: .skip 512
 .balign 16
 .skip 262144
 stack_top:

@@ -81,7 +81,7 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     finish(false)
 }
 
-// The first six words of the saved register frame in entry.S.
+// The first nine words of the saved register frame in entry.S.
 #[repr(C)]
 struct Frame {
     nr: u64,
@@ -90,6 +90,9 @@ struct Frame {
     len: u64,
     rip: u64,
     flags: u64,
+    r8: u64,
+    r9: u64,
+    r10: u64,
 }
 
 #[unsafe(no_mangle)]
@@ -226,7 +229,7 @@ extern "C" fn kmain(boot_info: usize) -> ! {
         finish(false);
     }
     match modules::executable(boot_info) {
-        Ok(Some(file)) => finish(process::run_file(file)),
+        Ok(Some(module)) => finish(process::run_file(module.file, module.command)),
         Err(()) => {
             line!("MODULE_REJECT invalid multiboot record");
             finish(false);

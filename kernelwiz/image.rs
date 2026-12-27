@@ -4,6 +4,7 @@ use crate::{BASE, PAGE};
 pub const MACH_BASE: u64 = 0x1_0000_0000;
 pub const SIZE: usize = 512 * PAGE;
 pub const BRIDGE: usize = SIZE - 18 * PAGE;
+pub const LINUX_SP: usize = SIZE - 1024;
 pub const STACK: usize = SIZE - 16 * PAGE;
 pub const R: u8 = 4;
 pub const W: u8 = 2;
@@ -119,6 +120,70 @@ impl Image {
                 2 | 3 | 7 => return None,
                 _ => {}
             }
+        }
+        Some(())
+    }
+    /// Initial x86-64 process stack for fixed-address static Linux binaries.
+    /// No environment, dynamic interpreter or invented random bytes.
+    pub fn linux_stack(&self, file: &[u8], mem: &mut [u8], command: &[u8]) -> Option<()> {
+        if self.kind != Kind::Linux || mem.len() != SIZE || command.len() > 255 {
+            return None;
+        }
+        let offset = u64at(file, 32)?;
+        let count = u16at(file, 56)? as u64;
+        let phdr = BASE.checked_add(offset)?;
+        let table = self.range(phdr, count.checked_mul(56)?, R)?;
+        if mem.get(table.clone())? != file.get(table)? {
+            return None;
+        }
+        let mut words = [0u64; 64];
+        let mut cursor = LINUX_SP + 512;
+        let mut argc = 0;
+        for arg in command.split(|&v| v == b' ').filter(|a| !a.is_empty()) {
+            if argc == 16 || arg.contains(&0) {
+                return None;
+            }
+            argc += 1;
+            words[argc] = BASE + cursor as u64;
+            mem[cursor..cursor + arg.len()].copy_from_slice(arg);
+            cursor += arg.len();
+            mem[cursor] = 0;
+            cursor += 1;
+        }
+        if argc == 0 {
+            return None;
+        }
+        words[0] = argc as u64;
+        // argv and envp are both null terminated, then the auxiliary vector.
+        let aux = [
+            3,
+            phdr,
+            4,
+            56,
+            5,
+            count,
+            6,
+            PAGE as u64,
+            9,
+            self.entry,
+            11,
+            1000,
+            12,
+            1000,
+            13,
+            1000,
+            14,
+            1000,
+            23,
+            0,
+            31,
+            words[1],
+            0,
+            0,
+        ];
+        words[argc + 3..argc + 3 + aux.len()].copy_from_slice(&aux);
+        for (dest, word) in mem[LINUX_SP..].as_chunks_mut::<8>().0.iter_mut().zip(words) {
+            dest.copy_from_slice(&word.to_le_bytes());
         }
         Some(())
     }

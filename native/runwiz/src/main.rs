@@ -13,7 +13,7 @@ struct Program {
     file: &'static str,
     title: &'static str,
 }
-const APPS: [Program; 3] = [
+const APPS: [Program; 4] = [
     Program {
         id: "linux",
         kind: "Linux",
@@ -32,7 +32,39 @@ const APPS: [Program; 3] = [
         file: "macos.macho",
         title: "Calendar",
     },
+    Program {
+        id: "busybox",
+        kind: "Linux",
+        file: "busybox",
+        title: "Alpine BusyBox",
+    },
 ];
+
+/// The module command line is data for QEMU, never a host shell string.
+/// Permit only numeric applet arguments, with small bounded outputs.
+fn applet(input: &str) -> Option<String> {
+    let parts: Vec<_> = input.split_ascii_whitespace().collect();
+    let (name, args) = parts.split_first()?;
+    let numbers: Vec<u32> = args
+        .iter()
+        .map(|arg| {
+            if arg.len() > 9 || !arg.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            arg.parse().ok()
+        })
+        .collect::<Option<_>>()?;
+    match (*name, numbers.as_slice()) {
+        ("cal", [1..=12, 1..=9999]) | ("seq", [1..=200]) => (),
+        ("factor", values) if (1..=8).contains(&values.len()) && !values.contains(&0) => (),
+        _ => return None,
+    }
+    let mut command = name.to_string();
+    for number in numbers {
+        command.push_str(&format!(" {number}"));
+    }
+    Some(command)
+}
 
 fn report<'a>(serial: &'a [u8], kind: &str, size: u64) -> Option<&'a str> {
     let output = std::str::from_utf8(serial).ok()?;
@@ -52,7 +84,7 @@ fn report<'a>(serial: &'a [u8], kind: &str, size: u64) -> Option<&'a str> {
         .then_some(value)
 }
 
-fn boot(app: &Program) -> io::Result<String> {
+fn boot(app: &Program, args: &str) -> io::Result<String> {
     let root = env::current_exe()?
         .parent()
         .unwrap()
@@ -100,7 +132,7 @@ fn boot(app: &Program) -> io::Result<String> {
             "-kernel",
             "kernelwiz.bin",
             "-initrd",
-            app.file,
+            &format!("{}{args}", app.file),
         ])
         .stdin(Stdio::null())
         .output()?;
@@ -132,12 +164,21 @@ fn main() -> io::Result<()> {
         .find(|app| app.id == id)
         .ok_or_else(|| io::Error::other("Usage: runwiz linux | windows | mac"))?;
     let mut input = String::new();
+    let mut args = if app.id == "busybox" {
+        " cal 12 2026".to_owned()
+    } else {
+        String::new()
+    };
     loop {
         println!(
             "\x1b[1;36m{}  /  {}  /  KernelWiz x86-64 (QEMU TCG)\x1b[0m",
-            app.title, app.file
+            app.title,
+            format_args!("{}{args}", app.file)
         );
-        let result = boot(app);
+        let result = boot(app, &args);
+        if app.id == "busybox" {
+            println!("Try a command and press Enter. Examples  cal 1 2027   factor 65535   seq 10");
+        }
         match &result {
             Ok(text) => print!("{text}"),
             Err(error) => println!("Launch failed. {error}"),
@@ -160,6 +201,13 @@ fn main() -> io::Result<()> {
                     }
                     Err(_) => println!("No report to save."),
                 },
+                _ if app.id == "busybox" => {
+                    if let Some(command) = applet(&input) {
+                        args = format!(" {command}");
+                        break;
+                    }
+                    println!("Use cal MONTH YEAR, factor NUMBER or seq 1..200");
+                }
                 _ => {}
             }
         }
@@ -169,6 +217,25 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bounded_applets_only() {
+        assert_eq!(applet("cal 02 2027").as_deref(), Some("cal 2 2027"));
+        assert_eq!(applet("factor 10 101").as_deref(), Some("factor 10 101"));
+        for bad in [
+            "seq 201",
+            "seq -1",
+            "cal 14 2027",
+            "factor 0",
+            "seq 2,abc",
+            "sh",
+            "factor $HOME",
+            "seq 5;ls",
+            "seq 2 2",
+            "cal 0 0",
+        ] {
+            assert!(applet(bad).is_none());
+        }
+    }
     #[test]
     fn only_display_a_complete_successful_run() {
         let run = "\r\nMODULE_START Linux size=50 ring=3\r\nMODULE_OUTPUT 3\r\nok\n\r\nMODULE_DONE 0x100\r\n";

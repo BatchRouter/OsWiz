@@ -38,7 +38,7 @@ pub fn file_size(index: u64) -> u64 {
 /// Run a single boot module. Only the executable bytes come from the module.
 /// The kernel owns all status records. Never pass terminal control sequences
 /// or allow output from a previous task to escape through this channel.
-pub fn run_file(file: &[u8]) -> bool {
+pub fn run_file(file: &[u8], command: &[u8]) -> bool {
     // SAFETY: the boot module lies beyond memory_end. No other user task
     // runs while we populate the supervisor-only identity mapping.
     let ram = &raw mut child_ram;
@@ -46,6 +46,16 @@ pub fn run_file(file: &[u8]) -> bool {
         let _ = writeln!(Serial, "MODULE_REJECT unsupported executable");
         return false;
     };
+    if image.kind == Kind::Linux {
+        // SAFETY: this task has not started yet and the loader borrow ended.
+        if image
+            .linux_stack(file, unsafe { &mut *ram }, command)
+            .is_none()
+        {
+            let _ = writeln!(Serial, "MODULE_REJECT invalid process stack");
+            return false;
+        }
+    }
     let _ = writeln!(
         Serial,
         "MODULE_START {:?} size={} ring=3",
@@ -70,7 +80,12 @@ pub fn run_file(file: &[u8]) -> bool {
 
 fn execute(image: &mut Image) -> u64 {
     let address = (&raw const child_ram) as u64;
-    let stack = image.base + SIZE as u64 - if image.kind == Kind::Windows { 40 } else { 48 };
+    let stack = image.base
+        + match image.kind {
+            Kind::Linux => kernelwiz::image::LINUX_SP,
+            Kind::Windows => SIZE - 40,
+            Kind::Mac => SIZE - 48,
+        } as u64;
     // SAFETY: single CPU, interrupts masked. This mapping is inactive until
     // enter_child reloads CR3. Unmapped holes include the stack guard.
     unsafe {
@@ -93,6 +108,7 @@ fn execute(image: &mut Image) -> u64 {
     }
     let id = PID.fetch_add(1, Ordering::Relaxed) + 1;
     USED.store(0, Ordering::Relaxed);
+    linux::reset(image);
     let kind = image.kind;
     let entry = image.entry;
     CURRENT.store(image, Ordering::Release);
@@ -100,6 +116,7 @@ fn execute(image: &mut Image) -> u64 {
     // inspect it only while ring 3 is stopped. No caller-supplied entry point.
     let result = unsafe { enter_child(entry, stack, u64::from(kind == Kind::Mac)) };
     CURRENT.store(ptr::null_mut(), Ordering::Release);
+    linux::clear_tid(image);
     let used = USED.load(Ordering::Relaxed);
     let _ = writeln!(
         Serial,
@@ -128,12 +145,22 @@ pub fn launch(index: u64) -> u64 {
     }
     result << 32 | len as u64
 }
+mod linux;
 pub fn service(f: &mut Frame) -> u64 {
     // SAFETY: dispatch observed CURRENT on the only CPU. execute clears it
     // before the Image can be dropped. User code is suspended for this call.
-    let img = unsafe { &*CURRENT.load(Ordering::Acquire) };
+    let img = unsafe { &mut *CURRENT.load(Ordering::Acquire) };
     if img.range(f.rip, 1, X).is_none() {
         return 0x403;
+    }
+    if img.kind == Kind::Linux {
+        if f.nr == 231 {
+            return 0x100 | (f.fd & 255);
+        }
+        if let Some(result) = linux::extra(img, f) {
+            f.nr = result.unwrap_or_else(|errno| (-errno) as u64);
+            return 0;
+        }
     }
     let abi = if img.kind == Kind::Mac {
         Abi::Darwin

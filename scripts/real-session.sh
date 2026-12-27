@@ -7,7 +7,7 @@ export GSETTINGS_BACKEND=keyfile
 mkdir -p "$HOME/.local/state" "$HOME/Desktop"
 if [[ -f /opt/wiz/lib/kernelwiz/profiles.json ]]; then
     # This file lives only in the synthetic home. Keep normal TermWiz tabs
-    # on their standard profile and add three named program profiles.
+    # on their standard profile and add the named program profiles.
     mkdir -p "$XDG_CONFIG_HOME/TermWiz"
     install -m 600 /opt/wiz/lib/kernelwiz/profiles.json "$XDG_CONFIG_HOME/TermWiz/settings.json"
 fi
@@ -15,7 +15,10 @@ fi
 for entry in /opt/wiz/share/applications/*.desktop; do
     case "${entry##*/}" in shellwiz*|filewiz-view.desktop) continue ;; esac
     grep -Eq '^(Hidden|NoDisplay)=true' "$entry" && continue
-    install -m 700 "$entry" "$HOME/Desktop/"
+    # Keep the same slot for the source and GitHub package versions.
+    filename=${entry##*/}
+    if [[ $filename == com.batchrouter.FileWiz.desktop ]]; then filename=filewiz.desktop; fi
+    install -m 700 "$entry" "$HOME/Desktop/$filename"
 done
 shellwiz --session >/output/shell.log 2>&1 &
 shell=$!
@@ -27,6 +30,22 @@ done
 xprop -name 'ShellWiz Desktop' >/dev/null
 xwininfo -root -tree > /output/windows.txt
 echo SHELLWIZ_SESSION_STARTED
+if [[ ${1:-} == file-check ]]; then
+    # Drive FileWiz's own upstream verification mode against synthetic files.
+    mkdir -p "$HOME/Documents/Project"/{src,evidence}
+    cd "$HOME/Documents/Project"
+    printf '%s\n' 'fn main() { println!("Hello from OsWiz"); }' > src/main.rs
+    printf '%s\n' 'pub const EXAMPLE: u32 = 27;' > src/lib.rs
+    printf '%s\n' '# Project' > README.md
+    timeout 90 filewiz "$PWD" --verify-files > /output/file-check.log 2>&1
+    for shot in filewiz filewiz-preview; do
+        [[ -s evidence/$shot.png ]]
+        cp "evidence/$shot.png" /output/
+    done
+    kill -0 "$shell"
+    echo FILEWIZ_VERIFIED
+    exit 0
+fi
 if [[ ${1:-} == verify ]]; then
     : > /output/wins
     failed=0
@@ -81,10 +100,16 @@ dismiss
 sleep 2
 if [[ $1 == modules ]]; then
     [[ -x /opt/wiz/bin/runwiz ]] || exit 1
-    for pair in linux:463 windows:567 mac:671; do
+    apps=(linux:463 windows:567 mac:671)
+    if [[ -f /opt/wiz/lib/kernelwiz/busybox ]]; then apps+=(busybox:47); fi
+    for pair in "${apps[@]}"; do
         kind=${pair%:*}
         dismiss
-        xdotool mousemove 383 "${pair#*:}" sleep .35 click --repeat 2 --delay 130 1
+        # On a cold Mesa start the first frame can follow the window map.
+        if [[ $kind == linux ]]; then sleep 4; dismiss; fi
+        x=383
+        if [[ $kind == busybox ]]; then x=489; fi
+        xdotool mousemove "$x" "${pair#*:}" sleep .35 click --repeat 2 --delay 130 1
         for _ in {1..100}; do
             win=$(xdotool search --onlyvisible --name '^TermWiz' 2>/dev/null | head -1 || true)
             [[ -n $win ]] && break
@@ -93,6 +118,11 @@ if [[ $1 == modules ]]; then
         [[ -n $win && $(readlink "/proc/$(xdotool getwindowpid "$win")/exe") == /opt/wiz/bin/termwiz ]]
         xdotool windowactivate --sync "$win"
         sleep 3
+        if [[ $kind == busybox ]]; then
+            xdotool type --delay 80 'factor 65535 2027'
+            xdotool key Return
+            sleep 2
+        fi
         xdotool key s Return
         report="$HOME/Documents/KernelWiz-$kind.txt"
         for _ in {1..100}; do

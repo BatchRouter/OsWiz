@@ -21,7 +21,12 @@ fn words<const N: usize>(address: usize) -> Result<[u32; N], ()> {
     Ok(unsafe { ptr::read_unaligned(address as *const [u32; N]) })
 }
 
-pub fn executable(info: usize) -> Result<Option<&'static [u8]>, ()> {
+pub struct Module {
+    pub file: &'static [u8],
+    pub command: &'static [u8],
+}
+
+pub fn executable(info: usize) -> Result<Option<Module>, ()> {
     let [flags, _, _, _, _, count, table] = words(info)?;
     if flags & 8 == 0 || count == 0 {
         return Ok(None);
@@ -29,16 +34,27 @@ pub fn executable(info: usize) -> Result<Option<&'static [u8]>, ()> {
     if count != 1 {
         return Err(());
     }
-    let [start, end, _, _] = words(table as usize)?;
+    let [start, end, args, _] = words(table as usize)?;
     let (start, end) = (start as usize, end as usize);
     let len = end.checked_sub(start).ok_or(())?;
     if start < (&raw const memory_end) as usize || end > MAP_END || !(4..=SIZE).contains(&len) {
         return Err(());
     }
+    let args = args as usize;
+    // QEMU stores module arguments between the kernel and its first module.
+    let available = start.checked_sub(args).ok_or(())?.min(256);
+    if args < (&raw const memory_end) as usize || available == 0 {
+        return Err(());
+    }
     // SAFETY: a single unmodified module above kernel code, stacks, tables
     // and BSS, fully mapped with supervisor access and no writable alias
     // available to the program. There is no allocator reusing this RAM.
-    Ok(Some(unsafe {
-        slice::from_raw_parts(start as *const u8, len)
-    }))
+    let (file, raw) = unsafe {
+        (
+            slice::from_raw_parts(start as *const u8, len),
+            slice::from_raw_parts(args as *const u8, available),
+        )
+    };
+    let command = &raw[..raw.iter().position(|&b| b == 0).ok_or(())?];
+    Ok(Some(Module { file, command }))
 }
