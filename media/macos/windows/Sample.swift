@@ -1,0 +1,50 @@
+import AppKit
+
+// Two disposable windows for a manual guest-only test. No capture code.
+@main
+@MainActor
+final class Sample: NSObject, NSApplicationDelegate {
+    private var panels: [NSWindow] = []
+
+    static func main() {
+        let delegate = Sample()
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        for index in 0...1 {
+            let frame = NSRect(x: CGFloat(80 + index * 400), y: 200, width: 340, height: 170)
+            let panel = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                                 backing: .buffered, defer: false)
+            panel.title = index == 0 ? "OsWiz • Blue" : "OsWiz • Green"
+            panel.isReleasedWhenClosed = false
+            panel.minSize = NSSize(width: 260, height: 130)
+            let label = NSTextField(labelWithString: "Move this slider, resize or close this window.")
+            let slider = NSSlider(frame: .zero)
+            slider.minValue = 0
+            slider.maxValue = 100
+            slider.doubleValue = Double(25 + index * 50)
+            slider.trackFillColor = index == 0 ? .systemBlue : .systemGreen
+            let stack = NSStackView(views: [label, slider])
+            stack.orientation = .vertical
+            stack.spacing = 16
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            if let content = panel.contentView {
+                content.addSubview(stack)
+                NSLayoutConstraint.activate([
+                    stack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+                    stack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+                    slider.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: 0.8)
+                ])
+            }
+            panels.append(panel)
+            panel.makeKeyAndOrderFront(nil)
+        }
+        NSApp.activate()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}

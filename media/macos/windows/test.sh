@@ -1,0 +1,18 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+if [[ $# != 0 && ( $# != 2 || $1 != --fixture || $2 != /* ) ]]; then
+    echo 'Usage: bash test.sh [--fixture /absolute/path/to/new.wzm]' >&2
+    exit 2
+fi
+cd "$(dirname "$0")"
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+swiftc -frontend -parse -swift-version 5 -parse-as-library -target arm64-apple-macosx14.2 Windows.swift Capture.swift
+swiftc -frontend -parse -swift-version 5 -parse-as-library -target arm64-apple-macosx14.2 Sample.swift
+swiftc -swift-version 5 -parse-as-library -module-cache-path "$scratch/modules" \
+    -O Windows.swift Tests.swift -o "$scratch/tests"
+"$scratch/tests" "$@"
+if [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]]; then
+    bash build.sh "$scratch/bin"
+fi

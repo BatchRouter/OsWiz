@@ -1,0 +1,122 @@
+# Publish selected Mac windows
+
+Run this one-way provider **inside the companion macOS guest**. The guest
+needs macOS 14.2+ on Apple silicon. This is separate from Screen Sharing.
+The existing VNC route still displays an entire desktop. The provider has
+no remote-control channel, clipboard, file recorder, listener or network
+client. It writes binary frames to a pipe or socket supplied by the caller.
+
+## Test without capturing anything
+
+With Swift 6.0.3 or compatible on Linux or a Mac, run from the checkout root.
+
+```sh
+umask 077
+lab=$(mktemp -d)
+bash media/macos/windows/test.sh --fixture "$lab/windows.wzm"
+```
+
+Omit `--fixture` for in-memory checks only. The optional new file contains
+two synthetic colored surfaces. It exercises keyframes, rectangular damage,
+movement, resizing and independent closure. The tests do not list or
+capture any real window or request access. On an arm64 Mac they also
+compile and sign the provider and sample without launching them.
+
+The [Linux X11 viewer](../../integration/macwindows/README.md) can replay
+that fixture. Use its test script to run on a private Xvfb display. The
+Swift 6.0.3 Linux tests passed in WSL2. The viewer also replayed the Swift
+fixture on Xvfb. The macOS sources passed Swift frontend parsing for
+arm64 macOS 14.2. The [guest bridge test](../../integration/macwindows/BRIDGE.md)
+also replayed all seven synthetic records in a diskless KernelWiz VM running
+ShellWiz. SDK compilation, permission handling and actual Mac window
+pixels remain unverified.
+
+## Manual test on a Mac guest
+
+Use a regular test account with no private data visible. Build from the
+checkout on a trusted Apple silicon Mac with the macOS 14.2+ SDK and
+Command Line Tools. Choose a fresh private output path. If building on
+the host, transfer both locally signed products to the guest with your
+trusted transfer method and set `bin` to that directory inside the guest.
+
+```sh
+bin="$PWD/out-mac-windows"
+bash media/macos/windows/build.sh "$bin"
+```
+
+The following commands are **guest-only**. The sample app opens two
+disposable windows. The access command explicitly asks macOS for screen
+recording permission. The system may attribute permission to the terminal
+or launching app. This system grant can be broader than the selected
+windows. Review the prompt and enable it only for the trusted test setup.
+Relaunch the terminal if required. The other commands preflight permission
+and stop if it is missing.
+
+```sh
+open "$bin/WindowSample.app"
+"$bin/oswiz-windows" request-access
+"$bin/oswiz-windows" list org.oswiz.WindowSample
+```
+
+The list uses [shareable window metadata](https://developer.apple.com/documentation/screencapturekit/scshareablecontent)
+and prints only matching on-screen layer-zero windows, without titles.
+Identify the sample PID and one or two desired IDs by their positions.
+**Replace the examples below** with the guest's current IDs. The first
+manual check pipes frames through a byte counter so no pixels are saved.
+Move a slider, drag a window, resize it and close the windows separately
+while this command runs.
+
+```sh
+set -o pipefail
+"$bin/oswiz-windows" capture org.oswiz.WindowSample 2145 101,202 100 | wc -c
+```
+
+The final argument is a sample count from 1 to 300. The provider waits
+200 ms between rounds, in addition to capture and output time. A slow
+reader blocks subsequent captures. Use Control-C to end early. Close the
+test app and revoke screen recording permission when done.
+
+Select only a dedicated test app and windows you intend to share. A selected
+window can change content during the session. A new window is never
+automatically added. For every sample the provider uses an individual
+[desktop-independent window filter](https://developer.apple.com/documentation/screencapturekit/sccontentfilter/init(desktopindependentwindow:))
+and [ScreenCaptureKit's sample buffer API](https://developer.apple.com/documentation/screencapturekit/scscreenshotmanager/capturesamplebuffer(contentfilter:configuration:completionhandler:)).
+It excludes child windows, shadows, cursor and audio. There is no display
+capture fallback. A missing, minimized or unlisted window is retired when
+it disappears from the on-screen list. A changed frame geometry during
+capture discards that sample. Protected content may be unavailable.
+
+## WZM1 protocol
+
+Each record starts with 40 little-endian bytes. The Python struct format
+is `<4sIIIiiHHHHHHI`. The app bundle is selected locally. No executable
+path, title or bundle string is transmitted.
+
+| Offset | Value |
+|---|---|
+| 0 | Four ASCII bytes `WZM1` |
+| 4, 8 | Positive UInt32 process ID and Core Graphics window ID |
+| 12 | UInt32 sequence starting at 1 across all windows, incremented per record |
+| 16, 20 | Signed Int32 guest origin x and y in points, rounded to integers |
+| 24, 26 | UInt16 width and height in points, one output pixel per point |
+| 28, 30, 32, 34 | UInt16 local damage x, y, width and height |
+| 36 | UInt32 operation |
+
+1. **Keyframe** creates a surface or replaces its entire raster after a
+   resize. Damage is the full window.
+2. **Patch** replaces the smallest bounding rectangle covering all changed
+   pixels. Apply the current origin as well. Unchanged samples are suppressed.
+3. **Move** has no pixel payload and zero damage. Keep the prior raster.
+4. **Close** retires the ID, with zero geometry, zero damage and no payload.
+
+Keyframes and patches carry exactly `damageWidth * damageHeight * 4`
+top-down packed BGRA bytes. No row padding crosses the pipe. A session
+contains one PID and at most four explicitly selected windows, each at most
+2048 × 1536 pixels. Close all remaining surfaces on EOF or error. Normal
+completion emits a close for every published window. The fixture uses
+seven records and occupies 609,560 bytes.
+
+Use a dedicated trusted transport for live output. The wire format itself
+provides no encryption or authentication. Never mix it with the WZF1
+control fixture or the VNC stream. Connecting a live Mac guest to the
+viewer needs a separate transport and session supervisor.

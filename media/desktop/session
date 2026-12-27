@@ -13,6 +13,13 @@ chmod 1777 /tmp/.X11-unix
 printf '%s\n' '{"mode":"ours"}' > "$XDG_CONFIG_HOME/ShellWiz/wallpaper.json"
 if [ -x /usr/bin/wiz-companion ]; then
     for system in windows macos; do
+        if [ "$system" = macos ] && [ -x /usr/local/bin/mac-viewer ]; then
+            # Reserve the companion lock before ShellWiz starts. Even a menu
+            # launch must never put the RFB viewer on the WZM1 socket.
+            exec 9>/run/wiz/macos.lock
+            flock -n 9
+            continue
+        fi
         entry=oswiz-$system.desktop
         install -m 700 "/usr/share/applications/$entry" "$HOME/Desktop/$entry"
     done
@@ -62,10 +69,28 @@ until kw-frame > /tmp/desktop.ppm; do
 done
 sha256sum /tmp/desktop.ppm
 echo KWL_DESKTOP_DONE
-if { [ -x /usr/bin/wiz-companion ] || [ -x /usr/local/bin/wiz-surfaces ]; } &&
+if { [ -x /usr/bin/wiz-companion ] || [ -x /usr/local/bin/wiz-surfaces ] ||
+     [ -x /usr/local/bin/mac-viewer ]; } &&
     [ -n "${monitor:-}" ] &&
     kill -0 "$monitor" 2>/dev/null && [ -x /usr/local/bin/wiz-console ]; then
     /usr/local/bin/wiz-console >/dev/console 2>&1 &
+    consoles=$!
+    if [ -x /usr/local/bin/mac-viewer ]; then
+        (
+            socket=/run/wiz/macos.sock
+            attempt=0
+            until [ -S "$socket" ]; do
+                attempt=$((attempt + 1))
+                [ "$attempt" -lt 100 ] || { echo KWL_MAC_VIEWER_UNAVAILABLE; exit 1; }
+                sleep .1
+            done
+            echo KWL_MAC_VIEWER_WZM1
+            /usr/local/bin/mac-viewer "$socket" || echo KWL_MAC_VIEWER_FAILED
+        ) >/dev/console 2>&1 &
+    fi
+fi
+if [ -n "${consoles:-}" ] &&
+    { [ -x /usr/bin/wiz-companion ] || [ -x /usr/local/bin/wiz-surfaces ]; }; then
     socket=/run/wiz/windows.sock
     attempt=0
     while [ ! -S "$socket" ] && [ "$attempt" -lt 30 ]; do
