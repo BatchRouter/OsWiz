@@ -1,5 +1,7 @@
 # Which Linux should OsWiz be?
 
+> Linux reference study. The [current OsWiz kernel](../README.md) boots independently. These findings describe the earlier Linux design.
+
 **Recommendation for discussion.** Use a maintained x86-64 Linux kernel with a glibc userspace. Start desktop integration on Ubuntu 24.04 because it is close to the existing Wiz test environment. Build the same test on Debian 13 before choosing a public base. Keep the desktop and application interfaces portable across both. The diskless experiment is independent of this decision.
 
 ## Separate four decisions

@@ -1,0 +1,65 @@
+name: Private media checks
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: media-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac-host:
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Compile the Mac host and verify its local signature
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          bash media/macos/host/test.sh
+          bash media/macos/host/build.sh "$RUNNER_TEMP/mac-host"
+          bin="$RUNNER_TEMP/mac-host/oswiz-mac"
+          codesign --verify --strict "$bin"
+          if "$bin" install >"$RUNNER_TEMP/usage" 2>&1; then exit 1; fi
+          grep -F 'Usage:' "$RUNNER_TEMP/usage"
+          if "$bin" inspect "$RUNNER_TEMP/nonexistent.ipsw" >"$RUNNER_TEMP/inspect" 2>&1; then exit 1; fi
+          grep -F 'nonempty regular file' "$RUNNER_TEMP/inspect"
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Exercise synthetic media, sockets, launch contracts and the Mac host guard
+        run: |
+          set -euo pipefail
+          for path in media media/macos media/windows media/integration; do
+            python3 -B -m unittest discover -s "$path" -v
+          done
+          bash media/macos/host/test.sh
+          cc -Wall -Wextra -Werror -O2 media/display/console.c -o "$RUNNER_TEMP/wiz-console"
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Exercise the builder and Windows setup handoff with synthetic files
+        shell: pwsh
+        run: |
+          python -B -m unittest discover -s media -p test_builder.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -m unittest discover -s media/windows -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\media\windows\slim\Test-Offline.ps1 -TempRoot $env:RUNNER_TEMP
+      - name: Exercise the offline mocks on Windows PowerShell
+        shell: powershell
+        run: .\media\windows\slim\Test-Offline.ps1 -TempRoot $env:RUNNER_TEMP

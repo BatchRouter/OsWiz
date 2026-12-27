@@ -3,8 +3,8 @@
 set -euo pipefail
 out=$(realpath -m "${OUT:-out}")
 mkdir -p "$out"
-init="${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-gnu/release/oswiz-init"
-if [[ ! -x "$init" ]]; then bash scripts/build.sh; fi
+init="${CARGO_TARGET_DIR:-linux/target}/x86_64-unknown-linux-gnu/release/oswiz-init"
+if [[ ! -x "$init" ]]; then bash scripts/build-linux.sh; fi
 if [[ $# == 0 ]]; then
   rustc --edition 2024 fixtures/event.rs --target x86_64-pc-windows-msvc \
     -C linker=rust-lld -C opt-level=s -C panic=abort -C link-arg=/entry:start \

@@ -1,17 +1,33 @@
 [package]
-name = "oswiz-init"
-version = "0.0.1"
+name = "kernelwiz"
+version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Diskless Linux boot and compatibility experiments for OsWiz"
-repository = "https://github.com/BatchRouter/OsWiz"
+build = "kernelwiz/build.rs"
+description = "OsWiz standalone x86-64 kernel lab"
 
-[dependencies]
-libc = "0.2"
+[lib]
+path = "kernelwiz/lib.rs"
+
+[[bin]]
+name = "kernelwiz"
+path = "kernelwiz/main.rs"
+test = false
+bench = false
 
 [profile.release]
 panic = "abort"
-strip = true
+opt-level = "s"
 lto = true
 codegen-units = 1
-opt-level = "s"
+
+[features]
+desktop = []
+svm-lab = []
+svm-media = ["svm-lab"]
+svm-uefi = ["svm-media"]
+svm-reader = ["svm-lab"]
+svm-handoff = ["svm-reader"]
+svm-manager = ["svm-handoff"]
+svm-wim = ["svm-manager"]
+svm-board = ["svm-wim"]
