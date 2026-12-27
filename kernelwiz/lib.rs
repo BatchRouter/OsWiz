@@ -3,6 +3,7 @@
 use core::ops::Range;
 pub mod bootfs;
 pub mod events;
+pub mod folder;
 pub mod image;
 pub mod paths;
 

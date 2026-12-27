@@ -72,6 +72,9 @@ impl Write for Serial {
 }
 macro_rules! line { ($($t:tt)*) => {let _ = writeln!(Serial,$($t)*);}; }
 
+#[cfg(feature = "svm-lab")]
+mod monitor;
+
 fn finish(ok: bool) -> ! {
     let code: u32 = if ok { 0x10 } else { 0x11 };
     // SAFETY: the boot script attaches QEMU's test exit device here.
@@ -243,6 +246,10 @@ extern "C" fn kmain(boot_info: usize) -> ! {
     line!("Standalone kernel   |   lab desktop   |   one CPU");
     #[cfg(not(feature = "desktop"))]
     line!("Standalone kernel   |   serial lab   |   one CPU");
+    #[cfg(feature = "svm-lab")]
+    if boot_info != 0 {
+        finish(monitor::run(boot_info));
+    }
     if !suite() {
         finish(false);
     }
