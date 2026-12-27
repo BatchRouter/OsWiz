@@ -19,7 +19,12 @@ extension Identity {
 }
 
 extension GuestBundle {
-    func configuration(_ identity: Identity, fresh: Bool) throws -> VZVirtualMachineConfiguration {
+    enum Purpose { case install, check, boot }
+
+    func configuration(_ identity: Identity, for purpose: Purpose) throws -> VZVirtualMachineConfiguration {
+        let limits = VZVirtualMachineConfiguration.self
+        try identity.checkResources(cpus: limits.minimumAllowedCPUCount...limits.maximumAllowedCPUCount,
+                                    memory: limits.minimumAllowedMemorySize...limits.maximumAllowedMemorySize)
         guard let model = VZMacHardwareModel(dataRepresentation: identity.hardware), model.isSupported,
               let id = VZMacMachineIdentifier(dataRepresentation: identity.machine),
               let address = VZMACAddress(string: identity.address) else {
@@ -28,17 +33,16 @@ extension GuestBundle {
         let platform = VZMacPlatformConfiguration()
         platform.hardwareModel = model
         platform.machineIdentifier = id
-        if fresh {
+        if purpose == .install {
             try createDisk()
             platform.auxiliaryStorage = try VZMacAuxiliaryStorage(
                 creatingStorageAt: auxiliary, hardwareModel: model, options: [])
         } else {
-            try checkFile(disk, privateFile: true)
-            try checkFile(auxiliary, privateFile: true)
+            try checkStorage()
             platform.auxiliaryStorage = VZMacAuxiliaryStorage(url: auxiliary)
         }
 
-        let attachment = try VZDiskImageStorageDeviceAttachment(url: disk, readOnly: false)
+        let attachment = try VZDiskImageStorageDeviceAttachment(url: disk, readOnly: purpose == .check)
         let graphics = VZMacGraphicsDeviceConfiguration()
         graphics.displays = [
             VZMacGraphicsDisplayConfiguration(widthInPixels: 1600, heightInPixels: 1000, pixelsPerInch: 110)

@@ -14,7 +14,8 @@ case ${EFI_LAB:-} in
     start) feature+=,svm-handoff; out="$out/start" ;;
     manager) feature+=,svm-manager; out="$out/manager" ;;
     wim) feature+=,svm-wim; out="$out/wim" ;;
-    *) echo "Use EFI_LAB=load, start, manager or wim" >&2; exit 2 ;;
+    board) feature+=,svm-board; out="$out/board" ;;
+    *) echo "Use EFI_LAB=load, start, manager, wim or board" >&2; exit 2 ;;
 esac
 mkdir -p "$out"
 cargo build --locked --release --bin kernelwiz --target "$target" --features "$feature"

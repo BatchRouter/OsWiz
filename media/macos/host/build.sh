@@ -17,4 +17,9 @@ xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -target arm64-apple
     -framework AppKit -framework Virtualization Portable.swift Bundle.swift Host.swift -o "$bin"
 codesign --force --sign - --entitlements Virtualization.entitlements "$bin"
 codesign --verify --strict "$bin"
-printf 'Built %s\n' "$bin"
+guest="$output/oswiz-guest-ip"
+xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 \
+    -framework SystemConfiguration GuestAddress.swift -o "$guest"
+codesign --force --sign - "$guest"
+codesign --verify --strict "$guest"
+printf 'Built %s and %s\n' "$bin" "$guest"

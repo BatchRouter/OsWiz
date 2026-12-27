@@ -9,7 +9,8 @@ enum Command {
     case capabilities
     case inspect(URL)
     case install(URL, URL)
-    case boot(URL)
+    case check(URL)
+    case boot(URL, recovery: Bool)
 
     init(_ args: [String]) throws {
         if args == ["capabilities"] {
@@ -17,13 +18,18 @@ enum Command {
             return
         }
         guard !args.contains("") else { throw HostError("Empty file path.") }
-        if args.count == 2 && args[0] == "boot" {
-            self = .boot(URL(fileURLWithPath: args[1]))
+        if args.count == 2 && args[0] == "check" {
+            self = .check(URL(fileURLWithPath: args[1]))
+            return
+        }
+        if args.first == "boot", args.count == 2 || (args.count == 3 && args[2] == "--recovery"),
+           !args[1].hasPrefix("--") {
+            self = .boot(URL(fileURLWithPath: args[1]), recovery: args.count == 3)
             return
         }
         guard (args.count == 2 && args[0] == "inspect") ||
               (args.count == 3 && args[0] == "install") else {
-            throw HostError("Usage: oswiz-mac capabilities | inspect IMAGE.ipsw | install IMAGE.ipsw NEW_BUNDLE | boot BUNDLE")
+            throw HostError("Usage: oswiz-mac capabilities | inspect IMAGE.ipsw | install IMAGE.ipsw NEW_BUNDLE | check BUNDLE | boot BUNDLE [--recovery]")
         }
         let image = URL(fileURLWithPath: args[1])
         guard image.pathExtension.lowercased() == "ipsw" else {
@@ -44,7 +50,8 @@ struct HostError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-func checkFile(_ url: URL, privateFile: Bool = false) throws {
+@discardableResult
+func checkFile(_ url: URL, privateFile: Bool = false) throws -> off_t {
     var info = stat()
     guard lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
           info.st_size > 0 else {
@@ -53,6 +60,7 @@ func checkFile(_ url: URL, privateFile: Bool = false) throws {
     if privateFile && (info.st_uid != geteuid() || info.st_nlink != 1) {
         throw HostError("Expected a privately owned file without hard links at \(url.path)")
     }
+    return info.st_size
 }
 
 // This file is written last. An interrupted restore must never look bootable.
@@ -62,6 +70,20 @@ struct Identity: Codable {
     let address: String
     let cpus: Int
     let memory: UInt64
+
+    func checkResources(cpus allowedCPUs: ClosedRange<Int>, memory allowedMemory: ClosedRange<UInt64>) throws {
+        guard allowedCPUs.contains(cpus), allowedMemory.contains(memory), memory.isMultiple(of: 1 << 20) else {
+            throw HostError("Saved CPU count or memory size is unsupported on this Mac.")
+        }
+    }
+
+    // Keep platform data, machine identifiers and local paths out of the report.
+    func checkReport() throws -> Data {
+        try JSONSerialization.data(withJSONObject: [
+            "status": "configuration-validated", "network": "nat", "mac_address": address,
+            "cpu_count": cpus, "memory_bytes": memory, "disk_bytes": GuestBundle.diskSize
+        ], options: .sortedKeys)
+    }
 }
 
 final class GuestBundle {
@@ -70,7 +92,7 @@ final class GuestBundle {
     var disk: URL { root.appendingPathComponent("Disk.img") }
     var auxiliary: URL { root.appendingPathComponent("AuxiliaryStorage") }
     private var manifest: URL { root.appendingPathComponent("Installed.plist") }
-    private static let diskSize: off_t = 128 * 1024 * 1024 * 1024
+    static let diskSize: off_t = 128 * 1024 * 1024 * 1024
 
     init(_ url: URL, create: Bool) throws {
         if create && mkdir(url.path, 0o700) != 0 {
@@ -103,6 +125,19 @@ final class GuestBundle {
     func load() throws -> Identity {
         try checkFile(manifest, privateFile: true)
         return try PropertyListDecoder().decode(Identity.self, from: Data(contentsOf: manifest))
+    }
+
+    func checkStorage() throws {
+        let length = try checkFile(disk, privateFile: true)
+        try checkFile(auxiliary, privateFile: true)
+        guard length == Self.diskSize else {
+            throw HostError("Disk.img must be the original 128 GiB raw image. Check your backup before booting.")
+        }
+        for file in [disk, auxiliary] {
+            guard access(file.path, R_OK | W_OK) == 0 else {
+                throw HostError("Boot needs read and write access to \(file.lastPathComponent).")
+            }
+        }
     }
 
     func createDisk() throws {

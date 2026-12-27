@@ -14,10 +14,16 @@ PY
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 if command -v swiftc >/dev/null; then
-    swiftc -frontend -parse -swift-version 5 Portable.swift Bundle.swift Host.swift Import.swift ImportTests.swift
+    swiftc -frontend -parse -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 \
+        Portable.swift Bundle.swift Host.swift
+    swiftc -frontend -parse -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 Import.swift
+    swiftc -frontend -parse -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 GuestAddress.swift
     swiftc -swift-version 5 -parse-as-library -module-cache-path "$scratch/modules" \
         Portable.swift PortableTests.swift -o "$scratch/portable-tests"
     "$scratch/portable-tests"
+    swiftc -swift-version 5 -parse-as-library -module-cache-path "$scratch/modules" \
+        -D GUEST_ADDRESS_TESTS Portable.swift GuestAddress.swift GuestAddressTests.swift -o "$scratch/guest-ip-tests"
+    "$scratch/guest-ip-tests"
     if [[ $(uname -s) == Linux ]]; then
         # Expose only the installed OpenSSL EVP interface to the Linux test target.
         if [[ ! -r /usr/include/openssl/evp.h ]]; then
@@ -58,6 +64,11 @@ xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -D IMPORT_TESTS \
     Import.swift ImportTests.swift -o "$scratch/import-tests"
 "$scratch/import-tests"
 bash build.sh "$scratch/bin"
+if "$scratch/bin/oswiz-guest-ip" --invalid >"$scratch/address" 2>&1; then
+    echo 'Unexpectedly accepted a guest address option.' >&2
+    exit 1
+fi
+grep -F 'Usage: oswiz-guest-ip' "$scratch/address"
 bin="$scratch/bin/oswiz-mac"
 expect_failure() {
     local phrase=$1
@@ -71,6 +82,9 @@ expect_failure() {
     grep -F "$phrase" "$scratch/log"
 }
 expect_failure 'Usage:' install
+expect_failure 'Usage:' boot --recovery
+expect_failure 'Usage:' boot "$scratch/missing" --unknown
+expect_failure 'Usage:' check "$scratch/missing" --recovery
 expect_failure 'nonempty regular file' inspect "$scratch/missing.ipsw"
 printf 'synthetic data' > "$scratch/fixture.ipsw"
 ln -s "$scratch/fixture.ipsw" "$scratch/link.ipsw"
@@ -86,6 +100,8 @@ fi
 expect_failure 'oswiz-mac:' inspect "$scratch/fixture.ipsw"
 mkdir -m 700 "$scratch/incomplete"
 touch "$scratch/incomplete/.lock"
+expect_failure 'Installed.plist' check "$scratch/incomplete"
 expect_failure 'Installed.plist' boot "$scratch/incomplete"
+expect_failure 'Installed.plist' boot "$scratch/incomplete" --recovery
 [[ ! -e "$scratch/incomplete/Disk.img" ]]
 echo 'Native negative cases passed.'

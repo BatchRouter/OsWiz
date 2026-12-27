@@ -186,6 +186,8 @@ pub(super) fn enumerate(vm: &mut Machine) -> Result<(), ()> {
     };
     for _ in 0..budget {
         match get(vm.ctl, EXIT) {
+            #[cfg(feature = "svm-reader")]
+            0x6e | 0x87 if BOARD => pc.reader.clock(vm)?,
             0x400 => pc.fault(vm)?,
             0x7b => {
                 if pc.io(vm)? {

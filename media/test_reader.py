@@ -1,5 +1,9 @@
 """An ordinary firmware test, an image load and a prompt are distinct claims."""
+import json
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 from types import SimpleNamespace
 import boot
 import optical_probe
@@ -31,11 +35,44 @@ def transcript(mode):
 
 
 class ReaderTests(unittest.TestCase):
+    def test_dvd_staging_requires_actual_verified_output(self):
+        args = SimpleNamespace(reader="board", loader_sha256=optical_probe.LOADER, optical_iso="unused")
+        size = 5_112_850_432
+        with tempfile.TemporaryDirectory() as name, patch("disc.Disc") as disc, \
+                patch("windows.optical.inventory") as inventory, patch("optical_probe.shutil.disk_usage") as space:
+            temp = Path(name)
+            image = disc.return_value.__enter__.return_value
+            image.section.return_value = (SimpleNamespace(length=size, start=2048), optical_probe.DVD)
+            image.path = temp / "original.iso"
+            inventory.return_value = dict(fat_bytes=4096, sha256=optical_probe.LOADER, catalog_lba=22,
+                                          efi_lba=536, bytes=1037120, crc32="8c0dba77")
+            space.return_value.free = size - 1
+            with self.assertRaisesRegex(ValueError, "Insufficient"):
+                optical_probe.prepare(args, True, temp)
+            image.verify.assert_not_called()
+            space.return_value.free = size * 2
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                optical_probe.prepare(args, True, temp)
+            with self.assertRaises(FileExistsError):
+                optical_probe.prepare(args, True, temp)
+            (temp / "setup.iso").unlink()
+            # Simulate the size check without allocating a multi-gigabyte file.
+            image.verify.side_effect = lambda key, output: output.write(b"validated")
+            with patch.object(Path, "stat", return_value=SimpleNamespace(st_size=size)):
+                options, marker = optical_probe.prepare(args, True, temp)
+            device = json.loads(options[1])
+            self.assertEqual(marker, OPTICAL)
+            self.assertEqual(device["offset"], 0)
+            self.assertEqual(device["size"], size)
+            self.assertTrue(device["read-only"] and device["file"]["read-only"])
+            self.assertEqual(Path(device["file"]["filename"]).read_bytes(), b"validated")
+            self.assertEqual(image.verify.call_args.args[0], "windows/setup.iso")
+
     def test_require_matching_profile(self):
         for mode, tag in [(None, b"ordinary"), ("load", b"KW_EFI_READER"), ("start", b"KW_EFI_HANDOFF"),
-                          ("manager", b"KW_EFI_MANAGER"), ("wim", b"KW_EFI_FULL")]:
+                          ("manager", b"KW_EFI_MANAGER"), ("wim", b"KW_EFI_FULL"), ("board", b"KW_EFI_BOARD")]:
             uefi.check_reader(tag, mode)
-            for wrong in {None, "load", "start", "manager", "wim"} - {mode}:
+            for wrong in {None, "load", "start", "manager", "wim", "board"} - {mode}:
                 with self.assertRaises(ValueError):
                     uefi.check_reader(tag, wrong)
             with self.assertRaises(ValueError):

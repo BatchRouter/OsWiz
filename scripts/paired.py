@@ -81,7 +81,14 @@ def main():
     parser.add_argument("--monitor", type=Path, default=out / "monitor/kernelwiz-svm.bin")
     parser.add_argument("--ovmf", type=Path)
     optical_probe.options(parser, manager=True)
+    parser.add_argument("--show", action="store_true", help="Display the board profile in a QEMU window")
+    parser.add_argument("--stage-dvd", action="store_true",
+                        help="Cache the pinned DVD in temporary storage while verifying its digest")
     args = parser.parse_args()
+    if args.stage_dvd and not args.reader:
+        parser.error("--stage-dvd requires a pinned --reader")
+    if args.show and args.reader != "board":
+        parser.error("--show requires --reader board")
     uefi = args.mode == "firmware"
     if uefi != bool(args.ovmf):
         parser.error("Use --ovmf DIRECTORY only and always with firmware")
@@ -95,21 +102,31 @@ def main():
     if args.monitor.stat().st_size > 2 << 20:
         raise ValueError("Unexpected monitor size")
     check_reader(args.monitor.read_bytes(), args.reader)
-    extra, optical = optical_probe.prepare(args, uefi)
     with tempfile.TemporaryDirectory(prefix="oswiz-pair-") as directory:
+        if args.reader:
+            print("Checking the original Windows DVD and startup file. This can take several minutes.", flush=True)
+        extra, optical = optical_probe.prepare(args, uefi, Path(directory) if args.stage_dvd else None)
         payload = Path(directory) / "boot.bin"
         payload.write_bytes(pack(args.kernel, args.initrd, args.ovmf, args.reader))
         if args.mode == "reject":
             nested.check(nested.machine(qemu, args.monitor, payload, nested.CPU + ",xsave=on"),
                          [nested.GUARD_OK, b"KW_PAIR_REJECT require=xsave-off,two-asids"], 35)
             return
-        timeout = 1800 if args.reader == "wim" else 180
-        result = subprocess.run(nested.machine(qemu, args.monitor, payload, CPU) + extra, timeout=timeout,
+        timeout = 1800 if args.reader in ("wim", "board") else 180
+        cmd = nested.machine(qemu, args.monitor, payload, CPU) + extra
+        if args.reader == "board":
+            cmd += ["-device", "ramfb", "-name", "OsWiz - KernelWiz - Windows loader"]
+            if args.show:
+                cmd[cmd.index("-display") + 1] = "sdl"
+        result = subprocess.run(cmd, timeout=timeout,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         output = result.stdout.decode(errors="replace").replace("\r", "")
         print(output, end="", flush=True)
         validate(output, result.returncode, uefi, optical, args.reader)
         print("Verified ordered guest events and clean QEMU exit.")
+        if args.reader == "board":
+            print("Observed the Windows loader's ExitBootServices notification and Linux resume.")
+            print("Windows kernel entry and Setup are unverified.")
         if args.reader == "wim":
             print("Verified the complete boot.wim transfer and Linux resume. Stopped before Windows PE startup.")
         if args.reader == "manager":

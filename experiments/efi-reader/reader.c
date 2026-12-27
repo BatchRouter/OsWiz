@@ -28,7 +28,11 @@ typedef struct {
     Status (EFIAPI *calculate_crc32)(void *, size_t, uint32_t *);
 } Boot;
 typedef struct { uint64_t prefix[3]; Status (EFIAPI *time)(void *,void *); } Runtime;
-typedef struct { uint64_t prefix[11]; Runtime *runtime; Boot *boot; } System;
+typedef struct { Guid id; const uint8_t *table; } ConfigEntry;
+typedef struct {
+    uint64_t prefix[11]; Runtime *runtime; Boot *boot;
+    size_t count; ConfigEntry *tables;
+} System;
 typedef struct { uint64_t prefix[3]; Handle device; void *file_path, *reserved; uint64_t options_size; void *options; void *base; uint64_t size; uint32_t code, data; } Loaded;
 struct Fs {
     uint64_t revision;
@@ -184,6 +188,10 @@ static int inspect(Boot *bs, Handle image, Result *result) {
     return 0;
 }
 
+#ifdef READER_BOARD
+#include "platform.h"
+#endif
+
 Status EFIAPI efi_main(Handle image, System *system) {
     Result result;
     text("EFI_READER_START\n");
@@ -197,7 +205,9 @@ Status EFIAPI efi_main(Handle image, System *system) {
     if (ok) {
         text("EFI_READER_OK bytes="); decimal(result.bytes);
         text(" crc32=0x"); hex32(result.crc); put('\n');
-#ifdef READER_LOAD
+#ifdef READER_BOARD
+        ok = run_board(image, system, result.volume);
+#elif defined(READER_LOAD)
         ok = load_verified(system->boot, image, result.volume);
 #endif
     } else {

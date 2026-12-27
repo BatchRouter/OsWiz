@@ -58,6 +58,30 @@ class PairedTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             paired.validate(full, 33, True, dvd, "manager")
 
+    def test_graphical_handoff_requires_verified_platform_and_notification(self):
+        dvd = "KW_OPTICAL_OK catalog=22 lba=536 bytes=1037120 crc32=8c0dba77"
+        stop = "KW_EFI_STOP reader_reads=8 dvd_reads=775"
+        fb = "EFI_GOP_FB base=0x000000003e530000 bytes=3145728 width=1024 height=768 stride=4096"
+        trace = paired.optical_probe.reader_events("board", dvd, paired.markers(True, dvd), [stop, fb])
+        full = "\n".join(trace)
+        paired.validate(full, 33, True, dvd, "board")
+        for marker in ["EFI_ACPI_OK", fb, "KW_EFI_VIDEO", "8aa9a707", "KW_EFI_TIMER", "KW_EFI_INPUT",
+                       "KW_EFI_TRANSFER bytes=134217728", "8fec27c3", "EFI_EXIT_BOOT_SERVICES",
+                       "KW_EFI_EXIT", "KW_OVMF_OK"]:
+            with self.subTest(marker=marker), self.assertRaises(RuntimeError):
+                paired.validate(full.replace(marker, "missing"), 33, True, dvd, "board")
+        for addr in ["3e530001", "00000000", "3fd01000", "40000000", "ffffffff"]:
+            with self.assertRaises(RuntimeError):
+                paired.validate(full.replace("3e530000", addr), 33, True, dvd, "board")
+        for wrong in [full + "\n" + fb, full + "\nEFI_EXIT_BOOT_SERVICES",
+                      full.replace("EFI_EXIT_BOOT_SERVICES", "EFI_RETURN status=0x8000000000000012")]:
+            with self.assertRaises(RuntimeError):
+                paired.validate(wrong, 33, True, dvd, "board")
+        with self.assertRaises(RuntimeError):
+            paired.validate(full, 33, True, dvd, "wim")
+        with self.assertRaises(RuntimeError):
+            paired.validate(full, 35, True, dvd, "board")
+
     def test_backend(self):
         paired.require_backend("QEMU emulator version 11.2.0 (build)")
         for version in ("QEMU emulator version 8.2.2", "11.2.0", "QEMU emulator version 11.2.01"):

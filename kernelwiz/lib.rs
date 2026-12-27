@@ -1,6 +1,7 @@
 #![no_std]
 //! Small, testable subset of two x86-64 system call conventions.
 use core::ops::Range;
+pub mod acpi;
 pub mod bootfs;
 pub mod efi;
 pub mod eltorito;

@@ -10,6 +10,7 @@ case ${2:-read} in
     read) ;;
     load) flags=(-DREADER_LOAD) ;;
     start) flags=(-DREADER_LOAD -DREADER_START) ;;
+    board) flags=(-DREADER_LOAD -DREADER_START -DREADER_BOARD -I"$OUT_DIR") ;;
     *) exit 2 ;;
 esac
 gcc "${flags[@]}" -m64 -std=c11 -Wall -Wextra -Werror -Os -ffreestanding -fshort-wchar \

@@ -9,6 +9,10 @@ mod io_pages;
 mod platform;
 #[cfg(feature = "svm-reader")]
 mod reader;
+#[cfg(feature = "svm-reader")]
+mod video;
+#[cfg(feature = "svm-reader")]
+const BOARD: bool = MANAGER && cfg!(feature = "svm-board");
 const WHOLE_WIM: bool = MANAGER && cfg!(feature = "svm-wim");
 const READER: bool = cfg!(feature = "svm-reader");
 

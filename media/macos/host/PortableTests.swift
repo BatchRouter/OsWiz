@@ -15,6 +15,10 @@ struct PortableTests {
         let link = root.appendingPathComponent("linked.ipsw")
         try reject("missing arguments") { _ = try Command(["install"]) }
         try reject("empty path") { _ = try Command(["boot", ""]) }
+        try reject("missing bundle") { _ = try Command(["boot", "--recovery"]) }
+        try reject("unknown boot flag") { _ = try Command(["boot", vm.path, "--unknown"]) }
+        try reject("recovery flag for check") { _ = try Command(["check", vm.path, "--recovery"]) }
+        try reject("recovery flag for install") { _ = try Command(["install", image.path, vm.path, "--recovery"]) }
         try reject("wrong extension") { _ = try Command(["inspect", vm.path]) }
         try reject("missing media") { _ = try Command(["inspect", image.path]) }
         try Data().write(to: image)
@@ -26,12 +30,37 @@ struct PortableTests {
               case .inspect(let input) = try Command(["inspect", image.path]), input.path == image.path,
               case .install(let source, let destination) = try Command(["install", image.path, vm.path]),
               source.path == image.path, destination.path == vm.path,
-              case .boot(let target) = try Command(["boot", vm.path]), target.path == vm.path,
+              case .check(let check) = try Command(["check", vm.path]), check.path == vm.path,
+              case .boot(let target, false) = try Command(["boot", vm.path]), target.path == vm.path,
+              case .boot(let recovery, true) = try Command(["boot", vm.path, "--recovery"]),
+              recovery.path == vm.path,
               !files.fileExists(atPath: vm.path) else { throw HostError("Invalid command parsing") }
         print("PASS command parsing and local file validation")
 
         let record = Identity(hardware: Data([2]), machine: Data([3]), address: "02:00:00:00:00:01",
                               cpus: 2, memory: 4_294_967_296)
+        try record.checkResources(cpus: 1...2, memory: record.memory...record.memory)
+        // A restore can legitimately need more than the default CPU/RAM target.
+        let large = Identity(hardware: record.hardware, machine: record.machine, address: record.address,
+                             cpus: 8, memory: 10 * 1024 * 1024 * 1024)
+        try large.checkResources(cpus: 1...8, memory: record.memory...large.memory)
+        try reject("unsupported CPU count") {
+            try large.checkResources(cpus: 1...4, memory: record.memory...large.memory)
+        }
+        try reject("insufficient memory limit") {
+            try large.checkResources(cpus: 1...8, memory: 1...record.memory)
+        }
+        try reject("unaligned RAM") {
+            let bad = Identity(hardware: record.hardware, machine: record.machine, address: record.address,
+                               cpus: 2, memory: record.memory + 1)
+            try bad.checkResources(cpus: 1...8, memory: record.memory...large.memory)
+        }
+        guard let report = try JSONSerialization.jsonObject(with: record.checkReport()) as? [String: Any],
+              Set(report.keys) == ["status", "network", "mac_address", "cpu_count", "memory_bytes", "disk_bytes"],
+              report["mac_address"] as? String == record.address, report["network"] as? String == "nat",
+              report["memory_bytes"] as? UInt64 == record.memory, report["cpu_count"] as? Int == record.cpus,
+              report["disk_bytes"] as? Int64 == 137_438_953_472 else { throw HostError("Invalid check report") }
+        print("PASS boot modes, saved resources and limited NAT adapter report")
         do {
             let store = try GuestBundle(vm, create: true)
             try reject("existing destination") { _ = try GuestBundle(vm, create: true) }
@@ -39,6 +68,9 @@ struct PortableTests {
             try reject("incomplete bundle") { _ = try store.load() }
             // Exercise the refusal path using a one-byte disk sentinel.
             try Data([4]).write(to: store.disk)
+            try reject("missing auxiliary storage") { try store.checkStorage() }
+            try Data([5]).write(to: store.auxiliary)
+            try reject("truncated raw disk") { try store.checkStorage() }
             try reject("disk overwrite") { try store.createDisk() }
             guard try Data(contentsOf: store.disk) == Data([4]) else { throw HostError("Disk changed") }
             try store.markInstalled(record)

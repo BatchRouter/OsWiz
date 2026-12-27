@@ -13,6 +13,8 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
     private let command: Command
     private var bundle: GuestBundle?
     private var installer: VZMacOSInstaller?
+    private var installationProgress: NSKeyValueObservation?
+    private var lastProgress = -1
     private var vm: VZVirtualMachine?
     private var window: NSWindow?
 
@@ -31,10 +33,17 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
                 print(supported ? "virtualization=supported" : "virtualization=unavailable")
                 exit(supported ? 0 : 3)
             }
-            let host = Host(command)
             guard VZVirtualMachine.isSupported else {
                 throw HostError("Virtualization is unavailable on this Mac.")
             }
+            if case .check(let url) = command {
+                let store = try GuestBundle(url, create: false)
+                let identity = try store.load()
+                _ = try store.configuration(identity, for: .check)
+                FileHandle.standardOutput.write(try identity.checkReport() + Data([10]))
+                return
+            }
+            let host = Host(command)
             let app = NSApplication.shared
             app.delegate = host
             if case .boot = host.command { app.setActivationPolicy(.regular) }
@@ -44,11 +53,11 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         switch command {
-        case .capabilities: exit(1) // Handled before starting AppKit.
+        case .capabilities, .check: exit(1) // Handled before starting AppKit.
         case .inspect(let source): load(source, destination: nil)
         case .install(let source, let destination): load(source, destination: destination)
-        case .boot(let destination):
-            do { try boot(destination) } catch { fail(error) }
+        case .boot(let destination, let recovery):
+            do { try boot(destination, recovery: recovery) } catch { fail(error) }
         }
     }
 
@@ -72,11 +81,22 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
     private func install(_ source: URL, destination: URL, identity: Identity) throws {
         let store = try GuestBundle(destination, create: true)
         bundle = store
-        let machine = VZVirtualMachine(configuration: try store.configuration(identity, fresh: true))
+        let machine = VZVirtualMachine(configuration: try store.configuration(identity, for: .install))
         vm = machine
         let restore = VZMacOSInstaller(virtualMachine: machine, restoringFromImageAt: source)
         installer = restore
         print("Installing macOS. Leave this process running until installation completes.")
+        installationProgress = restore.progress.observe(\.fractionCompleted, options: [.initial, .new]) {
+            [weak self] progress, _ in
+            let fraction = progress.fractionCompleted
+            guard (0.0...1.0).contains(fraction) else { return }
+            let percent = Int(fraction * 100)
+            DispatchQueue.main.async {
+                guard let self, percent > self.lastProgress else { return }
+                self.lastProgress = percent
+                FileHandle.standardError.write(Data("Restore progress \(percent)%\n".utf8))
+            }
+        }
         restore.install { result in
             do {
                 try result.get()
@@ -87,10 +107,11 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
         }
     }
 
-    private func boot(_ destination: URL) throws {
+    private func boot(_ destination: URL, recovery: Bool) throws {
         let store = try GuestBundle(destination, create: false)
         bundle = store
-        let config = try store.configuration(store.load(), fresh: false)
+        let identity = try store.load()
+        let config = try store.configuration(identity, for: .boot)
         let machine = VZVirtualMachine(configuration: config)
         vm = machine
         machine.delegate = self
@@ -103,14 +124,21 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
                              backing: .buffered, defer: false)
         window = panel
         panel.delegate = self
-        panel.title = "OsWiz · macOS · \(destination.lastPathComponent)"
+        let mode = recovery ? "macOS Recovery" : "macOS"
+        panel.title = "OsWiz · \(mode) · \(destination.lastPathComponent)"
         panel.contentView = view
         panel.center()
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(view)
         NSApp.activate()
-        machine.start { result in
-            if case .failure(let error) = result { fail(error) }
+        let options = VZMacOSVirtualMachineStartOptions()
+        options.startUpFromMacOSRecovery = recovery
+        machine.start(options: options) { error in
+            if let error { fail(error) }
+            print("\(mode) VM started. NAT adapter \(identity.address).")
+            if !recovery {
+                print("For ShellWiz, confirm the guest IP and Screen Sharing inside macOS.")
+            }
         }
     }
 

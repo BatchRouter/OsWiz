@@ -111,6 +111,9 @@ impl Drive {
         }
         self.wim_bytes += wim;
         self.wim_crc = crc;
+        if BOARD && wim != 0 && self.wim_bytes.is_multiple_of(128 * M) {
+            line!("KW_EFI_TRANSFER bytes={}", self.wim_bytes);
+        }
         self.reads += 1;
         Ok(())
     }

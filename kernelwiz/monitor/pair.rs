@@ -169,7 +169,21 @@ fn firmware_handoff(mut linux: Guest, vm: Machine, flash: &[u8]) -> Result<(), (
     if linux.run()? != Some(UEFI) {
         return Err(());
     }
+    // Stop guest one's TSC while it is descheduled. The graphical loader
+    // can occupy the only CPU for minutes. Charging that time to Linux
+    // makes its watchdog report a lockup immediately on resumption.
+    #[cfg(feature = "svm-board")]
+    // SAFETY: single-CPU TCG fixture with RDTSC in the monitor.
+    let paused = unsafe { core::arch::x86_64::_rdtsc() };
     firmware::exercise(vm, flash)?;
+    #[cfg(feature = "svm-board")]
+    {
+        // SAFETY: same outer CPU and clock domain as the pause sample.
+        let elapsed = unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(paused);
+        let offset = get(linux.vm.ctl, 0x50).wrapping_sub(elapsed);
+        qword(linux.vm.ctl, 0x50, offset);
+        line!("KW_EFI_TSC resumed=1");
+    }
     linux.inbox = Some(firmware::FIRST_WRITE as u32);
     if linux.run()?.is_some() || !linux.completed || linux.inbox.is_some() {
         return Err(());

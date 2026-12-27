@@ -36,26 +36,42 @@ pub(super) fn enabled() -> bool {
     if bytes::<4>() != *b"QEMU" {
         return false;
     }
+    if let Some(key) = find(b"opt/oswiz/cdprobe\0", 8) {
+        select_file(key);
+        return bytes::<8>() == *b"OSWIZDVD";
+    }
+    false
+}
+
+#[cfg(feature = "svm-reader")]
+pub(super) fn ramfb() -> Option<u16> {
+    select_file(1);
+    if u32::from_le_bytes(bytes()) & 2 == 0 {
+        return None;
+    }
+    find(b"etc/ramfb\0", 28)
+}
+
+fn find(label: &[u8], length: u32) -> Option<u16> {
     select_file(0x19);
     let count = u32::from_be_bytes(bytes());
     if count > 512 {
-        return false;
+        return None;
     }
     for _ in 0..count {
         let size = u32::from_be_bytes(bytes());
         let key = u16::from_be_bytes(bytes());
         let reserved = u16::from_be_bytes(bytes());
         let name = bytes::<56>();
-        if name.starts_with(b"opt/oswiz/cdprobe\0")
+        if name.starts_with(label)
             && (0x20..0x4000).contains(&key)
             && reserved == 0
-            && size == 8
+            && size == length
         {
-            select_file(key);
-            return bytes::<8>() == *b"OSWIZDVD";
+            return Some(key);
         }
     }
-    false
+    None
 }
 
 fn settled() -> Option<u8> {

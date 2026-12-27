@@ -34,8 +34,10 @@ vm="/absolute/path/to/new/OsWiz.vm"
 "$tool" inspect "$image"
 ```
 
-The build produces a locally signed executable with only the
-[virtualization entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.virtualization).
+The build produces two locally signed arm64 executables. Only `oswiz-mac`
+has the [virtualization entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.virtualization).
+The optional `oswiz-guest-ip` runs inside a macOS 14+ guest and has no
+special entitlements.
 The capabilities command calls [VZVirtualMachine.isSupported](https://developer.apple.com/documentation/virtualization/vzvirtualmachine/issupported)
 before starting AppKit. It prints `virtualization=supported` with exit 0 or
 `virtualization=unavailable` with exit 3. Other errors exit 1. This checks
@@ -47,7 +49,9 @@ A compatible model alone cannot guarantee successful installation.
 
 When ready to provision the VM, run these two commands in order. The
 destination's parent must already exist. Installation runs in the terminal.
-The native window appears on boot after the installer reports success.
+The host reports [restore progress](https://developer.apple.com/documentation/virtualization/vzmacosinstaller/progress)
+to standard error. Wait for the success message and exit code 0 even if
+progress already shows 100%. The native window appears on boot.
 
 ```sh
 "$tool" install "$image" "$vm" && "$tool" boot "$vm"
@@ -65,10 +69,63 @@ sharing are configured by this app.
 Use the guest's Apple menu to shut down. Closing the
 [VZVirtualMachineView](https://developer.apple.com/documentation/virtualization/vzvirtualmachineview)
 window requests a graceful stop and waits for the guest. Keep the process
-and terminal open until shutdown completes. For another session run
-`"$tool" boot "$vm"`. To use the Linux viewer, set up guest Screen Sharing
-and host SSH as described in the [companion instructions](../README.md#provision-once-on-the-mac).
-Skip the Apple sample installation steps when using this tool.
+and terminal open until shutdown completes.
+
+## Check and boot an existing installation
+
+On the Mac, use the existing bundle with the same account. Neither command
+requires the original IPSW. Run the check while the VM is stopped.
+
+```sh
+"$tool" check "$vm" && "$tool" boot "$vm"
+```
+
+`check` locks the bundle, reads its installed identity and checks the raw
+disk's logical size, auxiliary storage, file access, and the saved CPU and
+memory settings against this Mac's limits. It uses a read-only disk
+attachment for [configuration validation](https://developer.apple.com/documentation/virtualization/vzvirtualmachineconfiguration/validate()).
+It never starts the VM. Success prints one JSON object with `status`,
+`network`, `mac_address`, `cpu_count`, `memory_bytes` and `disk_bytes`.
+Keep this output private. It describes the configuration, without checking
+guest filesystem integrity or the availability of Screen Sharing.
+
+`boot` rechecks the bundle with the writable disk attachment. A successful
+framework start prints the NAT adapter's MAC address. Wait for the guest
+login screen or Setup Assistant before interacting with the OS.
+
+## Connect the correct guest to ShellWiz
+
+1. In macOS **inside the VM**, finish setup and configure password-protected
+   Screen Sharing. On the Mac **host**, prepare the existing SSH login.
+   Follow step 5 of the [companion instructions](../README.md#provision-once-on-the-mac).
+   Avoid sharing the host's own screen. Do not expose port 5900 publicly.
+2. Use your existing trusted file transfer method to copy just
+   `out/mac-host/oswiz-guest-ip` into the guest. The app provides no file
+   sharing service. Run the following in a guest terminal from the folder
+   containing the helper, replacing the example MAC address with the value
+   printed by `boot` or the `mac_address` field from `check`.
+
+   ```sh
+   ./oswiz-guest-ip 02:1b:3c:4d:aa:08
+   ```
+
+   The helper compares the MAC against [local interfaces](https://developer.apple.com/documentation/systemconfiguration/scnetworkinterfacegethardwareaddressstring(_:))
+   and [local IP addresses](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/getifaddrs.3.html).
+   It prints one private IPv4 address on success. It requires a unique
+   matching Ethernet device and an active connection with one distinct
+   RFC 1918 address. It makes no DNS queries, network probes or changes.
+   A MAC match helps identify the intended adapter but does not authenticate
+   the guest. Without the helper, check the guest's Ethernet settings directly.
+3. On the Linux host, substitute the verified SSH login for the **Mac host**
+   and the current private address of the **guest**. From the OsWiz root:
+
+   ```sh
+   python3 -B media/boot.py "$ISO" --macos-ssh operator@mac.example 192.168.64.5
+   ```
+
+   Open the macOS shortcut in ShellWiz. The SSH tunnel ends on the Mac.
+   Keep the final VNC leg on the isolated NAT segment. Recheck the guest
+   address after each reboot. Closing the viewer leaves the VM running.
 
 ## Persistence and recovery
 
@@ -84,6 +141,18 @@ partial bundle that the boot command rejects. Preserve it for diagnosis and
 choose a fresh destination for another attempt. The app never removes or
 reformats an existing disk. There is no snapshot or saved-RAM support.
 
+For a complete installation that cannot boot normally, back up the stopped
+bundle and use the Mac's native window to request [macOS Recovery](https://developer.apple.com/documentation/virtualization/vzmacosvirtualmachinestartoptions/startupfrommacosrecovery).
+
+```sh
+"$tool" boot "$vm" --recovery
+```
+
+This requests Recovery for this launch only. It attaches the same writable
+guest disk and leaves any repair decisions to you. Screen Sharing may be
+unavailable in Recovery. Shut down the guest and omit `--recovery` on the
+next boot. The option cannot complete an interrupted installation.
+
 ## Checks and current limits
 
 ```sh
@@ -92,11 +161,16 @@ bash media/macos/host/test.sh
 REQUIRE_SWIFT=1 bash media/macos/host/test.sh
 ```
 
-With Swift installed, the script parses all production Swift files and
+With Swift installed, the script parses the production Swift files for
+the Apple silicon macOS 14 target and
 compiles and runs the same command parser, file validation, bundle locking
-and identity storage used by the Mac app. The tests use temporary synthetic
-files and a one-byte disk sentinel to verify overwrite refusal. No test
-supplies a valid OS image or starts a VM.
+and identity storage used by the Mac app. Tests cover Recovery arguments,
+resource limits, report fields and a one-byte disk sentinel. Synthetic
+interface lists exercise active flags, duplicate MACs, multiple addresses,
+link-local and public address rejection, and invalid input without querying
+the machine's interfaces. Linux [import tests](IMPORT.md#linux-test-build)
+also require the system OpenSSL development headers. No test supplies a
+valid OS image or starts a VM.
 
 On Linux without Swift the script reports the skip and checks only the
 entitlement and unsupported-host guard unless `REQUIRE_SWIFT=1` is set.
@@ -108,8 +182,9 @@ framework rejection of an invalid IPSW and refusal to boot a partial bundle.
 
 The portable suite and Linux guard passed under Ubuntu 24.04 x86-64 WSL2
 using Swift 6.0.3 in Swift 5 language mode. The full Mac sources passed
-Swift frontend parsing. The macOS SDK type check, signing, actual restore
-and guest interaction remain unverified. On a Mac, check the guest version using `sw_vers`, confirm
+Swift frontend parsing. The macOS SDK type check, signing, actual restore,
+Recovery startup, guest interface enumeration and desktop connection remain
+unverified. On a Mac, check the guest version using `sw_vers`, confirm
 keyboard and pointer input, verify a second boot fails while the first
 process holds the lock, then shut down and boot again to confirm persistence.
 Apple's [Virtualization sample](https://developer.apple.com/documentation/virtualization/running-macos-in-a-virtual-machine-on-apple-silicon)
