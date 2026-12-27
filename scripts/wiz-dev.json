@@ -24,12 +24,12 @@
     "digest": "de2fb747e81c9da226dac3201790257e23a31d07ade02d8e1c9dd2c716d7157a"
   },
   "FileWiz": {
-    "sha": "f25b58a9bba767b15fcc1d6f60a8582d52e11f98",
-    "run": 52111649807,
-    "artifact": 17976668085,
-    "archive_sha256": "36bb8c72ca686b869055aae76ed2c2b7db24d8e766b8cfd98ed8fc1080b8a0fa",
+    "sha": "138189eb2f4b67bfb108a0b785685e33ee4a04df",
+    "run": 52112571834,
+    "artifact": 17977277177,
+    "archive_sha256": "f4319df7d22285a714b1d8391643163016876fa6816fd8b4f6b73b371948e4d5",
     "deb": "filewiz-linux-x64.deb",
-    "digest": "cd50743e6c2b5cebe24c90432f3152c3b917ed11ebffefd3df3fdef7a23f5169"
+    "digest": "f1232191b5f33709c82a8c15b9ae46a6988bae39c0e046dc4686a3e32b381f9f"
   },
   "GrepWiz": {
     "sha": "87d0152daf7ad38c1a361c4ac16d30b483848b90",
