@@ -8,6 +8,8 @@ pub mod efi;
 pub mod eltorito;
 pub mod events;
 pub mod folder;
+#[cfg(any(feature = "svm-hpet", test))]
+pub mod hpet;
 pub mod image;
 pub mod ioapic;
 pub mod mmio;

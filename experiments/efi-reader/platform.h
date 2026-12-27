@@ -2,6 +2,8 @@
 // The firmware owns the published copies, roots and pointer relocation.
 #include "tables.h"
 #include "gop.h"
+enum { TABLE_COUNT = sizeof(acpi_offsets)/sizeof(acpi_offsets[0]) };
+_Static_assert(TABLE_COUNT == 4 || TABLE_COUNT == 5, "unexpected ACPI layout");
 
 typedef struct Acpi Acpi;
 struct Acpi {
@@ -57,7 +59,12 @@ static int verify_acpi(System *system) {
     if (!r || field(r,8) != 0x2052545020445352ULL || r[15] < 2 ||
         field(r+20,4) != 36 || !checksum(r,20) || !checksum(r,36)) return 0;
     const uint8_t *xsdt = check_table(field(r+24,8), "XSDT", 52);
-    if (!xsdt || field(xsdt+4,4) != 52) return 0;
+    if (!xsdt || field(xsdt+4,4) != 52 + (TABLE_COUNT == 5 ? 8 : 0)) return 0;
+    if (TABLE_COUNT == 5) {
+        const uint8_t *hpet = check_table(field(xsdt+52,8), "HPET", 56);
+        if (!hpet || field(hpet+4,4) != 56 || field(hpet+36,4) != 0x8086a201 ||
+            hpet[40] != 0 || field(hpet+44,8) != 0xfed00000) return 0;
+    }
     const uint8_t *fadt = check_table(field(xsdt+36,8), "FACP", 148);
     if (!fadt || !check_table(field(xsdt+44,8), "APIC", 44)) return 0;
     uint64_t facs = field(fadt+132,8);
@@ -79,11 +86,11 @@ static int run_board(Handle image, System *system, Handle volume) {
     if (root(system) || handles(bs, &acpi_id, list) != 1) return 0;
     Acpi *service = protocol(bs, list[0], &acpi_id);
     if (!service) return 0;
-    size_t keys[4], count = 0;
+    size_t keys[TABLE_COUNT], count = 0;
     int result = 0;
     CreateEvent create = (CreateEvent)bs->slots7_15[0];
     CloseEvent close = (CloseEvent)bs->slots7_15[4];
-    while (count < 4) {
+    while (count < TABLE_COUNT) {
         const uint8_t *data = acpi_data + acpi_offsets[count];
         Status rc = service->install(service, data, field(data + 4, 4), &keys[count]);
         if (rc) {
@@ -97,7 +104,8 @@ static int run_board(Handle image, System *system, Handle volume) {
         text("EFI_ACPI_INVALID\n");
         goto cleanup;
     }
-    text("EFI_ACPI_OK rsdp=2 xsdt=FACP,APIC linked=FACS,DSDT\n");
+    if (TABLE_COUNT == 5) text("EFI_ACPI_OK rsdp=2 xsdt=FACP,APIC,HPET linked=FACS,DSDT\n");
+    else text("EFI_ACPI_OK rsdp=2 xsdt=FACP,APIC linked=FACS,DSDT\n");
     if (!install_graphics(bs) || !gop_fb) goto cleanup;
     __asm__ volatile ("outl %0,$0xe9" : : "a"((uint32_t)(uintptr_t)gop_fb) : "memory");
     if (create(0x201, 16, leaving, NULL, &event)) goto cleanup;

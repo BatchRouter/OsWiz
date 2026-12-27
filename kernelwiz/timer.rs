@@ -31,6 +31,12 @@ impl Timer {
     pub fn pm(&self, base: u32) -> u32 {
         base.wrapping_add(self.ticks as u32) & MASK
     }
+
+    /// Convert the extended PM ticks to the HPET's 10 ns units, rounding down.
+    pub fn hpet_ticks(&self) -> u64 {
+        let hz = 100_000_000;
+        self.ticks / PM_HZ * hz + self.ticks % PM_HZ * hz / PM_HZ
+    }
     pub fn write(&mut self, reg: usize, value: u32) -> Option<()> {
         match reg {
             0x320 if value & !0x3_00ff == 0 => self.lvt = value,
@@ -67,6 +73,14 @@ impl Timer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hpet_shares_the_pm_epoch_across_rollover() {
+        let mut clock = Timer::new(MASK - 3);
+        clock.advance(0);
+        assert_eq!(clock.hpet_ticks(), 4 * 100_000_000 / PM_HZ);
+        clock.advance(PM_HZ as u32 - 4);
+        assert_eq!(clock.hpet_ticks(), 100_000_000);
+    }
     #[test]
     fn divider_and_one_shot() {
         for (reg, div) in [

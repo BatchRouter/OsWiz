@@ -34,7 +34,9 @@ impl Devices {
         self.cmos = [0, 0, 0, 0, 0, 0, 5, 1, 1, 0x26, 0x26, 2, 0, 128, 0, 0];
         if BOARD {
             self.pm1 = 1;
-            if cfg!(feature = "svm-nt") {
+            if cfg!(feature = "svm-hpet") {
+                line!("KW_EFI_HPET dvd={cap} ram_mib=1024");
+            } else if cfg!(feature = "svm-nt") {
                 line!("KW_EFI_NT dvd={cap} ram_mib=1024");
             } else {
                 line!("KW_EFI_BOARD dvd={cap} ram_mib=1024");

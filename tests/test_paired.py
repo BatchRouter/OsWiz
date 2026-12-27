@@ -95,7 +95,7 @@ class PairedTests(unittest.TestCase):
                        "KW_EFI_STOP", "KW_EFI_TSC", "KW_OVMF_OK"):
             with self.subTest(marker=marker), self.assertRaises(RuntimeError):
                 paired.validate(full.replace(marker, "missing"), 33, True, dvd, "nt")
-        for mode in ("board", "wim", "manager", None):
+        for mode in ("hpet", "board", "wim", "manager", None):
             with self.assertRaises(RuntimeError):
                 paired.validate(full, 33, True, dvd, mode)
         for bad in [full + "\nKW_NT_EXEC", full.replace("ntoskrnl.exe", "winload.efi"),
@@ -104,6 +104,30 @@ class PairedTests(unittest.TestCase):
                 paired.validate(bad, 33, True, dvd, "nt")
         with self.assertRaises(RuntimeError):
             paired.validate(full, 35, True, dvd, "nt")
+
+    def test_hpet_requires_routed_edge_rearm_eoi_and_linux_resume(self):
+        dvd = "KW_OPTICAL_OK catalog=22 lba=536 bytes=1037120 crc32=8c0dba77"
+        stop = "KW_EFI_STOP reader_reads=11 dvd_reads=820"
+        fb = "EFI_GOP_FB base=0x000000003e530000 bytes=3145728 width=1024 height=768 stride=4096"
+        trace = paired.optical_probe.reader_events("hpet", dvd, paired.markers(True, dvd), [stop, fb])
+        full = "\n".join(trace)
+        paired.validate(full, 33, True, dvd, "hpet")
+        for marker in ("KW_EFI_HPET", "APIC,HPET", "KW_NT_EXEC", "KW_NT_IOAPIC", "continue=hpet",
+                       "gsi=2", "vector=0xd1", "pending=1", "KW_NT_EOI", "image=ntoskrnl.exe rearmed=1",
+                       "stop=first-ack", "KW_EFI_STOP", "KW_EFI_TSC", "OSWIZ_DONE", "linux_resumed=1"):
+            self.assertIn(marker, full)
+            with self.subTest(marker=marker), self.assertRaises(RuntimeError):
+                paired.validate(full.replace(marker, "wrong"), 33, True, dvd, "hpet")
+        for i, line in enumerate(trace):
+            if line.startswith("KW_NT_"):
+                for replacement in ([], [line, line], [trace[i+1], line]):
+                    with self.subTest(line=line), self.assertRaises(RuntimeError):
+                        paired.validate("\n".join(trace[:i] + replacement + trace[i+1:]), 33, True, dvd, "hpet")
+        for mode in ("nt", "board", "wim", None):
+            with self.assertRaises(RuntimeError):
+                paired.validate(full, 33, True, dvd, mode)
+        with self.assertRaises(RuntimeError):
+            paired.validate(full, 35, True, dvd, "hpet")
 
     def test_backend(self):
         paired.require_backend("QEMU emulator version 11.2.0 (build)")

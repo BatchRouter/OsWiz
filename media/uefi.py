@@ -20,7 +20,8 @@ READER_FIRMWARE = [
 
 def check_reader(binary, mode):
     variants = {"load": b"KW_EFI_READER", "start": b"KW_EFI_HANDOFF", "manager": b"KW_EFI_MANAGER",
-                "wim": b"KW_EFI_FULL", "board": b"KW_EFI_BOARD", "nt": b"KW_EFI_NT"}
+                "wim": b"KW_EFI_FULL", "board": b"KW_EFI_BOARD", "nt": b"KW_EFI_NT",
+                "hpet": b"KW_EFI_HPET"}
     found = [name for name, tag in variants.items() if tag in binary]
     if found != ([mode] if mode is not None else []):
         raise ValueError("Pair --reader with the matching EFI_LAB build")

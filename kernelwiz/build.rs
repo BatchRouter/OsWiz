@@ -9,6 +9,14 @@ fn emit_acpi(dir: &std::path::Path) {
     let mut page = [0; 4096];
     let end = acpi::build(&mut page, 0).unwrap();
     let offsets = [acpi::FACS, acpi::DSDT, acpi::FADT, acpi::MADT];
+    #[cfg(feature = "svm-hpet")]
+    let (end, offsets) = {
+        let at = end.next_multiple_of(8);
+        let hpet = acpi::hpet();
+        page[at..at + hpet.len()].copy_from_slice(&hpet);
+        let [facs, dsdt, fadt, madt] = offsets;
+        (at + hpet.len(), [facs, dsdt, fadt, madt, at])
+    };
     for i in offsets {
         let n = u32::from_le_bytes(page[i + 4..i + 8].try_into().unwrap()) as usize;
         assert!(n >= 36 && i + n <= end);

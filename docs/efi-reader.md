@@ -14,7 +14,8 @@ One simulated AMD CPU under QEMU 11.2.0 TCG on Windows ran the following experim
 | `EFI_LAB=manager` (serial only) | Boot Manager displays `Loading files...`, completes the first 16 MiB of sequential WIM reads and yields to Linux when KernelWiz stops that slot. | Windows PE startup and the remaining firmware requirements |
 | `EFI_LAB=wim` (serial only) | KernelWiz checks the entire 538,987,776-byte Windows PE file transfer against an independent CRC and resumes Linux. | Execution of the transferred environment |
 | `EFI_LAB=board` | Windows draws its prompt and logo on a live framebuffer. The monitor verifies the WIM, observes the UEFI exit notification and resumes Linux. | Windows kernel entry and a running PE environment |
-| `EFI_LAB=nt` | The monitor identifies `ntoskrnl.exe` at two privileged I/O APIC accesses. Linux resumes after the first masked pin read. | Interrupt delivery, Windows PE userspace, Setup and Windows applications |
+| `EFI_LAB=nt` | The monitor identifies `ntoskrnl.exe` at privileged I/O APIC accesses and observes the masked local timer count down. Linux resumes after NT disables it. | The rest of hardware discovery |
+| `EFI_LAB=hpet` | NT programs a high precision event timer, receives one routed edge, rearms the timer and writes a local APIC end-of-interrupt acknowledgement. Linux resumes. | Sustained interrupt delivery, Windows PE userspace, Setup and Windows applications |
 
 The [separate Windows Setup viewer](../media/windows/README.md) reached the license page in another host VM. No Windows application windows have been exported from the KernelWiz firmware slot. The [macOS importer](../media/macos/host/IMPORT.md) can be tested with synthetic media on Linux. Native restore and display validation are still pending on Apple silicon.
 
@@ -112,14 +113,49 @@ The strongest lead is timer initialization. Nearby stack values also resolved to
 
 These are diagnostic builds only. Some boots stopped earlier with SVM shutdown before the EFI handoff and are excluded from the table. The first attempt to handle timestamp reads also stopped on exit 0x6E. In the successful trace of the reads, this TCG configuration reported the RDTSCP instruction at that exit. Reaching the same failure with different timing models rules out each tested change as a sufficient fix. It does not rule out a timing fault. The normal clock remains unchanged.
 
+### Isolating the missing timer
+
+Two ordinary QEMU control boots used the same Windows 11 LTSC evaluation DVD as the paired test. The controls ran without KernelWiz, on one simulated Q35 CPU with 2 GiB RAM. They differed in the HPET setting. The sampled NT image matched the same debug signature on both boots.
+
+| Q35 timer configuration | NT timer entries at the sample | Last timer problem | Stop record at the sample |
+| --- | ---: | --- | --- |
+| HPET off | 3 | `0x14` | `0x5C` with the same four parameters as the earlier KernelWiz failure |
+| HPET on | 7 | `0` | All five fields zero |
+
+This comparison suggested testing a routable system timer. A zero stop record at a single observation cannot establish that Windows went on to boot. The controls have a different platform from slot 2.
+
+### One acknowledged interrupt in slot 2
+
+The opt-in `hpet` build keeps the original DVD and the `nt` calibration checks. It adds a checksummed ACPI HPET table at a separate location from the other tables. The EFI reader checks the published XSDT, timer ID and memory address. The [private timer model](../kernelwiz/hpet.rs) presents three channel configurations at `0xfed00000`. Its counter advances in 10 ns units derived from the same PM clock as the local APIC. It implements the observed 32-bit one-shot on channel 0. Other interrupt modes and unsupported register accesses fail the probe.
+
+The [slot 2 monitor](../kernelwiz/monitor/duo/firmware/nt.rs) requires the guest to program the legacy IRQ0 route on I/O APIC input 2 for the one logical processor. After the deadline, a guest counter read can cause one SVM interrupt injection. The monitor checks IF, the interrupt shadow, the priority threshold and whether an event is already pending. It then requires a new comparator write, a consumed event and a zero write to the local APIC EOI register from an instruction identified in `ntoskrnl.exe`. Only then can Linux resume successfully.
+
+```text
+KW_NT_CLOCK pm=24bit lapic=decreasing masked=1 continue=hpet
+KW_NT_HPET timer=0 legacy=1 width=32 gsi=2 vector=0xd1
+KW_NT_EDGE timer=0 vector=0xd1 pending=1
+KW_NT_EOI image=ntoskrnl.exe rearmed=1 stop=first-ack
+KW_EFI_STOP reader_reads=11 dvd_reads=820
+KW_EFI_TSC resumed=1
+OSWIZ_FIRMWARE_OK slot=1 first_write=0x80b000
+OSWIZ_DONE
+KW_OVMF_OK linux_resumed=1
+```
+
+Two fresh invocations of the paired launcher with the full DVD digest check produced this sequence and QEMU exit status 33. A separate development boot reached the same endpoint. The launcher checks read counts for positive values. The numbers above are observations. This experiment runs the small Linux test guest, with slot 1 paused while Windows runs. It cannot display a Windows app on ShellWiz yet.
+
+The implementation follows the [IA-PC HPET specification](https://www.intel.com/content/dam/www/public/us/en/documents/technical-specifications/software-developers-hpet-spec-1-0a.pdf) and the [QEMU timer model](https://github.com/qemu/qemu/blob/master/hw/timer/hpet.c) for the subset exercised here.
+
 ## Reproduce
 
 Use the [paired lab prerequisites](paired-guests.md), GCC, GNU ld with `i386pep`, Python 3 and the plain `OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd` from Ubuntu ovmf 2024.02-2ubuntu0.10. The exact firmware pins are in [uefi.py](../media/uefi.py). Use a trusted local Windows 11 Enterprise LTSC 2024 evaluation DVD with SHA-256 `67cec5865eaa037a72ddc633a717a10a2bed50778862267223ddb9c60ef5da68` inside a private OsWiz image. No automatic download is performed. Other DVD versions are outside this test.
 
 Set `KERNEL`, `QEMU`, `OVMF` and `COMBINED` to the Linux kernel, tested QEMU executable, firmware directory and private combined image. Use the same mode for every step. Choose `load` first, `start` to exercise the prompt `manager` for 16 MiB of Windows PE reads or `wim` for the full file. Both file tests are serial only. Choose `board` for a graphical Windows loader or `nt` for early kernel execution. Add `--show` to either graphical test to open the SDL window. All full-file profiles allow up to 30 minutes in QEMU. With a slow shared path add `--stage-dvd`. This checks and temporarily copies the embedded DVD before launch, needs 5.2 GB plus free space for the test and removes the private copy when the command exits.
 
+For the first acknowledged timer interrupt use `hpet` as shown below. This profile also supports `--show`. The display is the slot's boot framebuffer and the test ends automatically.
+
 ```sh
-export EFI_LAB=start
+export EFI_LAB=hpet
 loader=7cd32d9c2b3b976b3d4546b18d8f8bbdfc7093d83220729e8b7d624a1fafa2e8
 bash scripts/build-linux.sh
 bash scripts/build-monitor.sh
@@ -143,7 +179,7 @@ Omit `--check` for a visible desktop. The Windows prompt appears in the serial t
 
 ## Next tests
 
-Compare the registered timer sources, initialization results and clock selection against a working VM with the same DVD. Test actual interrupt delivery and require a Windows PE userspace signal inside slot 2 before claiming a complete boot. Test timer behavior across repeated launches. The current desktop assigns only 64 MiB to its second slot and requires a separate layout before attempting the larger test. No persistent installation belongs in these tests.
+A longer exploratory run encountered a local APIC performance-counter LVT write at `0xfee00340`. A further attempt timed out. These runs used disposable instrumentation outside the one-edge test. They do not establish the next failure on every boot. Implement and verify sustained timer delivery outside counter reads, in-service tracking and the missing local APIC registers. Require a Windows PE userspace signal inside slot 2 before claiming a complete boot. The current desktop assigns only 64 MiB to its second slot and requires a separate layout before attempting the larger test. No persistent installation belongs in these tests.
 
 ## Technical references
 

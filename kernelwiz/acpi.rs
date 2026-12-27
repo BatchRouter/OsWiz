@@ -10,6 +10,20 @@ pub const DSDT: usize = 0x2a0;
 const HEADER: usize = 36;
 const OEM: &[u8; 6] = b"OSWIZ ";
 
+// IA-PC HPET 1.0a §3.2.4. Keep these fields in sync with the private
+// register model and Q35-compatible guest physical address.
+#[cfg(any(feature = "svm-hpet", test))]
+pub const HPET_ID: u32 = 0x8086_a201;
+
+#[cfg(any(feature = "svm-hpet", test))]
+pub fn hpet() -> [u8; 56] {
+    let mut table = [0; 56];
+    put(&mut table, 36, HPET_ID.to_le_bytes());
+    put(&mut table, 44, 0xfed0_0000u64.to_le_bytes());
+    header(&mut table, b"HPET", 1);
+    table
+}
+
 // Scope (_SB) with one ACPI0007 processor (_UID matches the MADT) and
 // the PCIe root at segment 0, bus 0. No sleep states or PCI interrupt links.
 // PkgLength includes its own encoding. The two DWords are EISA IDs.
@@ -127,6 +141,16 @@ pub fn build(page: &mut [u8], base: u64) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hpet_block_is_memory_mapped_and_checksummed() {
+        let t = hpet();
+        valid(&t);
+        assert_eq!(&t[..4], b"HPET");
+        assert_eq!(dword(&t, 36), 0x8086_a201);
+        assert_eq!(dword(&t, 40), 0);
+        assert_eq!(qword(&t, 44), 0xfed0_0000);
+    }
 
     fn dword(data: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(data[at..at + 4].try_into().unwrap())

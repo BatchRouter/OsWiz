@@ -71,9 +71,9 @@ class ReaderTests(unittest.TestCase):
     def test_require_matching_profile(self):
         for mode, tag in [(None, b"ordinary"), ("load", b"KW_EFI_READER"), ("start", b"KW_EFI_HANDOFF"),
                           ("manager", b"KW_EFI_MANAGER"), ("wim", b"KW_EFI_FULL"), ("board", b"KW_EFI_BOARD"),
-                          ("nt", b"KW_EFI_NT")]:
+                          ("nt", b"KW_EFI_NT"), ("hpet", b"KW_EFI_HPET")]:
             uefi.check_reader(tag, mode)
-            for wrong in {None, "load", "start", "manager", "wim", "board", "nt"} - {mode}:
+            for wrong in {None, "load", "start", "manager", "wim", "board", "nt", "hpet"} - {mode}:
                 with self.assertRaises(ValueError):
                     uefi.check_reader(tag, wrong)
             with self.assertRaises(ValueError):

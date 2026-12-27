@@ -238,6 +238,10 @@ pub(super) fn enumerate(vm: &mut Machine) -> Result<(), ()> {
                     return Ok(());
                 }
             }
+            #[cfg(feature = "svm-hpet")]
+            0x400 if pc.nt.armed && (0xfed00000..0xfed00400).contains(&get(vm.ctl, INFO2)) => {
+                pc.nt.access(vm)?;
+            }
             #[cfg(feature = "svm-reader")]
             0x6e | 0x87 if BOARD => pc.reader.clock(vm)?,
             0x400 => pc.fault(vm)?,

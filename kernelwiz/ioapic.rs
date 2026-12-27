@@ -24,6 +24,14 @@ impl Default for IoApic {
 }
 
 impl IoApic {
+    /// The MADT routes legacy IRQ0 to GSI 2. Accept only the observed
+    /// unmasked, fixed, active-high edge targeting logical CPU mask 1.
+    pub fn legacy_clock(&self) -> Option<u8> {
+        match self.routes[2] {
+            [0x8d1, 0x0100_0000] => Some(0xd1),
+            _ => None,
+        }
+    }
     pub fn selector(&self) -> u8 {
         self.selector
     }
@@ -73,6 +81,22 @@ impl IoApic {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_clock_requires_both_route_halves() {
+        let mut apic = IoApic::default();
+        assert_eq!(apic.legacy_clock(), None);
+        apic.write(0, 0x14).unwrap();
+        apic.write(0x10, 0x8d1).unwrap();
+        assert_eq!(apic.legacy_clock(), None);
+        apic.write(0, 0x15).unwrap();
+        apic.write(0x10, 1 << 24).unwrap();
+        assert_eq!(apic.legacy_clock(), Some(0xd1));
+        apic.write(0, 0x14).unwrap();
+        for value in [0x108d1, 0x88d1, 0xd1, 0x8d0] {
+            apic.write(0x10, value).unwrap();
+            assert_eq!(apic.legacy_clock(), None);
+        }
+    }
 
     #[test]
     fn identity_version_and_arbitration() {
