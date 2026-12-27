@@ -10,6 +10,7 @@ import unittest
 import stage
 
 
+@unittest.skipUnless(os.name == "posix", "Guest launcher requires /bin/sh and Unix paths")
 class RemoteApp(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

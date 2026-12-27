@@ -8,6 +8,10 @@ The separate [firmware and optical lab](../docs/firmware-dvd.md) supports a seco
 
 ## What was observed
 
+The [separate Windows controls demo](integration/CONTROLS.md) tests typing,
+selection, moving and closing individual windows on the real ShellWiz desktop.
+The host Windows PC supplies the two controls. It does not boot a Windows guest.
+
 | Experiment | Observation | Remaining gap |
 | --- | --- | --- |
 | BIOS CD with a small Linux archive | KernelWiz ran the SVM probes, started Linux and observed a user ELF exit successfully | One vCPU, software CPU |

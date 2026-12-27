@@ -1,5 +1,9 @@
 # Windows apps in ShellWiz
 
+For a diskless test of separate windows without a RemoteApp server, use the
+[Windows controls experiment](CONTROLS.md). It projects two Win32 controls
+from the Windows host. The rest of this page describes the RemoteApp path.
+
 This optional Linux overlay adds **Notepad (Windows)** and **Paint (Windows)** to
 Start. Both have a **Check Windows app setup** menu action. The action checks
 the local client, display setting and approval file without probing the service.

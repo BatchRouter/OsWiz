@@ -62,7 +62,8 @@ until kw-frame > /tmp/desktop.ppm; do
 done
 sha256sum /tmp/desktop.ppm
 echo KWL_DESKTOP_DONE
-if [ -x /usr/bin/wiz-companion ] && [ -n "${monitor:-}" ] &&
+if { [ -x /usr/bin/wiz-companion ] || [ -x /usr/local/bin/wiz-surfaces ]; } &&
+    [ -n "${monitor:-}" ] &&
     kill -0 "$monitor" 2>/dev/null && [ -x /usr/local/bin/wiz-console ]; then
     /usr/local/bin/wiz-console >/dev/console 2>&1 &
     socket=/run/wiz/windows.sock
@@ -71,7 +72,10 @@ if [ -x /usr/bin/wiz-companion ] && [ -n "${monitor:-}" ] &&
         sleep .1
         attempt=$((attempt + 1))
     done
-    if [ -S "$socket" ]; then
+    if [ -S "$socket" ] && [ -x /usr/local/bin/wiz-surfaces ]; then
+        /usr/local/bin/wiz-surfaces "$socket" >/dev/console 2>&1 &
+        echo KWL_SURFACE_STARTED
+    elif [ -S "$socket" ]; then
         wiz-companion windows &
         echo KWL_WINDOWS_VIEWER_STARTED
     else
