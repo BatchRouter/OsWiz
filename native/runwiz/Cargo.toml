@@ -1,0 +1,12 @@
+[package]
+name = "runwiz"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Launch a packaged x86-64 console program on a fresh KernelWiz guest"
+
+[workspace]
+
+[profile.release]
+strip = true
+lto = true

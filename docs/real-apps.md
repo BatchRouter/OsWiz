@@ -49,7 +49,7 @@ The release audit compared the bytes of all 19 selected assets against GitHub’
 | TermWiz | [v0.1.1](https://github.com/BatchRouter/TermWiz/releases/tag/v0.1.1) | [`4ca47abf0e8a`](https://github.com/BatchRouter/TermWiz/tree/4ca47abf0e8a97c4abcf01837185451b9611cf22) | `termwiz` |
 | WatchWiz | [v0.3.0](https://github.com/BatchRouter/WatchWiz/releases/tag/v0.3.0) | [`7e84a9f79d6e`](https://github.com/BatchRouter/WatchWiz/tree/7e84a9f79d6ebff300f9ce7d6f1f69fcb5ddea1b) | `watchwiz-desktop` |
 | ZipWiz | [v0.3.12](https://github.com/BatchRouter/ZipWiz/releases/tag/v0.3.12) | [`a47af7602d38`](https://github.com/BatchRouter/ZipWiz/tree/a47af7602d38da75e1a52ed1faf72217deb72dfa) | `zipwiz-desktop` |
-| FileWiz | Source | [`2393c4df9e1d`](https://github.com/BatchRouter/FileWiz/tree/2393c4df9e1dab8514a48ac81f2ea4b1ec415cc0) | `filewiz` |
+| FileWiz | Source | [`df6776f67ea5`](https://github.com/BatchRouter/FileWiz/tree/df6776f67ea54b67d71fe6551a5d3d351fc6060a) | `filewiz` |
 | KeyWiz | Source | [`dbc13215499b`](https://github.com/BatchRouter/KeyWiz/tree/dbc13215499bda81fa8cd4030c45511dab057846) | `keywiz` |
 | BootWiz | Source | [`eaee7fa44a6b`](https://github.com/BatchRouter/BootWiz/tree/eaee7fa44a6bc97d76201e578a6c6ed38d900c21) | `bootwiz` |
 | LoginWiz | Source | [`00f88732f8ab`](https://github.com/BatchRouter/LoginWiz/tree/00f88732f8ab80422033a1ea065d16d0e51324d9) | `wiz-lock`, `wiz-greeter` |
@@ -64,7 +64,7 @@ GitHub verified the signatures on these six development commits. Their extracted
 
 | Project | Cargo.lock SHA-256 |
 |---|---|
-| FileWiz | `c83a7d32b98e231d5416d3be4fd409473da0296529475fa709e50f3a13df7e52` |
+| FileWiz | `b76205b51aeb91ba9c5c169641d4252df89007e1f1fbe83c393517eb6b57e4df` |
 | KeyWiz | `4a66b8108b62044c7e2b39e6a24a0e1b53375acb18bd60d3bbffd46ee476137d` |
 | BootWiz | `99035302a9e0063b37b436d68db5a3d568508f4b490ae51ad4fb9bdb5b4db7fc` |
 | DiskWiz | `9fef57699f0c7dfbffc97c0854c1d78edf6f11bd2205b619436a811a2f5137bb` |

@@ -10,6 +10,7 @@ use kernelwiz::{
     PAGE,
     image::{Image, Kind, R, SIZE, W, X},
 };
+#[cfg(feature = "desktop")]
 static APPS: [&[u8]; 3] = [
     include_bytes!(concat!(env!("OSWIZ_APPS"), "/linux.elf")),
     include_bytes!(concat!(env!("OSWIZ_APPS"), "/windows.exe")),
@@ -17,6 +18,7 @@ static APPS: [&[u8]; 3] = [
 ];
 const BRIDGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bridge"));
 const CAP: usize = 2048;
+#[cfg(feature = "desktop")]
 const OUT: *mut u8 = 0x0540_0000 as *mut u8;
 static CURRENT: AtomicPtr<Image> = AtomicPtr::new(ptr::null_mut());
 static USED: AtomicUsize = AtomicUsize::new(0);
@@ -29,9 +31,43 @@ unsafe extern "C" {
 pub fn active() -> bool {
     !CURRENT.load(Ordering::Relaxed).is_null()
 }
+#[cfg(feature = "desktop")]
 pub fn file_size(index: u64) -> u64 {
     APPS.get(index as usize).map_or(0, |file| file.len() as u64)
 }
+/// Run a single boot module. Only the executable bytes come from the module.
+/// The kernel owns all status records. Never pass terminal control sequences
+/// or allow output from a previous task to escape through this channel.
+pub fn run_file(file: &[u8]) -> bool {
+    // SAFETY: the boot module lies beyond memory_end. No other user task
+    // runs while we populate the supervisor-only identity mapping.
+    let ram = &raw mut child_ram;
+    let Some(mut image) = Image::load(file, unsafe { &mut *ram }, BRIDGE) else {
+        let _ = writeln!(Serial, "MODULE_REJECT unsupported executable");
+        return false;
+    };
+    let _ = writeln!(
+        Serial,
+        "MODULE_START {:?} size={} ring=3",
+        image.kind,
+        file.len()
+    );
+    let result = execute(&mut image);
+    let used = USED.load(Ordering::Relaxed);
+    // SAFETY: execute has returned, so the sole writer has stopped. Its
+    // length was bounded by CAP even in the partial-write case.
+    let data = unsafe { core::slice::from_raw_parts((&raw const BUFFER).cast::<u8>(), used) };
+    let _ = writeln!(Serial, "MODULE_OUTPUT {used}");
+    for &byte in data {
+        super::put(match byte {
+            b'\n' | b'\t' | 32..=126 => byte,
+            _ => b'?',
+        });
+    }
+    let _ = writeln!(Serial, "\nMODULE_DONE {result:#x}");
+    result == 0x100
+}
+
 fn execute(image: &mut Image) -> u64 {
     let address = (&raw const child_ram) as u64;
     let stack = image.base + SIZE as u64 - if image.kind == Kind::Windows { 40 } else { 48 };
@@ -71,6 +107,7 @@ fn execute(image: &mut Image) -> u64 {
     );
     result
 }
+#[cfg(feature = "desktop")]
 pub fn launch(index: u64) -> u64 {
     let Some(file) = APPS.get(index as usize) else {
         return u64::MAX;
@@ -142,6 +179,7 @@ pub fn service(f: &mut Frame) -> u64 {
 
 /// Exercise the actual user-task return path. Neither an ordinary page
 /// fault, a CPU exception nor an unresponsive task may end the desktop.
+#[cfg(feature = "desktop")]
 pub fn self_test() -> bool {
     let mut img = Image {
         kind: Kind::Linux,

@@ -76,8 +76,8 @@ RELEASES = {
 }
 # GitHub source archives pinned independently for unreleased binaries and missing icons.
 SOURCES = {
-    "FileWiz": ("2393c4df9e1dab8514a48ac81f2ea4b1ec415cc0",
-        "ede4fcef56b9a4affdcd8a2a2a3c1a50859f446003f87c10511c937eaad81f9d"),
+    "FileWiz": ("df6776f67ea54b67d71fe6551a5d3d351fc6060a",
+        "a7f0b368d4aab0dc3cb6ddd0b8987cbaaf149dd3d826f0212259191909a86590"),
     "KeyWiz": ("dbc13215499bda81fa8cd4030c45511dab057846",
         "2cbb69bc6e5783e3cfda77d2dbce380c6333d82d8779f8010faeacd7a7e633af"),
     "BootWiz": ("eaee7fa44a6bc97d76201e578a6c6ed38d900c21",

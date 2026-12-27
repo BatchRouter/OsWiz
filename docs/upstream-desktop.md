@@ -12,13 +12,13 @@ Use a normal Ubuntu 24.04 x86-64 account with unprivileged user namespaces, an u
 export LAB=$(mktemp -d)
 mkdir -p "$LAB/real"
 bash scripts/real-display.sh --prepare
-gh run download 52106538453 -R BatchRouter/ShellWiz -n files-linux-x64 -D "$LAB/packages"
+gh run download 52108819329 -R BatchRouter/ShellWiz -n files-linux-x64 -D "$LAB/packages"
 python3 scripts/real-apps.py --download --out "$LAB/real/suite" --dev-packages "$LAB/actions"
 bash scripts/stage-real.sh "$LAB/packages/shellwiz-linux-x64.deb"
 bash scripts/configure-viewer.sh
 ```
 
-[ShellWiz candidate run 52106538453](https://github.com/BatchRouter/ShellWiz/actions/runs/52106538453) produced the Linux package for [PR #123](https://github.com/BatchRouter/ShellWiz/pull/123) at head 9d6084b. It reports 0.1.17. This is a development artifact. The build also accepts the prior [dev run 52103830508](https://github.com/BatchRouter/ShellWiz/actions/runs/52103830508) when downloaded separately and staged with SHELLWIZ_PROFILE=dev. The assembly script compares the DEB digest before extraction. It selects only the shell, desktop metadata, artwork and notices. No package hooks run. The user session does not replace a host taskbar or register a login session.
+[ShellWiz candidate run 52108819329](https://github.com/BatchRouter/ShellWiz/actions/runs/52108819329) produced the Linux package for [PR #123](https://github.com/BatchRouter/ShellWiz/pull/123) at head b97247a. It reports 0.1.17. This is a development artifact. The build also accepts the prior [dev run 52103830508](https://github.com/BatchRouter/ShellWiz/actions/runs/52103830508) when downloaded separately and staged with SHELLWIZ_PROFILE=dev. The assembly script compares the DEB digest before extraction. It selects only the shell, desktop metadata, artwork and notices. No package hooks run. The user session does not replace a host taskbar or register a login session.
 
 [Development pins](../scripts/wiz-dev.json) identify GitHub run, artifact, source commit, archive checksum and inner DEB checksum. The other [pinned tools](real-apps.md) include a verified ExeWiz archive and locked StartWiz and DiskWiz builds. Omit `--dev-packages` for the release baseline plus four source builds. Development artifacts expire. Retain the verified cache for replay or review a new run before refreshing the lock. A package job succeeding is separate from the full multi-platform workflow or release approval. The source manifest and staged file checksums are in `$LAB/real/desktop/share/doc/oswiz-suite`. The ExeWiz desktop entry points to its relocated installation at /opt/wiz. No application binary is patched.
 

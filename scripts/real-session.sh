@@ -5,6 +5,12 @@ set -euo pipefail
 export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share XDG_CACHE_HOME=$HOME/.cache
 export GSETTINGS_BACKEND=keyfile
 mkdir -p "$HOME/.local/state" "$HOME/Desktop"
+if [[ -f /opt/wiz/lib/kernelwiz/profiles.json ]]; then
+    # This file lives only in the synthetic home. Keep normal TermWiz tabs
+    # on their standard profile and add three named program profiles.
+    mkdir -p "$XDG_CONFIG_HOME/TermWiz"
+    install -m 600 /opt/wiz/lib/kernelwiz/profiles.json "$XDG_CONFIG_HOME/TermWiz/settings.json"
+fi
 # Only the read-only, staged suite supplies launchers. Keep the upstream names and icons.
 for entry in /opt/wiz/share/applications/*.desktop; do
     case "${entry##*/}" in shellwiz*|filewiz-view.desktop) continue ;; esac
@@ -47,19 +53,25 @@ if [[ ${1:-} == verify ]]; then
     exit "$failed"
 fi
 # Only used with the synthetic 1440x900 desktop and its pinned launchers.
-if [[ ${1:-} == shortcuts ]]; then
-for _ in {1..70}; do
-    xdotool search --onlyvisible --name '^Settings$' >/dev/null && break
-    sleep .25
+if [[ ${1:-} == shortcuts || ${1:-} == modules ]]; then
+# The Settings title can be present before the first frame maps. Wait
+# for its actual X11 map state before minimizing the first-use wizard.
+welcome_visible() {
+    xwininfo -name Settings 2>/dev/null | grep 'Map State: IsViewable' >/dev/null
+}
+for _ in {1..150}; do
+    welcome_visible && break
+    sleep .2
 done
-# The Welcome window can map before it paints its first interactive frame.
-# Minimize it through the window manager before testing desktop coordinates.
 dismiss() {
     local welcome
-    for _ in {1..20}; do
-        welcome=$(xdotool search --onlyvisible --name '^Settings$' 2>/dev/null | head -1 || true)
-        [[ -n $welcome ]] || return 0
-        xdotool windowminimize "$welcome" || true
+    for _ in {1..30}; do
+        if ! welcome_visible; then
+            sleep .4
+            welcome_visible || return 0
+        fi
+        welcome=$(xwininfo -name Settings | awk '/Window id:/ {print $4}')
+        [[ -n $welcome ]] && xdotool windowminimize "$welcome"
         sleep .3
     done
     echo 'Welcome still covers desktop icons' >&2
@@ -67,6 +79,39 @@ dismiss() {
 }
 dismiss
 sleep 2
+if [[ $1 == modules ]]; then
+    [[ -x /opt/wiz/bin/runwiz ]] || exit 1
+    for pair in linux:463 windows:567 mac:671; do
+        kind=${pair%:*}
+        dismiss
+        xdotool mousemove 383 "${pair#*:}" sleep .35 click --repeat 2 --delay 130 1
+        for _ in {1..100}; do
+            win=$(xdotool search --onlyvisible --name '^TermWiz' 2>/dev/null | head -1 || true)
+            [[ -n $win ]] && break
+            sleep .15
+        done
+        [[ -n $win && $(readlink "/proc/$(xdotool getwindowpid "$win")/exe") == /opt/wiz/bin/termwiz ]]
+        xdotool windowactivate --sync "$win"
+        sleep 3
+        xdotool key s Return
+        report="$HOME/Documents/KernelWiz-$kind.txt"
+        for _ in {1..100}; do
+            [[ -s $report ]] && break
+            sleep .2
+        done
+        [[ -s $report ]] || { echo "No report for $kind" >&2; exit 1; }
+        cp "$report" "/output/module-$kind.txt"
+        sleep 3
+        xdotool key q Return
+        sleep .6
+        if xdotool search --onlyvisible --name '^TermWiz' >/dev/null; then
+            xdotool windowclose "$win"
+        fi
+        sleep .8
+    done
+    kill -0 "$shell"
+    exit 0
+fi
 : >/output/shortcuts.tsv
 while read -r x y name; do
     dismiss

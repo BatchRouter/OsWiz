@@ -1,5 +1,5 @@
 //! Fixed-address, single-CPU loader for the bundled x86-64 programs.
-//! Inputs are immutable files in the OsWiz image. No dynamic linker or CRT.
+//! Inputs are boot modules or immutable files in the OsWiz image. No dynamic linker or CRT.
 use crate::{BASE, PAGE};
 pub const MACH_BASE: u64 = 0x1_0000_0000;
 pub const SIZE: usize = 512 * PAGE;

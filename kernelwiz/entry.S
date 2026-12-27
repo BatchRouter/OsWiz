@@ -114,6 +114,7 @@ trap_gate:
     mov $0xc0000084, %ecx   # clear TF, IF, DF and AC on entry
     mov $0x40700, %eax
     wrmsr
+    mov %ebx, %edi   # Multiboot information pointer, preserved since boot32
     call kmain
     ud2
 

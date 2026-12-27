@@ -8,9 +8,9 @@ deb=${1:?Pass shellwiz-linux-x64.deb from the pinned dev run}
 dest=${REAL_STAGE:-$real/desktop}
 case ${SHELLWIZ_PROFILE:-candidate} in
     candidate)
-        digest=b6a9f72bf69454567e1e1f918bcb8f21424a66f8095176121e65a50bb33558a5
-        revision=9d6084b915076b71c10b42a6670c1b16409b51c3
-        build=pr123-52106538453 ;;
+        digest=1505827f72a198d477c8e7d3a3863f58fec83dfc26c51d6e7c152d3869a80582
+        revision=b97247a40f7323b2931dca0e81c58c2194926925
+        build=pr123-52108819329 ;;
     dev)
         digest=b4286ad2e67fdd10aea6e1cc40e600ac452a126b5201fcc9565f6bff27b8624d
         revision=c88f689e0044bc3d4fb2923adde9485d4c9463e2

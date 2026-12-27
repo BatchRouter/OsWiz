@@ -6,7 +6,7 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(feature = "desktop")]
 mod devices;
-#[cfg(feature = "desktop")]
+mod modules;
 mod process;
 #[cfg(feature = "desktop")]
 mod session;
@@ -100,7 +100,6 @@ extern "C" fn dispatch(f: &mut Frame) -> u64 {
         Abi::Linux
     };
     CALLS.fetch_add(1, Ordering::Relaxed);
-    #[cfg(feature = "desktop")]
     if process::active() {
         return process::service(f);
     }
@@ -196,7 +195,7 @@ fn suite() -> bool {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn kmain() -> ! {
+extern "C" fn kmain(boot_info: usize) -> ! {
     for (p, b) in [(1, 0), (3, 0x80), (0, 1), (1, 0), (3, 3), (2, 0xc7), (4, 3)] {
         output(0x3f8 + p, b);
     }
@@ -225,6 +224,14 @@ extern "C" fn kmain() -> ! {
     line!("Standalone kernel   |   serial lab   |   one CPU");
     if !suite() {
         finish(false);
+    }
+    match modules::executable(boot_info) {
+        Ok(Some(file)) => finish(process::run_file(file)),
+        Err(()) => {
+            line!("MODULE_REJECT invalid multiboot record");
+            finish(false);
+        }
+        Ok(None) => {}
     }
     #[cfg(feature = "desktop")]
     session::launch();
