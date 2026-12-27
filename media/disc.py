@@ -221,13 +221,52 @@ class Disc:
             raise ValueError(f"Unexpected digest for {name}")
         return region
 
+    def verify_image(self, report=None):
+        """Check each listed payload and the whole ISO in one sequential read."""
+        spans = []
+        for key in self.meta["files"]:
+            region, expected = self.section(key)
+            spans.append((region.start, region.length, key, expected))
+        total = hashlib.sha256()
+        self.stream.seek(0)
+
+        def through(stop, part=None):
+            left = stop - self.stream.tell()
+            if left < 0:
+                raise ValueError("Overlapping ISO payloads")
+            while left:
+                data = self.stream.read(min(left, 4 << 20))
+                if not data:
+                    raise ValueError("Truncated ISO range")
+                total.update(data)
+                if part is not None:
+                    part.update(data)
+                left -= len(data)
+
+        for start, length, name, expected in sorted(spans):
+            through(start)
+            if report:
+                report(name)
+            part = hashlib.sha256()
+            through(start + length, part)
+            if part.hexdigest() != expected:
+                raise ValueError(f"Unexpected digest for {name}")
+        through(self.identity.st_size)
+        self.unchanged()
+        if "macos/restore.ipsw" in self.meta["files"]:
+            self._mac_manifest(*self.section("macos/restore.ipsw"))
+        return total.hexdigest()
+
     def macos(self, expected, output=None):
-        from macos.macmedia import manifest
         name = "macos/restore.ipsw"
         region, sha = self.section(name)
         if not expected or sha != expected.lower():
             raise ValueError("Supply the expected restore SHA-256")
         self.verify(name, output)
+        self._mac_manifest(region, sha)
+
+    def _mac_manifest(self, region, sha):
+        from macos.macmedia import manifest
         with Archive(self.stream, region) as stream:
             try:
                 version, build = manifest(stream)

@@ -61,6 +61,20 @@ python3 -B media/disc.py "$OUT/Private.iso" --verify --macos-sha256 "$MAC_SHA"
 
 Omit the Mac option for a Windows-only disc. Verification reads the entire payload set and checks the VirtualMac build inside any IPSW. Keep the trusted whole-ISO digest separately. The internal manifest alone cannot authenticate its own origin. The reader accepts the layout emitted here, including contiguous level 3 extents, and rejects ambiguous or fragmented files. It never mounts an image or opens a physical device.
 
+### Refresh the desktop on an existing combined image
+
+Use a trusted existing combined ISO and the new desktop-only ShellWiz base. Supply both whole-image hashes. Keep the two input files unchanged. Choose a new ISO on a private volume with hard link support and enough free space for another combined image and two copies of the desktop. For the graphical picker use `media/builder.py --refresh` with the same base arguments and omit `--output`.
+
+```sh
+python3 -B media/builder.py --refresh --source "$ORIGINAL" --source-sha256 "$ORIGINAL_SHA" \
+  --base-iso "$BASE" --base-sha256 "$BASE_SHA" --output "$OUT/Updated.iso"
+python3 -B media/boot.py "$OUT/Updated.iso" --check
+```
+
+The [refresher](refresh.py) replaces the monitor, Linux desktop and GRUB menu and uses [xorriso boot image replay](https://scdbackup.sourceforge.net/man_1_xorriso.html). It checks the answer volume against the selected Windows settings and keeps each installer digest. It verifies all listed files and the embedded Mac manifest before publishing a new file without overwriting an existing one. Record the new whole-image hash. A refresh never changes the guest disks or installs an operating system.
+
+For a persistent guest see [Windows waiting for the ShellWiz viewer](windows/README.md#open-persistent-windows-from-shellwiz) or [Mac setup on Apple silicon](macos/host/README.md#launch-from-a-combined-oswiz-iso). Both paths still need interactive setup.
+
 ### Preview Windows Setup from the same disc
 
 Build with the viewer and use a Linux host with [Windows runner dependencies](windows/README.md). Provide the independently verified Windows DVD hash and a directory containing the matching OVMF pair.

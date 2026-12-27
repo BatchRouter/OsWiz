@@ -125,6 +125,31 @@ class DiscTest(unittest.TestCase):
             self.assertEqual(archive.seek(2, 1), 4098)
             self.assertEqual(archive.read(), b"")
 
+    def test_full_image_and_multiextent_payloads_in_one_pass(self):
+        complete = hashlib.sha256(self.iso.read_bytes()).hexdigest()
+        with Disc(self.iso) as cd:
+            order = []
+            self.assertEqual(cd.verify_image(order.append), complete)
+            self.assertEqual(order, ["boot/kernel.bin", "boot/guest.bin", "boot/grub/grub.cfg",
+                                     "windows/setup.iso", "windows/answer.img"])
+        with self.iso.open("r+b") as iso:
+            iso.seek(26 * SECTOR + 7)
+            iso.write(b"X")
+        with Disc(self.iso) as cd, self.assertRaisesRegex(ValueError, "setup.iso"):
+            cd.verify_image()
+
+    def test_reject_overlaps_and_hash_unlisted_padding(self):
+        with Disc(self.iso) as cd:
+            digest = cd.verify_image()
+            record = cd.section("boot/kernel.bin")
+            with patch.object(cd, "section", return_value=record), self.assertRaisesRegex(ValueError, "Overlapping"):
+                cd.verify_image()
+        with self.iso.open("r+b") as iso:
+            iso.seek(-1, 2)
+            iso.write(b"X")
+        with Disc(self.iso) as cd:
+            self.assertNotEqual(cd.verify_image(), digest)
+
     def test_bad_sections(self):
         for parts in ([], [Extent(0, SECTOR, 128)], [Extent(0, 2, 128), Extent(2, 2)],
                       [Extent(0, SECTOR, 128), Extent(2 * SECTOR, SECTOR)],
