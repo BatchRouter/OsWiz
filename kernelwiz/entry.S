@@ -19,8 +19,20 @@ boot32:
     mov $pd, %eax
     or $7, %eax
     mov %eax, pdpt
-    # Supervisor-only 2 MiB identity mapping for the kernel.
-    movl $0x83, pd
+    # Supervisor-only 2 MiB pages for the first 32 MiB. The user area
+    # at 4 MiB overrides the corresponding huge page with a sparse table.
+    xor %ecx, %ecx
+    mov $0x83, %eax
+map_ram:
+    mov %eax, pd(,%ecx,8)
+    add $0x200000, %eax
+    inc %ecx
+    cmp $16, %ecx
+    jne map_ram
+    # A supervisor-only aperture at 1 GiB for the VGA PCI BAR.
+    mov $video_pd, %eax
+    or $3, %eax
+    mov %eax, pdpt+8
     mov $pt, %eax
     or $7, %eax
     mov %eax, pd+16
@@ -92,9 +104,75 @@ long_mode:
     call kmain
     ud2
 
-# One CPU, one synchronous user probe. Save the kernel continuation in RSP0.
+# The Rust driver supplies the aligned 32-bit physical BAR. Map two
+# supervisor-only, non-executable 2 MiB pages at 1 GiB as uncached MMIO.
+.global map_video
+map_video:
+    or $0x9b, %edi
+    bts $63, %rdi
+    mov %rdi, video_pd(%rip)
+    add $0x200000, %rdi
+    mov %rdi, video_pd+8(%rip)
+    invlpg (0x40000000)
+    invlpg (0x40200000)
+    ret
+
+# ShellWiz has its own 24 MiB of RAM above the kernel's identity map.
+# First copy into RW/NX memory. seal_shell then applies desktop/link.ld
+# permissions before the first instruction runs in user mode.
+.global activate_shell
+activate_shell:
+    mov $32, %ecx
+    mov $0x02000087, %eax
+map_shell_page:
+    bts $63, %rax
+    mov %rax, pd(,%rcx,8)
+    add $0x200000, %rax
+    inc %ecx
+    cmp $44, %ecx
+    jne map_shell_page
+    mov %cr3, %rax
+    mov %rax, %cr3
+    ret
+
+# Virtual 64..66 MiB RX, 66..76 MiB R/NX, 76..88 MiB RW/NX.
+.global seal_shell
+seal_shell:
+    mov $32, %ecx
+    btrq $63, pd+256(%rip)
+seal_shell_page:
+    andq $-3, pd(,%rcx,8)
+    inc %ecx
+    cmp $38, %ecx
+    jne seal_shell_page
+    mov %cr3, %rax
+    mov %rax, %cr3
+    ret
+
+.global enter_shell
+enter_shell:
+    mov $0x4000000, %edi
+    mov $0x5800000, %esi
+    sub $8, %rsp
+    call enter_task
+    add $8, %rsp
+    # Remove the shell mapping before any subsequent probes can run.
+    mov $32, %ecx
+unmap_shell_page:
+    movq $0, pd(,%rcx,8)
+    inc %ecx
+    cmp $44, %ecx
+    jne unmap_shell_page
+    mov %cr3, %rcx
+    mov %rcx, %cr3
+    ret
+
+# One CPU, one synchronous user task. Save the kernel continuation in RSP0.
 .global enter_user
 enter_user:
+    mov $0x400000, %edi
+    mov $0x403000, %esi
+enter_task:
     push %rbx
     push %rbp
     push %r12
@@ -104,10 +182,10 @@ enter_user:
     sub $8, %rsp
     mov %rsp, tss+4(%rip)
     pushq $0x1b
-    pushq $0x403000
+    push %rsi
     pushq $2
     pushq $0x23
-    pushq $0x400000
+    push %rdi
     xor %eax, %eax
     xor %ebx, %ebx
     xor %ecx, %ecx
@@ -220,6 +298,7 @@ idt_ptr:
 pml4: .skip 4096
 pdpt: .skip 4096
 pd: .skip 4096
+video_pd: .skip 4096
 pt: .skip 4096
 idt: .skip 14*16
 gate14: .skip 16
@@ -232,5 +311,5 @@ user_stack: .skip 4096
 tss: .skip 104
 saved_user_sp: .skip 8
 .balign 16
-.skip 65536
+.skip 262144
 stack_top:

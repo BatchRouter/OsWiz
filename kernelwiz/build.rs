@@ -5,6 +5,10 @@ fn main() {
     if env::var("TARGET").unwrap() != "x86_64-unknown-none" {
         return;
     }
+    println!("cargo:rerun-if-env-changed=OSWIZ_DESKTOP");
+    if let Some(path) = env::var_os("OSWIZ_DESKTOP") {
+        println!("cargo:rerun-if-changed={}", PathBuf::from(path).display());
+    }
     let base = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("kernelwiz");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     println!(

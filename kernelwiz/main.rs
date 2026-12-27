@@ -4,6 +4,10 @@
 use core::arch::{asm, global_asm};
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(feature = "desktop")]
+mod devices;
+#[cfg(feature = "desktop")]
+mod session;
 use kernelwiz::{Abi, Call, PAGE, elf_text, span};
 
 global_asm!(include_str!("entry.S"), options(att_syntax));
@@ -94,6 +98,10 @@ extern "C" fn dispatch(f: &mut Frame) -> u64 {
         Abi::Linux
     };
     CALLS.fetch_add(1, Ordering::Relaxed);
+    #[cfg(feature = "desktop")]
+    if session::active() {
+        return session::service(f);
+    }
     if span(f.rip, 1).is_none() {
         return 0x300;
     }
@@ -205,10 +213,15 @@ extern "C" fn kmain() -> ! {
         output(port, value);
     }
     line!("OsWiz  /  KernelWiz 0.1.0  /  x86-64");
+    #[cfg(feature = "desktop")]
+    line!("Standalone kernel   |   ShellWiz desktop   |   one CPU");
+    #[cfg(not(feature = "desktop"))]
     line!("Standalone kernel   |   serial lab   |   one CPU");
     if !suite() {
         finish(false);
     }
+    #[cfg(feature = "desktop")]
+    session::launch();
     line!("Commands: status, linux, win64, darwin, guard, test, poweroff");
     let mut buffer = [0u8; 48];
     loop {

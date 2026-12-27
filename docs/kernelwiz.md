@@ -1,6 +1,8 @@
 # KernelWiz 0.1.0 • First standalone boot
 
-27 December 2026. The default OsWiz build is a freestanding kernel. WSL2 hosted the compiler and QEMU here. Inside the VM, [QEMU's Multiboot loader](https://github.com/qemu/qemu/blob/master/hw/i386/multiboot.c) loads just the OsWiz binary at 1 MiB. Its header specifies the load and entry addresses and the end of zero-initialized memory.
+This records the original serial build at b79e69f. The [graphical build](graphical.md) and current serial lab load at 8 MiB.
+
+27 December 2026. The original OsWiz build is a freestanding kernel. WSL2 hosted the compiler and QEMU here. Inside the VM, [QEMU's Multiboot loader](https://github.com/qemu/qemu/blob/master/hw/i386/multiboot.c) loads just the OsWiz binary at 1 MiB. Its header specifies the load and entry addresses and the end of zero-initialized memory.
 
 ## Execution
 
@@ -35,6 +37,6 @@ ld -m i386pep --no-insert-timestamp --entry wincheck --subsystem console -o out/
 
 On Windows run `out\win64.exe` and check `$LASTEXITCODE` in PowerShell. The expected value is 37. The Windows startup code consumes the entry function's return value. KernelWiz uses its own [test wrapper](../kernelwiz/probes/winentry.S) to submit the result to the exit service.
 
-## Next engineering decision
+## Original roadmap before the graphical port
 
 Start with complete exception handling, checked user memory access, per-task address spaces, a physical page allocator and a scheduler. Then add a RAM filesystem, a framebuffer, keyboard input and two separately owned windows. Keep the existing Linux desktop as a comparison target. Running ShellWiz directly would also require a compatible runtime, graphics and input interfaces, IPC and the platform services that its Linux code expects. Supporting apps from another OS will require much more than matching system call numbers.

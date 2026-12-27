@@ -2,7 +2,7 @@
 
 **KernelWiz is the base of OsWiz.** The current build boots a standalone Rust kernel on one x86-64 CPU in QEMU. It has a live serial console, user-mode tasks, page protection and a few system calls. The VM has no drives, shared folders or network. No Linux, Windows or macOS guest image is involved.
 
-This is an early kernel lab. There is no graphical desktop, installer or general application support. The [Linux reference lab](docs/linux-lab.md) is a separate comparison environment for Wine and the existing desktop stack.
+The [graphical build](docs/graphical.md) boots into a native freestanding port of ShellWiz with a taskbar, Start search, mouse and keyboard input, and six built-in windows. It runs one user-mode process. All state is temporary. There is no installer or general application loader. The [Linux reference lab](docs/linux-lab.md) is a separate comparison environment for Wine and the hosted desktop stack.
 
 ## Run it
 
@@ -10,12 +10,19 @@ On x86-64 Linux or WSL2, use stable Rust, GNU binutils for x86-64, Python 3, Bas
 
 ```sh
 rustup target add x86_64-unknown-none
+# Desktop requires a sibling ShellWiz clone, Git, tar, patch and QEMU SDL.
+CHECK_SESSION=1 bash scripts/build-desktop.sh
+bash scripts/desktop.sh
+
+# The smaller serial lab builds independently.
 bash scripts/build.sh
 bash scripts/boot.sh smoke
 bash scripts/boot.sh console
 ```
 
 With a prebuilt `out/kernelwiz.bin`, only the boot step is needed. The default is QEMU TCG with 64 MiB of guest RAM and a Nehalem virtual CPU. Set `ACCEL=kvm` only if KVM is available. The lab uses QEMU's debug-exit device to end the guest. The wrapper treats exit status 33 as successful shutdown.
+
+The following commands are available in the serial lab. In the graphical build press F2 and enter `help`.
 
 | Command | What it does |
 |---|---|
