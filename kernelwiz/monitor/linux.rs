@@ -25,7 +25,8 @@ fn prepare(src: &[u8], ram: &mut [u8]) -> bool {
         || u16::from_le_bytes([bz[0x206], bz[0x207]]) < 0x20c
         || bz[0x211] & 1 == 0
         || bz[0x236] & 1 == 0
-        || !cpio.starts_with(b"070701")
+        || !(cpio.starts_with(b"070701")
+            || (MEDIA && src[7] == 4 && cpio.starts_with(&[0x1f, 0x8b, 8])))
     {
         return false;
     }
@@ -57,6 +58,7 @@ fn prepare(src: &[u8], ram: &mut [u8]) -> bool {
         1 => b"rdinit=/init oswiz.mode=smoke\0",
         2 => b"rdinit=/init oswiz.mode=console\0",
         3 => b"rdinit=/storage-start oswiz.mode=smoke\0",
+        4 if MEDIA => b"rdinit=/init rootfstype=ramfs oswiz.mode=desktop oswiz.link=1\0",
         _ => return false,
     };
     let split = CMDLINE + CMD.len();
@@ -88,6 +90,16 @@ pub(super) fn boot(vm: &mut Machine, ram: &mut [u8], src: &[u8]) -> bool {
         line!("SVM_REJECT linux image");
         return false;
     }
+    #[cfg(feature = "svm-media")]
+    let mut display = if src[7] == 4 {
+        let Some(screen) = bridge::Screen::start() else {
+            line!("KW_DISPLAY_REJECT");
+            return false;
+        };
+        Some(screen)
+    } else {
+        None
+    };
     vm.reset(IMAGE + 512, true);
     vm.regs[13] = PARAMS as u64;
     // Only the virtual COM1 in this disposable QEMU process is forwarded.
@@ -97,7 +109,7 @@ pub(super) fn boot(vm: &mut Machine, ram: &mut [u8], src: &[u8]) -> bool {
     let mut line_buf = [0u8; 128];
     let mut used = 0;
     let mut stage = if src[7] == 3 { 0 } else { 1 };
-    line!("SVM_LINUX_ENTER ram_mib=256 entry=0x1000200");
+    line!("SVM_LINUX_ENTER ram_mib={} entry=0x1000200", LIMIT / M);
     for serial in 1..=2000000u32 {
         if vm.enter() != 0x7b {
             vm.detail();
@@ -112,6 +124,18 @@ pub(super) fn boot(vm: &mut Machine, ram: &mut [u8], src: &[u8]) -> bool {
         if info & 12 != 0 || !matches!(size, 1 | 2 | 4) {
             vm.detail();
             return false;
+        }
+        #[cfg(feature = "svm-media")]
+        if size == 4
+            && (0x5740..=0x5758).contains(&port)
+            && let Some(screen) = display.as_mut()
+        {
+            if !screen.io(c, ram, port, info & 1 == 1) {
+                line!("KW_DISPLAY_INVALID");
+                return false;
+            }
+            qword(c, RIP, next);
+            continue;
         }
         if info & 1 == 1 {
             let value = if (0x3f8..=0x3ff).contains(&port) {

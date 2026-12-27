@@ -1,0 +1,147 @@
+//! Display transport for the single-vCPU, trusted desktop lab. A virtual
+//! port carries a low user address, never an L1 physical address.
+use super::*;
+use crate::devices::{self, Event};
+const W: usize = 1152;
+const H: usize = 720;
+const PAGE: usize = 4096;
+const MASK: u64 = 0x000f_ffff_ffff_f000;
+
+pub(super) struct Screen {
+    shadow: &'static mut [u32],
+    x: i32,
+    y: i32,
+    frames: u64,
+    input_seen: bool,
+    console: Option<console::Console>,
+}
+
+// Linux is suspended on its OUT instruction throughout this copy. Accept
+// only present user mappings from four-level, nested guest page tables.
+pub(super) fn translate(ram: &[u8], cr3: u64, va: usize, write: bool) -> Option<usize> {
+    let mut next = cr3 & MASK;
+    for shift in [39, 30, 21, 12] {
+        let p = next as usize + (((va >> shift) & 511) * 8);
+        let e = u64::from_le_bytes(ram.get(p..p + 8)?.try_into().ok()?);
+        if e & 5 != 5 || (write && e & 2 == 0) {
+            return None;
+        }
+        next = e & MASK;
+        if shift == 12 || (shift != 39 && e & 128 != 0) {
+            let low = (1 << shift) - 1;
+            return Some((next as usize & !low) | (va & low));
+        }
+    }
+    None
+}
+
+impl Screen {
+    pub(super) fn start() -> Option<Self> {
+        if !devices::init() {
+            return None;
+        }
+        line!(
+            "KW_DISPLAY 1152x720 tablet={} rtc={:?} {:?}",
+            devices::absolute_pointer(),
+            devices::date(),
+            devices::clock()
+        );
+        // SAFETY: this 3,317,760-byte area sits in the unused physical range
+        // 400..404 MiB, separate from control pages, module and Linux RAM.
+        let shadow = unsafe { slice::from_raw_parts_mut(((2048 + 400) * M) as *mut u32, W * H) };
+        shadow.fill(0);
+        Some(Self {
+            shadow,
+            x: 576,
+            y: 360,
+            frames: 0,
+            input_seen: false,
+            console: console::Console::find(),
+        })
+    }
+
+    fn frame(&mut self, ram: &[u8], cr3: u64, va: usize) -> Option<()> {
+        if va < PAGE || !va.is_multiple_of(PAGE) || va + W * H * 4 > 1 << 31 {
+            return None;
+        }
+        // SAFETY: all u32 bit patterns are valid. No other access to
+        // shadow occurs during the copy. A frame spans exactly 810 pages.
+        let bytes =
+            unsafe { slice::from_raw_parts_mut(self.shadow.as_mut_ptr().cast::<u8>(), W * H * 4) };
+        let mut top = H;
+        let mut bottom = 0;
+        for (i, dst) in bytes.as_chunks_mut::<PAGE>().0.iter_mut().enumerate() {
+            let p = translate(ram, cr3, va + i * PAGE, false)?;
+            let src = ram.get(p..p + PAGE)?;
+            if self.frames == 0 || src != dst {
+                dst.copy_from_slice(src);
+                top = top.min(i * PAGE / (4 * W));
+                bottom = ((i + 1) * PAGE).div_ceil(4 * W);
+            }
+        }
+        if top < bottom {
+            devices::present(self.shadow, 0, top, W, bottom - top);
+        }
+        self.frames += 1;
+        if self.frames == 1 {
+            line!("KW_DISPLAY_FRAME bytes={}", W * H * 4);
+        }
+        Some(())
+    }
+
+    fn pointer(&mut self, x: i32, y: i32, l: bool, r: bool) -> u32 {
+        self.x = x.clamp(0, W as i32 - 1);
+        self.y = y.clamp(0, H as i32 - 1);
+        0x80000000
+            | self.x as u32
+            | ((self.y as u32) << 12)
+            | ((l as u32) << 24)
+            | ((r as u32) << 25)
+    }
+
+    pub(super) fn io(&mut self, c: &mut [u8], ram: &mut [u8], port: usize, read: bool) -> bool {
+        let result = match (port, read) {
+            (0x5740, true) => 0x4b575a31,
+            (0x5744, false) => {
+                return self
+                    .frame(ram, get(c, 0x550), get(c, RAX) as u32 as usize)
+                    .is_some();
+            }
+            (0x5750, true) => u32::from(self.console.is_some()),
+            (0x5754 | 0x5758, false) => {
+                let Some(cons) = self.console.as_mut() else {
+                    return false;
+                };
+                return cons
+                    .transfer(
+                        ram,
+                        get(c, 0x550),
+                        get(c, RAX) as u32 as usize,
+                        port == 0x5758,
+                    )
+                    .is_some();
+            }
+            (0x5748, true) => {
+                let event = devices::poll();
+                if event.is_some() && !self.input_seen {
+                    line!("KW_DISPLAY_INPUT");
+                    self.input_seen = true;
+                }
+                match event {
+                    None => 0,
+                    Some(Event::Key(k)) => 0x40000000 | u32::from(k),
+                    Some(Event::Mouse {
+                        dx,
+                        dy,
+                        left,
+                        right,
+                    }) => self.pointer(self.x + dx, self.y + dy, left, right),
+                    Some(Event::Absolute { x, y, left, right }) => self.pointer(x, y, left, right),
+                }
+            }
+            _ => return false,
+        };
+        qword(c, RAX, u64::from(result));
+        true
+    }
+}

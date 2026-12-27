@@ -53,7 +53,7 @@ fn in8(port: u16) -> u8 {
 
 // QEMU standard VGA PCI ID 1234:1111 on bus zero. Its first BAR is
 // the linear framebuffer. SeaBIOS has assigned the resource before boot.
-fn pci(slot: u32, offset: u32) -> u32 {
+pub(crate) fn pci(slot: u32, offset: u32) -> u32 {
     let address = 0x8000_0000 | (slot << 11) | offset;
     let value;
     // SAFETY: PCI configuration mechanism #1, read-only on bus 0 function 0.

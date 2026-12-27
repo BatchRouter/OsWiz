@@ -24,3 +24,4 @@ codegen-units = 1
 [features]
 desktop = []
 svm-lab = []
+svm-media = ["svm-lab"]

@@ -4,7 +4,7 @@
 use core::arch::{asm, global_asm};
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "svm-media"))]
 mod devices;
 mod modules;
 mod process;

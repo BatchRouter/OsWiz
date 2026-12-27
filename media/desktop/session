@@ -1,0 +1,76 @@
+#!/bin/sh
+set -eu
+[ -f /etc/kw-desktop ] || exit 2
+export HOME=/home/wiz USER=wiz LOGNAME=wiz LANG=C.UTF-8
+export DISPLAY=:71 XDG_RUNTIME_DIR=/run/wiz XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=Wiz:GNOME
+export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share XDG_CACHE_HOME=$HOME/.cache
+export GSETTINGS_BACKEND=keyfile WINIT_UNIX_BACKEND=x11 GDK_BACKEND=x11
+export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=1 MESA_SHADER_CACHE_DISABLE=true
+mkdir -p "$HOME/Desktop" "$HOME/.local/state" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" \
+    "$XDG_CONFIG_HOME/ShellWiz" "$XDG_RUNTIME_DIR" /tmp/.X11-unix /var/lib/xkb
+chmod 700 "$XDG_RUNTIME_DIR"
+chmod 1777 /tmp/.X11-unix
+printf '%s\n' '{"mode":"ours"}' > "$XDG_CONFIG_HOME/ShellWiz/wallpaper.json"
+dbus-uuidgen > /etc/machine-id
+cd "$HOME"
+Xtigervnc "$DISPLAY" -geometry 1152x720 -depth 24 -dpi 96 -desktop ShellWiz \
+    -rfbport -1 -rfbunixpath /run/wiz/display.sock -rfbunixmode 0600 \
+    -SecurityTypes None -nolisten tcp -localhost -noreset -noclipboard \
+    -AcceptSetDesktopSize=0 -fp built-ins >/tmp/server.log 2>&1 &
+server=$!
+until xprop -root >/dev/null 2>&1; do
+    kill -0 "$server" 2>/dev/null || { tail -25 /tmp/server.log; exit 1; }
+    sleep .2
+done
+echo KWL_X11_READY
+if [ -x /usr/local/bin/wiz-link ]; then
+    /usr/local/bin/wiz-link >/dev/console 2>&1 &
+    monitor=$!
+fi
+openbox --sm-disable &
+wm=$!
+until xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id'; do
+    kill -0 "$wm"
+    sleep .2
+done
+xcompmgr -n &
+compositor=$!
+dbus-run-session -- shellwiz --session &
+shell=$!
+for title in 'ShellWiz Desktop' 'ShellWiz Taskbar'; do
+    until xwininfo -name "$title" 2>/dev/null | grep -q 'Map State: IsViewable'; do
+        kill -0 "$shell"
+        sleep .5
+    done
+    echo "KWL_MAPPED $title"
+done
+kill -0 "$compositor"
+echo KWL_DESKTOP_READY
+sleep 2
+attempt=0
+until kw-frame > /tmp/desktop.ppm; do
+    kill -0 "$shell" "$compositor"
+    attempt=$((attempt + 1))
+    [ "$attempt" -lt 30 ] || { echo KWL_DESKTOP_BLANK; exit 1; }
+    sleep 1
+done
+sha256sum /tmp/desktop.ppm
+echo KWL_DESKTOP_DONE
+if [ -n "${monitor:-}" ] && kill -0 "$monitor" 2>/dev/null && [ -x /usr/local/bin/wiz-console ]; then
+    /usr/local/bin/wiz-console >/dev/console 2>&1 &
+    socket=/run/wiz/windows.sock
+    attempt=0
+    while [ ! -S "$socket" ] && [ "$attempt" -lt 30 ]; do
+        sleep .1
+        attempt=$((attempt + 1))
+    done
+    if [ -S "$socket" ] && [ -x /usr/bin/xtigervncviewer ]; then
+        xtigervncviewer -SecurityTypes None -RemoteResize=0 -geometry 920x500+112+80 \
+            -SendClipboard=0 -AcceptClipboard=0 -SendPrimary=0 -SetPrimary=0 \
+            "$socket" >/tmp/viewer.log 2>&1 &
+        echo KWL_WINDOWS_VIEWER_STARTED
+    else
+        echo KWL_WINDOWS_VIEWER_UNAVAILABLE
+    fi
+fi
+wait "$shell"

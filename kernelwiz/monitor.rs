@@ -2,7 +2,15 @@
 //! No host devices, real disks, real profiles or untrusted guest input.
 mod linux;
 mod projection;
-use super::{Serial, modules};
+use super::Serial;
+#[cfg(feature = "svm-media")]
+mod bridge;
+#[cfg(feature = "svm-media")]
+mod console;
+#[cfg(feature = "svm-media")]
+mod media;
+#[cfg(not(feature = "svm-media"))]
+use super::modules;
 use core::{
     arch::{asm, global_asm, x86_64::__cpuid},
     fmt::Write,
@@ -15,11 +23,12 @@ unsafe extern "C" {
 }
 
 const M: usize = 1 << 20;
-const CONTROL: usize = 96 * M;
+const MEDIA: bool = cfg!(feature = "svm-media");
+const CONTROL: usize = if MEDIA { 384 * M } else { 96 * M };
 const IOPM: usize = CONTROL + 0x2000;
 const ROOT: usize = CONTROL + 0x5000;
-const RAM: usize = 128 * M;
-const LIMIT: usize = 256 * M;
+const RAM: usize = if MEDIA { 512 * M } else { 128 * M };
+const LIMIT: usize = if MEDIA { 1472 * M } else { 256 * M };
 const START: usize = 0x100000;
 const EXIT: usize = 0x70;
 const INFO1: usize = 0x78;
@@ -107,6 +116,9 @@ impl Machine {
         qword(c, 0xb0, ROOT as u64);
         qword(c, 0x5000, (ROOT + 4096) as u64 | 7);
         qword(c, 0x6000, (ROOT + 8192) as u64 | 7);
+        if MEDIA {
+            qword(c, 0x6008, (ROOT + 12288) as u64 | 7);
+        }
         for i in 0..LIMIT / (2 * M) {
             qword(c, 0x7000 + i * 8, (RAM + i * 2 * M) as u64 | 0x87);
         }
@@ -147,11 +159,12 @@ impl Machine {
     }
     fn tables(ram: &mut [u8]) {
         // Enter long mode with a four-level identity map. Nested tables grant
-        // access only to the 256 MiB backing region (not the whole 1 GiB).
-        ram[0x1000..0x5000].fill(0);
+        // access only to the backing region, leaving a guard above it.
+        ram[0x1000..0x6000].fill(0);
         qword(ram, 0x2000, 0x3007);
         qword(ram, 0x3000, 0x4007);
-        for i in 0..512 {
+        qword(ram, 0x3008, 0x5007);
+        for i in 0..1024 {
             qword(ram, 0x4000 + i * 8, (i * 2 * M) as u64 | 0x83);
         }
         qword(ram, 0x1010, 0x00af9b000000ffff);
@@ -194,13 +207,14 @@ impl Machine {
         line!("SVM_IO_OK exits=4 reply=42 halt=1");
         // A second clean guest touches the first byte above its allocated RAM.
         put(ram, START, [0x8b, 4, 0x25, 0, 0, 0, 0x10, 0xf4]);
+        dword(ram, START + 3, LIMIT as u32);
         Self::tables(ram);
         self.reset(START, false);
         if self.enter() != 0x400 || get(self.ctl, INFO2) != LIMIT as u64 {
             self.detail();
             return false;
         }
-        line!("SVM_GUARD_OK nested_page_fault=0x10000000");
+        line!("SVM_GUARD_OK nested_page_fault={LIMIT:#x}");
         true
     }
 }
@@ -210,19 +224,25 @@ pub(super) fn run(info: usize) -> bool {
         line!("SVM_UNAVAILABLE require=QEMU-TCG-SVM-NPT-4LEVEL");
         return false;
     }
-    let Ok(Some(module)) = modules::executable(info) else {
+    #[cfg(not(feature = "svm-media"))]
+    let file = modules::executable(info)
+        .ok()
+        .flatten()
+        .map(|m| if m.session_ram { m.file } else { &[] });
+    #[cfg(feature = "svm-media")]
+    let file = media::payload(info);
+    let Some(file) = file else {
         line!("SVM_REJECT module");
         return false;
     };
-    if !module.session_ram || !module.file.starts_with(b"OSWIZL2") || module.file.len() < 8 {
+    if !file.starts_with(b"OSWIZL2") || file.len() < 8 {
         line!("SVM_REJECT ram_or_format");
         return false;
     }
-    // SAFETY: session_ram guarantees at least 1760 MiB of contiguous boot RAM.
-    // The verified module ends below 96 MiB. These two exclusive identity-mapped
-    // ranges are unused by the normal executable loader in this boot profile.
-    let ctl = unsafe { slice::from_raw_parts_mut(CONTROL as *mut u8, 0x8000) };
-    let ram = unsafe { slice::from_raw_parts_mut(RAM as *mut u8, LIMIT) };
+    // SAFETY: each loader checked contiguous boot RAM and placed its module
+    // below CONTROL. Both disjoint regions use the supervisor-only NX alias.
+    let ctl = unsafe { slice::from_raw_parts_mut((2048 * M + CONTROL) as *mut u8, 0x9000) };
+    let ram = unsafe { slice::from_raw_parts_mut((2048 * M + RAM) as *mut u8, LIMIT) };
     set_msr(0xc0000080, msr(0xc0000080) | 1 << 12);
     set_msr(0xc0010117, (CONTROL + 4096) as u64);
     let mut vm = Machine { ctl, regs: [0; 14] };
@@ -230,10 +250,10 @@ pub(super) fn run(info: usize) -> bool {
         line!("SVM_PROBE_FAILED");
         return false;
     }
-    if module.file == b"OSWIZL2\0" {
+    if file == b"OSWIZL2\0" {
         return true;
     }
     ram[START..START + 16].fill(0);
     Machine::tables(ram);
-    linux::boot(&mut vm, ram, module.file)
+    linux::boot(&mut vm, ram, file)
 }

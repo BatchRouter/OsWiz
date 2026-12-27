@@ -1,0 +1,99 @@
+# Linux desktop payload
+
+This is the RAM-only Linux payload for the KernelWiz guest. The archive by
+itself boots Linux and is useful for a control run. Only the enclosing
+KernelWiz boot demonstrates the nested path.
+
+Build in an Ubuntu 24.04 amd64 lab with a private `LAB` directory. The builder
+reads only already staged dependencies and system packages. No package is
+installed or downloaded. It requires the following inputs.
+
+* `$LAB/real/xruntime/root` from the existing real-display staging step.
+* Set `REAL_STAGE` to a new private directory containing the extracted
+  `usr/` tree from both original Debian packages. Use `dpkg-deb -x` on
+  each package into the same empty parent and set `REAL_STAGE` to its
+  `usr` directory. Do not run installer scripts. The tested packages were
+  [ShellWiz PR 123](https://github.com/BatchRouter/ShellWiz/actions/runs/52141576658)
+  at `d8e2bf2b5bdd653de59d83d9956a8f8bf9c2386e` (same tree as merged dev
+  `c2e39fc9`, package SHA-256 `b664cfa6d2e18985f330480d4b0494b4debe6b9277624c8ab522584ea7650991`)
+  and the FileWiz package pinned in `scripts/wiz-dev.json`. Both app binaries
+  are checked again. The earlier ShellWiz candidate `78903589` from
+  `scripts/stage-real.sh` also works if paired with that FileWiz build.
+* The pinned static x86-64 BusyBox at `$LAB/alpine/busybox`, Ubuntu Mesa
+  llvmpipe with GLX and EGL, DejaVu, the X11 runtime, D-Bus, Python 3 and
+  a C compiler. X11 headers can be system headers, the private extracted
+  headers under `$LAB/mesa/root/usr/include`, or `OSWIZ_X11_HEADERS`.
+  Only use trusted binaries. The builder uses `ldd` to resolve their libraries.
+
+The output path must be new. With identical compiler and staged/system
+files, the sorted newc archive and gzip header are deterministic. Lab-only
+inputs vary between Ubuntu updates. A public release would also need to
+supply applicable package notices and corresponding source.
+
+```sh
+work=$(mktemp -d /var/tmp/desktop.XXXXXXXX)
+bash media/desktop/build.sh "$work/desktop.cpio.gz"
+bash media/desktop/test.sh "$work/control.png"
+```
+
+The test builds its own base archive and runs the extracted session under
+Bubblewrap with a new PID namespace, a private display, no network and an
+empty synthetic home. Its PNG is a **userspace control**, so its memory
+and storage widgets can reflect the build environment.
+
+The production builder accepts optional trusted directory overlays
+`OSWIZ_DISPLAY_OVERLAY` and `OSWIZ_REMOTEAPP_OVERLAY` containing regular
+files under `usr/`. The former must supply `usr/local/bin/wiz-link`.
+The guest starts that helper on display `:71` after X11 is ready. The
+session uses a Unix-only display socket and never opens a TCP listener.
+Run only in the disposable guest. The bridge and shell run as guest root.
+
+For a **direct Linux control** with the existing local demo kernel and
+QEMU binaries, use the following command. The VM has no disk or network.
+The session stays running after the proof, so stop the control after
+`KWL_DESKTOP_DONE`. Allow a few minutes on TCG.
+
+```sh
+out/demo/qemu-local -accel tcg -cpu Nehalem -m 1024 -smp 1 \
+    -no-user-config -nodefaults -display none -serial stdio -monitor none \
+    -no-reboot -nic none -kernel out/demo/vmlinuz -initrd "$work/desktop.cpio.gz" \
+    -append 'console=ttyS0,115200 quiet panic=-1 rdinit=/init'
+```
+
+`KWL_DESKTOP_READY` requires both ShellWiz Desktop and ShellWiz Taskbar to
+be viewable X11 windows. `KWL_DESKTOP_DONE` follows a successful capture
+of the composited 1152×720 root, a check for nonuniform pixels across the
+wallpaper and bottom strip, and a SHA-256 digest of `/tmp/desktop.ppm`.
+The screenshot stays in guest RAM. These checks do not prove that the
+outer framebuffer or keyboard and pointer transport are working.
+
+## Optional Windows console viewer
+
+On Ubuntu 24.04 amd64 the explicit preparation step downloads the pinned
+TigerVNC viewer package and missing dependencies using the existing signed
+APT indices. It only extracts files into a new private directory. The image
+builder checks the executable digest and copies its ELF dependencies.
+
+```sh
+bash media/desktop/prepare-viewer.sh "$work/viewer"
+export OSWIZ_VIEWER_ROOT="$work/viewer/root"
+bash media/desktop/test.sh "$work/viewer-control.png"
+# For the actual guest, point OSWIZ_DISPLAY_OVERLAY at the staged usr/ tree
+# containing both usr/local/bin/wiz-link and usr/local/bin/wiz-console.
+bash media/desktop/build.sh "$work/desktop-viewer.cpio.gz"
+```
+
+With the viewer enabled, the Bubblewrap test supplies its own synthetic
+1280×800 TigerVNC session. It checks the Unix socket, RFB security mode,
+mapped window size and position, and absence of listening TCP sockets.
+This test does not boot Windows. The viewer adds about 33 MiB compressed
+and 83 MiB unpacked. Allow enough guest memory for the larger archive.
+
+After the base desktop proof, the session starts the optional
+`wiz-console` helper if the monitor link is still running. It waits up to
+three seconds for `/run/wiz/windows.sock`. The client connects only to
+that private Unix socket, using RFB security type None within the guest.
+Clipboard exchange, primary selection exchange and remote desktop resizing
+are disabled. Ubuntu TigerVNC 1.13.1 uses scrollbars when the remote image
+exceeds the 920×500 viewport. `KWL_WINDOWS_VIEWER_STARTED` means the process
+has been launched. Connection diagnostics are in `/tmp/viewer.log`.
