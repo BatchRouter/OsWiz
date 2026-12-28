@@ -8,6 +8,7 @@ profile. You can run that profile with the same app picker.
 | --- | --- | --- |
 | Standard boot with `--on-demand` | KernelWiz, nested Linux, software GL | Separate offline WHPX guest started by the picker |
 | Add `--fast` | WSL2 Linux, Mesa D3D12, VMWiz | Same provider and isolated guest |
+| `--fast --preload` | Same GPU desktop | Starts an existing offline preview as ShellWiz opens |
 | Standard boot without either flag | KernelWiz with the original startup sequence | Starts Windows automatically |
 
 The performance preview skips the KernelWiz boot. The GPU accelerates
@@ -58,6 +59,37 @@ The panel opens Windows in Audit Mode as the guest Administrator. Keep
 the kit and the disk private and use disposable text. Preview edits,
 including unsaved text, are discarded. Windows has no network interface,
 shared folders or shared clipboard. Use appropriately licensed media.
+
+## Start Windows in the background
+
+If you expect to use Windows, run the command below with an existing
+preview disk. It starts the disposable Windows VM as soon as the ShellWiz
+panel is ready. This consumes four virtual CPUs and up to 4 GiB of RAM
+even if you stay in Linux. It never deploys a new disk.
+
+```powershell
+python -B -u media/vm_library.py --preview-apps $build --fast --preload --warm
+```
+
+Use `--warm` only with the independent copy described below. Omit it for
+an existing first-boot preview. Choose **Open when ready** to queue the
+first app. Or minimize the panel, work in Linux and return to
+**Windows apps** when ready. The boot time still counts towards elapsed
+time from launcher start. This is a cold VM boot on every run.
+
+## Selected Mac windows
+
+In the VM picker choose **Use WSL2 GPU for previews** and then **Windows +
+Mac apps…**. This uses a [separate Mac companion](../macos/transport/README.md)
+and a one-use offer. It opens view only unless you explicitly request
+[button access](../macos/transport/BUTTONS.md) and approve on the Mac.
+The Mac viewer uses its own channel. It can disconnect while Windows
+apps and the Linux desktop keep running. The Mac runs elsewhere.
+
+For a private binary input pipe carrying an approved WZM1 stream, append
+`--mac` to an on-demand or preloaded preview command. Use the picker for
+SSH pairing. A regular console is unsuitable. Rebuild and pin the cache
+if it predates the Mac viewer. A Windows-only run needs no Mac.
 
 ## Optional one-time first boot
 

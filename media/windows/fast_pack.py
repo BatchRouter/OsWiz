@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from disc import Disc
-from fast_guest import BINARIES, LIBS, members
+from fast_guest import BINARIES, LIBS, MAC_VIEWER, members
 
 
 def selected(name, mode):
@@ -20,7 +20,8 @@ def selected(name, mode):
     if name.startswith(LIBS):
         # Mesa and its driver stack must come from the WSL2 distribution.
         return not name[len(LIBS):].startswith(("libLLVM", "libgallium", "libicudata", "dri/"))
-    return name in BINARIES or name.startswith(("etc/xdg/", "etc/fonts/", "usr/share/", "usr/local/lib/"))
+    return (name in BINARIES or name == MAC_VIEWER or
+            name.startswith(("etc/xdg/", "etc/fonts/", "usr/share/", "usr/local/lib/")))
 
 
 def pack(iso, digest, output):

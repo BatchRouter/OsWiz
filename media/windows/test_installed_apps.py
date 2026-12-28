@@ -106,6 +106,23 @@ class InstalledAppsTests(unittest.TestCase):
             self.assertTrue(stream.closed)
             connect.assert_called_once_with(self.folder / "macos.sock")
 
+    def test_mac_fast_channel_never_connects_to_kernel_consoles(self):
+        sender, viewer = socket.socketpair()
+        image = apps.mac.HEADER.pack(b"WZM1", 1, 3, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1) + b"bgra"
+        close = apps.mac.HEADER.pack(b"WZM1", 1, 3, 2, *([0]*8), 4)
+        stream = io.BytesIO(image + close)
+        with viewer, patch.object(apps, "cable", side_effect=AssertionError), \
+                patch.object(apps, "mac_ready", side_effect=AssertionError):
+            viewer.settimeout(4)
+            with apps.mac_view(Mock(), self.folder, stream, app_channel=sender):
+                self.assertEqual(exact(viewer, len(image + close)), image + close)
+                self.assertEqual(viewer.recv(1), b"")
+            self.assertTrue(stream.closed)
+        for source, console in ((None, False), (Mock(), True)):
+            with self.assertRaises(ValueError):
+                with apps.mac_view(Mock(), self.folder, source, console=console, app_channel=Mock()):
+                    self.fail("Unexpected console or missing Mac app source")
+
     def test_mac_console_cli_is_explicit_and_exclusive(self):
         argv = ["installed_apps.py", "--iso", "test.iso", "--iso-sha256", self.sha,
                 "--dvd-sha256", self.sha, "--ovmf", "firmware", "--state", "state"]
@@ -500,6 +517,23 @@ class InstalledAppsTests(unittest.TestCase):
         self.process.assert_called_once()
         self.assertIn(self.state.drive("disk") + ",snapshot=on", self.process.call_args.args[0])
         self.assertIs(self.embedded.call_args.kwargs["surface_channel"], self.desktop.surfaces)
+
+    def test_fast_mac_link_does_not_require_starting_windows(self):
+        args = self.preview_session()
+        args.fast = args.mac_apps = True
+        demand = Mock()
+        demand.start.return_value = False
+        link = (Mock(), Mock())
+        with patch("fast_desktop.process", return_value=nullcontext((self.desktop, None))) as start, \
+                patch.object(apps, "cable", side_effect=AssertionError), \
+                patch.object(apps, "mac_view") as view, patch.object(apps.setup_host, "wait_shell"):
+            apps.run(args, preview=True, button_link=link, demand=demand)
+        self.assertTrue(start.call_args.kwargs["mac_apps"])
+        self.assertIs(view.call_args.args[2], link[0])
+        self.assertIs(view.call_args.kwargs["buttons"], link[1])
+        self.assertIs(view.call_args.kwargs["app_channel"], self.desktop.mac)
+        self.session.assert_not_called()
+        self.process.assert_not_called()
 
     def test_preview_requires_private_temporary_session(self):
         args = self.preview_session()

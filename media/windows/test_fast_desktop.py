@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import whpx  # Make the same shared integration modules available as in app_preview.
 import fast_desktop as desktop
@@ -30,7 +30,7 @@ class CacheTests(unittest.TestCase):
         source = io.BytesIO(pipe.getvalue() + b"bridge")
         with patch.object(fast_guest, "extract") as extract:
             fast_guest.unpack(lambda n: source.read(min(3, n)), pin, iso)
-            extract.assert_called_once_with(b"contents")
+            extract.assert_called_once_with(b"contents", mac_apps=False)
             self.assertEqual(source.read(), b"bridge")
             for bad_pin, bad_iso in ((pin, "1"*64), ("1"*64, iso)):
                 with self.assertRaises(ValueError):
@@ -59,7 +59,44 @@ class CacheTests(unittest.TestCase):
             for flag in ("--net", "--pid", "--mount", "--ipc", "--kill-child"):
                 self.assertIn(flag, args)
             self.assertEqual(args[-3], "/mnt/x/kit path/fast_root.sh")
+            self.assertEqual(desktop.command("e"*64, mac_apps=True), [*args, "mac-apps"])
             for bad in ("", "--shutdown", "name;sh", "wrong/thing"):
                 os.environ["OSWIZ_FAST_DISTRO"] = bad
                 with self.assertRaises(ValueError):
                     desktop.command("e"*64)
+
+    def test_mac_cache_and_channel_are_separate(self):
+        self.assertTrue(fast_pack.selected("usr/local/bin/mac-viewer", 0o100755))
+        self.assertFalse(fast_pack.selected("usr/local/bin/mac-viewer", 0o120777))
+        main = [object() for _ in range(3)]
+        vm = Mock()
+        self.assertIsNone(desktop.Desktop(vm, main).mac)
+        mac = object()
+        screen = desktop.Desktop(vm, [*main, mac])
+        self.assertIs(screen.mac, mac)
+        self.assertEqual([screen.display, screen.panel, screen.surfaces], main)
+
+    def test_mac_frame_receipts_do_not_grow_or_depend_on_windows_transcript(self):
+        vm = Mock()
+        vm.poll.return_value = None
+        last = "KWL_MAC_WINDOW pid=7 id=9 seq=20001 op=4 x=0 y=0 width=0 height=0\n"
+        vm.stderr = io.BytesIO(
+            b"KWL_WINDOWS_IDLE\n" +
+            b"KWL_MAC_WINDOW pid=7 id=9 seq=1 op=1 x=0 y=0 width=1 height=1\n"*20000 +
+            last.encode() + b"OW_FAST_MAC_CLOSED\nKWL_LAUNCHER_READY\n")
+        screen = desktop.Desktop(vm, list(range(4)))
+        screen.read_log()
+        self.assertEqual(screen.wait(lambda line: line == last, .1), last)
+        with self.assertRaises(EOFError):
+            screen.wait(lambda _: False, .1)
+        self.assertEqual(screen.transcript(), "KWL_WINDOWS_IDLE\nOW_FAST_MAC_CLOSED\nKWL_LAUNCHER_READY\n")
+
+    def test_mac_wait_timeout_and_close(self):
+        vm = Mock()
+        vm.poll.return_value = None
+        screen = desktop.Desktop(vm, list(range(4)))
+        with self.assertRaises(TimeoutError):
+            screen.wait(lambda _: False, 0)
+        screen.stop()
+        with self.assertRaises(EOFError):
+            screen.wait(lambda _: False, .1)

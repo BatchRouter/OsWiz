@@ -35,7 +35,11 @@ class PreviewTests(unittest.TestCase):
                         self.argv + ["--mac-console"], self.argv + ["--command", "calc"],
                         self.argv + ["--mac-apps"], self.argv + ["--inside-oswiz"],
                         self.argv + ["--mac-buttons"], self.argv + ["--fast"],
-                        self.argv + ["--fast", "--on-demand", "--mac-apps", "--inside-oswiz"],
+                        self.argv + ["--preload"],
+                        self.argv + ["--fast", "--preload", "--on-demand"],
+                        self.argv + ["--fast", "--preload", "--prepare-warm"],
+                        self.argv + self.install + ["--fast", "--preload"],
+                        self.argv + ["--fast", "--on-demand", "--mac-apps", "--inside-oswiz", "--prepare-warm"],
                         self.argv + ["--prepare-warm"],
                         self.argv + self.install + ["--fast", "--on-demand", "--prepare-warm"]):
                 with self.subTest(bad), self.assertRaises(SystemExit):
@@ -48,8 +52,8 @@ class PreviewTests(unittest.TestCase):
         self.disc.assert_not_called()
         self.launch.assert_not_called()
 
-    def idle(self, extra):
-        args = preview.arguments(self.argv + ["--on-demand"] + extra)
+    def idle(self, extra, *, preload=False):
+        args = preview.arguments(self.argv + (["--preload"] if preload else ["--on-demand"]) + extra)
         preview.run(args)
         demand = self.launch.call_args.kwargs["demand"]
         desktop = Mock()
@@ -60,8 +64,40 @@ class PreviewTests(unittest.TestCase):
         self.addCleanup(b.close)
         b.settimeout(1)
         demand.greet(desktop, a)
-        self.assertEqual(b.recv(5), b"OWS1\x9c" if args.prepare else b"OWS1\x9d")
+        self.assertEqual(b.recv(5), b"OWS1\x9f" if preload else b"OWS1\x9c" if args.prepare else b"OWS1\x9d")
         return demand, b
+
+    def test_preload_resumes_one_offline_preview_only(self):
+        with patch.object(preview, "prepare") as prepare:
+            panel, guest = self.idle(["--fast"], preload=True)
+            guest.sendall(b'{"mode":"resume"}\n')
+            self.assertTrue(panel.start())
+            self.assertIn(b"WSL2", guest.recv(1024))
+            self.assertTrue(self.launch.call_args.args[0].temporary)
+            with self.assertRaises(RuntimeError):
+                panel.start()
+            for other in (b'{"mode":"preview-apps"}\n', b'{"mode":"resume","other":1}\n'):
+                panel, guest = self.idle(["--fast"], preload=True)
+                guest.sendall(other)
+                with self.assertRaises(ValueError):
+                    panel.start()
+            panel, guest = self.idle(["--fast"])
+            guest.sendall(b'{"mode":"resume"}\n')
+            with self.assertRaises(ValueError):
+                panel.start()
+            prepare.assert_not_called()
+
+    def test_fast_mac_feed_still_requires_a_private_pipe(self):
+        flags = ["--fast", "--on-demand", "--mac-apps", "--inside-oswiz"]
+        with patch.object(preview.installed_apps, "check_mac_pipe", side_effect=ValueError("WZM1")) as check:
+            with self.assertRaisesRegex(ValueError, "WZM1"):
+                preview.run(preview.arguments(self.argv + flags))
+            self.launch.assert_not_called()
+            check.side_effect = None
+            preview.run(preview.arguments(self.argv + flags))
+        args = self.launch.call_args.args[0]
+        self.assertTrue(args.fast and args.mac_apps and args.inside_oswiz and args.temporary)
+        self.assertIsInstance(self.launch.call_args.kwargs["demand"], preview.Demand)
 
     def test_start_requires_one_exact_request(self):
         for invalid in (b'{"mode":"persistent"}\n', b'{"mode":"preview-apps","exe":"anything"}\n',

@@ -22,8 +22,10 @@ def arguments(argv=None):
                         help="First create a separate blank virtual disk and deploy Tiny11 to it")
     parser.add_argument("--on-demand", action="store_true",
                         help="Start ShellWiz first. Prepare or boot Windows only when a Windows app is opened")
+    parser.add_argument("--preload", action="store_true",
+                        help="Boot a previously prepared offline Windows preview as ShellWiz opens")
     parser.add_argument("--fast", action="store_true",
-                        help="Use the WSL2 GPU desktop with --on-demand instead of booting KernelWiz")
+                        help="Use the WSL2 GPU desktop with --on-demand or --preload")
     parser.add_argument("--prepare-warm", action="store_true",
                         help="Advance a new private copy to the first Windows Setup restart, then stop")
     parser.add_argument("--mac-apps", action="store_true",
@@ -40,10 +42,12 @@ def arguments(argv=None):
         parser.add_argument("--" + option, type=Path)
     parser.add_argument("--helper-sha256")
     args = parser.parse_args(argv)
-    if args.fast and (not args.on_demand or args.mac_apps):
-        parser.error("--fast requires --on-demand and supports Windows apps only")
-    if args.prepare_warm and (not args.fast or args.prepare):
-        parser.error("--prepare-warm requires --fast with an existing preview")
+    if args.preload and (not args.fast or args.on_demand or args.prepare or args.prepare_warm):
+        parser.error("--preload requires --fast and an existing preview, without --on-demand")
+    if args.fast and not (args.on_demand or args.preload):
+        parser.error("--fast requires --on-demand or --preload")
+    if args.prepare_warm and (not args.fast or args.prepare or args.mac_apps):
+        parser.error("--prepare-warm requires --fast with an existing Windows-only preview")
     if args.mac_apps != args.inside_oswiz or (args.mac_buttons and not args.mac_apps):
         parser.error("Mac app viewing requires both --mac-apps and --inside-oswiz")
     inputs = (args.source, args.helper, args.driver, args.helper_sha256)
@@ -89,6 +93,12 @@ class Demand(setup_host.Monitor):
         if self.desktop is not None:
             raise RuntimeError("The on-demand session is already connected")
         self.desktop, self.stream = desktop, pipe
+        if self.args.preload:
+            # SetupWiz's existing automatic preview mode sends a single
+            # resume request. Only the host can select this startup policy.
+            pipe.sendall(b"OWS1\x9f")
+            print("Starting the offline Windows preview as ShellWiz opens.", flush=True)
+            return
         pipe.sendall(b"OWS1\x9c" if self.args.prepare else b"OWS1\x9d")
         print("ShellWiz is starting. Windows stays off until you open a Windows app.", flush=True)
 
@@ -126,11 +136,13 @@ class Demand(setup_host.Monitor):
         if line is None:
             self.closed = True
             return False
-        if line != b'{"mode":"preview-apps"}\n':
+        expected = b'{"mode":"resume"}\n' if self.args.preload else b'{"mode":"preview-apps"}\n'
+        if line != expected:
             raise ValueError("Unexpected Windows app request")
         if not self.connected():
             return False
-        print("ShellWiz requested an offline Windows application.", flush=True)
+        if not self.args.preload:
+            print("ShellWiz requested an offline Windows application.", flush=True)
         self.report(1, "ShellWiz is running on WSL2" if self.args.fast else "KernelWiz and ShellWiz are running")
         if self.args.prepare:
             self.report(2, "Verifying the Tiny11 installation media")
@@ -171,7 +183,7 @@ def launch(args, *, button_link=None):
         state=args.state, dvd_sha256=args.dvd_sha256, ovmf=args.ovmf,
         tools=args.tools, tools_sha256=args.tools_sha256, display="gtk",
         temporary=True, inside_oswiz=True, mac_apps=args.mac_apps, mac_console=False, fast=args.fast)
-    if args.on_demand:
+    if args.on_demand or args.preload:
         installed_apps.run(session, preview=True, button_link=button_link, demand=Demand(args))
     else:
         installed_apps.run(session, preview=True, button_link=button_link)

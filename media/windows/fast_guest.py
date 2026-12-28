@@ -19,6 +19,7 @@ BINARIES = {
         "Xtigervnc", "shellwiz", "filewiz", "openbox", "xcompmgr", "xprop", "xwininfo",
     )
 } | {"usr/local/bin/setupwiz", "usr/local/bin/wiz-surfaces"}
+MAC_VIEWER = "usr/local/bin/mac-viewer"
 LIBS = "usr/lib/x86_64-linux-gnu/"
 
 
@@ -50,16 +51,17 @@ def members(archive):
     raise ValueError("Missing end of initramfs")
 
 
-def extract(archive):
+def extract(archive, *, mac_apps=False):
     """Select regular files only. No cpio ownership, special files, links or scripts."""
     found = set()
+    binaries = BINARIES | {MAC_VIEWER} if mac_apps else BINARIES
     for name, mode, start, size, _, _ in members(archive):
         if not stat.S_ISREG(mode):
             continue
         if name.startswith(LIBS):
             if Path("/usr/lib/x86_64-linux-gnu", name[len(LIBS):]).exists():
                 continue
-        elif name not in BINARIES and not name.startswith(("etc/xdg/", "etc/fonts/", "usr/share/", "usr/local/lib/")):
+        elif name not in binaries and not name.startswith(("etc/xdg/", "etc/fonts/", "usr/share/", "usr/local/lib/")):
             continue
         if name.startswith("usr/share/applications/oswiz-"):
             continue
@@ -67,10 +69,10 @@ def extract(archive):
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("xb") as output:
             output.write(memoryview(archive)[start:start+size])
-        if name in BINARIES:
+        if name in binaries:
             path.chmod(0o755)
             found.add(name)
-    if found != BINARIES:
+    if found != binaries:
         raise ValueError("Missing or incomplete OsWiz application set")
 
 
@@ -84,7 +86,7 @@ def read_exact(reader, count):
     return data
 
 
-def unpack(reader, expected, iso):
+def unpack(reader, expected, iso, *, mac_apps=False):
     length = int.from_bytes(read_exact(reader, 4), "big")
     if not 40 < length <= 160 << 20:
         raise ValueError("Invalid desktop cache size")
@@ -94,7 +96,7 @@ def unpack(reader, expected, iso):
     if data[:40] != b"OWCACHE1" + bytes.fromhex(iso):
         raise ValueError("Cache does not match the desktop ISO")
     with gzip.GzipFile(fileobj=io.BytesIO(data[40:])) as stream:
-        extract(stream.read(384 << 20))
+        extract(stream.read(384 << 20), mac_apps=mac_apps)
 
 
 def configure():
@@ -152,8 +154,11 @@ def link(name, *argv):
 def run():
     if os.getuid() != 65534 or os.getpid() != 1:
         raise RuntimeError("Run via the private OsWiz launcher")
+    if sys.argv[3:] not in ([], ["mac-apps"]):
+        raise ValueError("Invalid desktop mode")
+    mac_apps = bool(sys.argv[3:])
     log("OW_FAST_UNPACKING")
-    unpack(lambda size: os.read(0, size), sys.argv[1], sys.argv[2])
+    unpack(lambda size: os.read(0, size), sys.argv[1], sys.argv[2], mac_apps=mac_apps)
     configure()
     log("OW_FAST_UNPACKED")
     server = spawn("Xtigervnc", ":71", "-geometry", "1152x720", "-depth", "24", "-dpi", "96",
@@ -181,14 +186,23 @@ def run():
     display = socket.socket(socket.AF_UNIX)
     display.connect("/run/wiz/display.sock")
     surface, windows = link("surfaces", "wiz-surfaces", "/run/wiz/surfaces.sock")
+    peers = {1: display, 3: windows}
+    mac = None
+    if mac_apps:
+        mac, peers[4] = link("macos", "mac-viewer", "/run/wiz/macos.sock")
+        log("OW_FAST_MAC_READY")
     panel, control = link("windows", "setupwiz")
-    bridge = Bridge(0, 1, {1: display, 2: control, 3: windows}).start()
+    peers[2] = control
+    bridge = Bridge(0, 1, peers).start()
     log("OW_FAST_READY")
     while not bridge.done.wait(.2):
         if any(app.poll() is not None for app in (server, wm, compositor, shell)):
             raise RuntimeError("The ShellWiz session ended early")
         panel.poll()
         surface.poll()
+        if mac is not None and mac.poll() is not None:
+            log("OW_FAST_MAC_FAILED" if mac.returncode else "OW_FAST_MAC_CLOSED")
+            mac = None
     if bridge.error:
         raise bridge.error
 

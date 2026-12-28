@@ -1,7 +1,8 @@
 #!/bin/bash
 # Called only by fast_desktop.py in a new private mount/PID/IPC/network namespace.
 set -euo pipefail
-[[ $$ = 1 && $# = 2 && $1 =~ ^[0-9a-f]{64}$ && $2 =~ ^[0-9a-f]{64}$ ]]
+[[ $$ = 1 && $1 =~ ^[0-9a-f]{64}$ && $2 =~ ^[0-9a-f]{64}$ ]]
+[[ $# = 2 || ( $# = 3 && $3 = mac-apps ) ]]
 here=$(dirname -- "$0")
 mount -t tmpfs -o size=2G,mode=0700,nosuid,nodev tmpfs /tmp
 root=/tmp/guest
@@ -30,4 +31,4 @@ chmod 700 "$root/run/wiz"
 chown 65534:65534 "$root"/{home/wiz,app,run/wiz,etc,var/lib/xkb}
 # No desktop code, dependency or media parser runs as root.
 exec chroot --userspec=65534:65534 --groups=65534 "$root" /usr/bin/setpriv \
-    --no-new-privs /usr/bin/python3 -I -B -u /runtime/fast_guest.py "$1" "$2"
+    --no-new-privs /usr/bin/python3 -I -B -u /runtime/fast_guest.py "$@"

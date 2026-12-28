@@ -80,17 +80,22 @@ def mac_ready(desktop):
 
 
 @contextmanager
-def mac_view(desktop, folder, source, *, console=False, buttons=None):
+def mac_view(desktop, folder, source, *, console=False, buttons=None, app_channel=None):
     """Keep the Mac transport on its own channel, separate from the Windows guest."""
     if buttons is not None and (source is None or console):
         raise ValueError("Buttons require a selected-window feed")
+    if app_channel is not None and (source is None or console):
+        raise ValueError("A private Mac app channel requires a selected-window feed")
     if source is None:
         yield
         return
     label = "Mac console" if console else "Mac app"
     try:
-        mac_ready(desktop)
-        channel = cable(folder / "macos.sock")
+        if app_channel is None:
+            mac_ready(desktop)
+            channel = cable(folder / "macos.sock")
+        else:
+            channel = app_channel
     except BaseException:
         source.close()
         raise
@@ -327,8 +332,8 @@ def run(args, *, preview=False, button_link=None, demand=None):
     if demand is not None and not preview:
         raise ValueError("Windows on demand requires the offline preview profile")
     fast = getattr(args, "fast", False) is True
-    if fast and (demand is None or mac_enabled):
-        raise ValueError("The fast desktop requires Windows-only on-demand mode")
+    if fast and (demand is None or console):
+        raise ValueError("The fast desktop requires a preview panel without a Mac console")
     if preview and (not args.temporary or not args.inside_oswiz or console or
                     not args.tools or not args.tools_sha256 or not args.install_sha256):
         raise ValueError("Preview requires a temporary, offline OsWiz session with pinned media")
@@ -378,7 +383,7 @@ def run(args, *, preview=False, button_link=None, demand=None):
             inside = getattr(args, "inside_oswiz", False)
             if fast:
                 import fast_desktop
-                runtime = fast_desktop.process(cd.path, args.iso_sha256)
+                runtime = fast_desktop.process(cd.path, args.iso_sha256, mac_apps=mac_enabled)
             else:
                 cmd = desktop_command(qemu, cd.path, args.display, mac_apps=mac_enabled, inside_oswiz=inside)
                 runtime = whpx.process(cmd, folder, serial, "desktop")
@@ -405,7 +410,8 @@ def run(args, *, preview=False, button_link=None, demand=None):
                     source, buttons = button_link
                 else:
                     source, buttons = mac_source(mac_enabled, console=console), None
-                with mac_view(desktop, folder, source, console=console, buttons=buttons):
+                channel = {"app_channel": desktop.mac} if fast and mac_enabled else {}
+                with mac_view(desktop, folder, source, console=console, buttons=buttons, **channel):
                     if demand is not None and not demand.start():
                         return setup_host.wait_shell(desktop)
                     with ExitStack() as guest:

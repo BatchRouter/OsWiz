@@ -16,6 +16,16 @@ installation disk. The Mac app sharing actions use an independent host.
 
 ## Preview Windows apps
 
+To open the build picker directly with the kit environment set, run
+`python -B media/vm_library.py --picker`. In a kit with
+`OSWIZ_FAST_PREVIEW=1`, **Use WSL2 GPU for previews** switches the
+Windows and combined app previews to [the GPU desktop](windows/FAST.md).
+The checkbox starts off. It leaves the installer, Intel EFI tests and
+saved VMs on their regular boot paths. GPU previews start Windows on
+demand and reuse an existing prepared copy only for the exact build and
+tools hashes. The picker never creates that copy automatically.
+For background startup, see [Start Windows in the background](windows/FAST.md#start-windows-in-the-background).
+
 In **Test in VM**, select any registered Tiny11 build and choose **Preview
 Windows apps**. No saved Windows installation is required. On first use,
 confirm creation of a separate sparse 64 GiB Windows lab disk from the

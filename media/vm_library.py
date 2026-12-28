@@ -207,18 +207,31 @@ def preview_state(root, build, tools):
     return legacy if previous == tools else state
 
 
-def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=False, prepare_warm=False):
-    if fast and (not on_demand or mac):
-        raise ValueError("Choose on-demand Windows apps alone for the WSL2 GPU preview")
+def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=False,
+                    prepare_warm=False, auto_warm=False, preload=False):
+    if preload and (not fast or on_demand or prepare_warm):
+        raise ValueError("Preloading requires an existing GPU preview without on-demand startup")
+    if fast and not (on_demand or preload):
+        raise ValueError("Choose on-demand or preloaded Windows apps for the WSL2 GPU preview")
+    if prepare_warm and mac:
+        raise ValueError("--prepare-warm cannot connect to Mac windows")
     if (warm or prepare_warm) and (not fast or warm == prepare_warm):
         raise ValueError("Choose one prepared-disk option with --fast")
     build = read(root, key)
     tools = kit_pin("TOOLS")
-    state = preview_state(root, build, tools)
-    if warm:
-        state = state.with_name("Ready-" + state.name)
-    if (warm or prepare_warm) and not os.path.lexists(state):
-        raise ValueError("The chosen preview disk has not been prepared")
+    # The picker may reuse only an exact build/tools pair, never a legacy
+    # ISO-only copy. The normal state checks below also validate its marker.
+    ready = root / f"Ready-Preview-{build.iso}-{tools}"
+    if auto_warm and fast and not prepare_warm and os.path.lexists(ready):
+        setup_state._check(ready, directory=True)
+        if os.path.lexists(ready / "state.json"):
+            warm = True
+    if auto_warm and warm:
+        state = ready
+    else:
+        state = preview_state(root, build, tools)
+        if warm:
+            state = state.with_name("Ready-" + state.name)
     advanced = KIT / "Advanced"
     args = [sys.executable, "-B", "-u", str(KIT / "media/windows/app_preview.py"),
             "--preview", "--state", str(state), "--iso", str(KIT / "OsWiz.iso"),
@@ -227,6 +240,8 @@ def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=F
             "--tools", str(advanced / "OsWiz-Tools.iso"), "--tools-sha256", tools]
     if on_demand:
         args.append("--on-demand")
+    if preload:
+        args.append("--preload")
     if fast:
         args.append("--fast")
     if prepare_warm:
@@ -239,6 +254,8 @@ def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=F
         if not os.path.lexists(marker):
             raise ValueError("Incomplete preview directory. The launcher will not overwrite it.")
         setup_state._check(marker, marker.lstat().st_size)
+    elif warm or prepare_warm or preload:
+        raise ValueError("The chosen preview disk has not been prepared")
     else:
         driver = advanced / "Deployment"
         args += ["--prepare", "--source", preview_source(build),
@@ -360,7 +377,7 @@ def view_mac_only(parent, button, *, buttons=False):
     poll()
 
 
-def picker(parent, root, preferred=None):
+def picker(parent, root, preferred=None, *, standalone=False):
     import tkinter as tk
     from tkinter import messagebox, ttk
     builds = entries(root)
@@ -369,7 +386,8 @@ def picker(parent, root, preferred=None):
         return
     window = tk.Toplevel(parent)
     window.title("Test an OsWiz build")
-    window.transient(parent)
+    if not standalone:
+        window.transient(parent)
     box = ttk.Frame(window, padding=22)
     box.pack(fill="both", expand=True)
     box.columnconfigure(0, weight=1)
@@ -389,6 +407,13 @@ def picker(parent, root, preferred=None):
                              command=lambda: start(preview=True, on_demand=True))
         desktop.pack(side="left")
         previews.append(desktop)
+    gpu = None
+    if os.environ.get("OSWIZ_FAST_PREVIEW") == "1":
+        gpu = tk.BooleanVar(master=window, value=False)
+        fast_preview = ttk.Checkbutton(
+            box, text="Use WSL2 GPU for previews (Windows on demand, without KernelWiz)", variable=gpu)
+        fast_preview.grid(sticky="w", pady=(6, 0))
+        previews.append(fast_preview)
     intel_row = ttk.Frame(box)
     intel_row.grid(sticky="w", pady=(8, 0))
     intel_actions = []
@@ -433,7 +458,10 @@ def picker(parent, root, preferred=None):
                         parent=window, default="no"):
                     return
             elif preview:
-                cmd = preview_command(root, build.iso, mac=mac, on_demand=on_demand)
+                fast = gpu is not None and gpu.get()
+                on_demand = on_demand or fast
+                cmd = preview_command(root, build.iso, mac=mac, on_demand=on_demand,
+                                      fast=fast, auto_warm=fast)
                 if "--prepare" in cmd and not messagebox.askyesno(
                         "Preview Windows apps", ON_DEMAND_NOTICE if on_demand else PREVIEW_NOTICE,
                         parent=window, default="no"):
@@ -523,6 +551,20 @@ def picker(parent, root, preferred=None):
         details.set(f"{build.image}\n\n{mode}\n\nVM folder   {build.state(root)}")
     menu.bind("<<ComboboxSelected>>", select)
     select()
+    return window
+
+
+def choose(root):
+    """Open the library without starting a media build or booting any guest."""
+    import tkinter as tk
+    app = tk.Tk()
+    app.withdraw()
+    try:
+        window = picker(app, root, standalone=True)
+        if window is not None:
+            app.wait_window(window)
+    finally:
+        app.destroy()
 
 
 def main():
@@ -531,6 +573,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--register", type=Path)
     mode.add_argument("--list", action="store_true")
+    mode.add_argument("--picker", action="store_true", help="Choose a registered build and launch mode")
     mode.add_argument("--test-intel", metavar="BUILD_SHA256", help="Read-only boot of an embedded Intel EFI disc")
     parser.add_argument("--with-windows", action="store_true", help="Also boot the Tiny11 DVD with --test-intel")
     mode.add_argument("--boot", metavar="BUILD_SHA256")
@@ -540,8 +583,11 @@ def main():
                            "temporary guest with automatic Audit Mode Administrator sign-in")
     parser.add_argument("--on-demand", action="store_true",
                         help="With --preview-apps, defer Windows preparation and boot until a Windows app is selected in ShellWiz")
+    parser.add_argument("--preload", action="store_true",
+                        help="With --preview-apps and --fast, boot an existing offline preview as ShellWiz opens")
     parser.add_argument("--temporary", action="store_true", help="Discard Windows changes after --apps")
-    parser.add_argument("--fast", action="store_true", help="Run ShellWiz on WSL2 with GPU rendering")
+    parser.add_argument("--fast", action="store_true",
+                        help="With --on-demand or --preload, run ShellWiz on WSL2 with GPU rendering and optional --mac windows")
     prepared = parser.add_mutually_exclusive_group()
     prepared.add_argument("--warm", action="store_true", help="Use a preview copy at the first Setup restart")
     prepared.add_argument("--prepare-warm", action="store_true",
@@ -556,8 +602,10 @@ def main():
             raise ValueError("Select --library and provide --iso-sha256 only with --register")
         if args.on_demand and not args.preview_apps:
             raise ValueError("--on-demand requires --preview-apps")
-        if args.fast and not args.on_demand:
-            raise ValueError("--fast requires --on-demand")
+        if args.preload and not (args.preview_apps and args.fast):
+            raise ValueError("--preload requires --preview-apps and --fast")
+        if args.fast and not (args.on_demand or args.preload):
+            raise ValueError("--fast requires --on-demand or --preload")
         if (args.warm or args.prepare_warm) and not args.fast:
             raise ValueError("Prepared-disk options require --fast")
         if args.mac_console and not args.apps:
@@ -570,6 +618,8 @@ def main():
             raise ValueError("--with-windows requires --test-intel")
         if args.register:
             print(record_product(args.library, args.register, args.iso_sha256).iso)
+        elif args.picker:
+            choose(args.library)
         elif args.list:
             for item in entries(args.library):
                 print(item.iso, "saved" if item.saved(args.library) else "new", item.image)
@@ -578,7 +628,7 @@ def main():
         elif args.preview_apps is not None:
             sys.exit(subprocess.call(preview_command(args.library, args.preview_apps, mac=args.mac,
                                                      on_demand=args.on_demand, fast=args.fast, warm=args.warm,
-                                                     prepare_warm=args.prepare_warm)))
+                                                     prepare_warm=args.prepare_warm, preload=args.preload)))
         else:
             cmd = command(args.library, args.boot or args.apps, apps=bool(args.apps),
                           mac=args.mac, mac_console=args.mac_console, temporary=args.temporary)

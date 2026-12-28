@@ -19,7 +19,7 @@ def linux_path(path):
     return "/mnt/" + resolved.drive[0].lower() + resolved.as_posix()[2:]
 
 
-def command(digest):
+def command(digest, *, mac_apps=False):
     distro = os.environ.get("OSWIZ_FAST_DISTRO", "")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}", distro):
         raise ValueError("Choose an existing Ubuntu WSL2 distribution in OSWIZ_FAST_DISTRO")
@@ -30,7 +30,8 @@ def command(digest):
             "--exec", "/usr/bin/env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C.UTF-8",
             "/usr/bin/unshare", "--mount", "--propagation", "private", "--pid", "--fork",
             "--kill-child", "--ipc", "--net", "--uts", "/bin/bash",
-            linux_path(Path(__file__).with_name("fast_root.sh")), pin, digest]
+            linux_path(Path(__file__).with_name("fast_root.sh")), pin, digest,
+            *(["mac-apps"] if mac_apps else [])]
 
 
 def send_cache(path, pipe):
@@ -56,28 +57,53 @@ def send_cache(path, pipe):
 class Desktop:
     def __init__(self, vm, peers):
         self.vm = vm
-        self.display, self.panel, self.surfaces = peers
+        self.display, self.panel, self.surfaces = peers[:3]
+        self.mac = peers[3] if len(peers) == 4 else None
         self.ready = threading.Event()
         self.closed = threading.Event()
         self.error = None
         self._log = ""
-        self._lock = threading.Lock()
+        self._lock = threading.Condition()
+        self._mac_ack = ""
+        self._mac_ended = False
 
     def read_log(self):
         for raw in iter(self.vm.stderr.readline, b""):
             line = raw.decode("utf-8", "replace")
             if line.startswith(("OpenGL renderer string:", "OW_FAST_")):
                 print(line.strip(), flush=True)
-            if line.startswith(("KWL_", "OW_FAST_")) or not self.ready.is_set():
+            if line.startswith("KWL_MAC_WINDOW "):
+                # The sender waits for one receipt before sending another
+                # frame. Keep the latest one separate from the Windows log.
+                with self._lock:
+                    self._mac_ack = line
+                    self._lock.notify_all()
+            elif line.startswith(("KWL_", "OW_FAST_")) or not self.ready.is_set():
                 with self._lock:
                     if len(self._log) < (1 << 20):
                         self._log += line
+                    if line.strip() in ("OW_FAST_MAC_FAILED", "OW_FAST_MAC_CLOSED"):
+                        self._mac_ended = True
+                        self._lock.notify_all()
             if line.strip() == "OW_FAST_READY":
                 self.ready.set()
 
     def transcript(self):
         with self._lock:
             return self._log
+
+    def wait(self, ready, seconds):
+        """Acknowledge a single WZM1 frame from the private Linux renderer."""
+        end = time.monotonic() + seconds
+        with self._lock:
+            while not ready(self._mac_ack):
+                if self._mac_ended or self.closed.is_set() or self.vm.poll() is not None:
+                    raise EOFError("Mac viewer disconnected")
+                remaining = end - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("No matching Mac window receipt")
+                self._lock.wait(min(.25, remaining))
+            return self._mac_ack
 
     def stop(self):
         if not self.closed.is_set():
@@ -107,14 +133,14 @@ class Desktop:
 
 
 @contextmanager
-def process(iso, digest):
+def process(iso, digest, *, mac_apps=False):
     exe = pinned(Path(__file__).resolve().parents[2] / "Advanced/vmwiz.exe",
                  os.environ.get("OSWIZ_VIEWER_SHA256", ""))
-    cmd = command(digest.lower())
+    cmd = command(digest.lower(), mac_apps=mac_apps)
     print("Performance preview. ShellWiz on WSL2 with GPU rendering, Windows on WHPX. "
           "This skips the KernelWiz boot.", flush=True)
     with ExitStack() as stack:
-        pipes = [socket.socketpair() for _ in range(3)]
+        pipes = [socket.socketpair() for _ in range(4 if mac_apps else 3)]
         for pair in pipes:
             for peer in pair:
                 stack.enter_context(peer)
@@ -148,6 +174,8 @@ def process(iso, digest):
                     raise RuntimeError("WSL2 desktop did not start. " + desktop.transcript()[-1200:])
             if "OW_FAST_SHELLWIZ_D3D12\n" not in desktop.transcript():
                 raise RuntimeError("Could not verify Direct3D 12 in ShellWiz")
+            if mac_apps and "OW_FAST_MAC_READY" not in desktop.transcript().splitlines():
+                raise RuntimeError("Mac application viewer could not start")
             view.start()
             yield desktop, None
             if desktop.error:

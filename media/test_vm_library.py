@@ -313,6 +313,19 @@ class LibraryTests(unittest.TestCase):
             self.assertIn("--inside-oswiz", cmd)
             self.assertNotIn("--mac-console", cmd)
 
+    def test_standalone_picker_never_boots_a_guest_by_itself(self):
+        argv = ["vm_library.py", "--library", str(self.root), "--picker"]
+        tk = Mock()
+        with patch.dict(sys.modules, tkinter=tk), patch.object(lib, "picker") as picker, \
+                patch.object(lib.subprocess, "call") as call, patch.object(sys, "argv", argv):
+            lib.main()
+            app = tk.Tk.return_value
+            app.withdraw.assert_called_once()
+            picker.assert_called_once_with(app, self.root, standalone=True)
+            app.wait_window.assert_called_once_with(picker.return_value)
+            app.destroy.assert_called_once()
+            call.assert_not_called()
+
     def test_on_demand_cli_only_with_preview_and_optional_mac(self):
         self.register()
         argv = ["vm_library.py", "--library", str(self.root), "--on-demand"]
@@ -339,7 +352,10 @@ class LibraryTests(unittest.TestCase):
     def test_fast_and_warm_options_stay_in_the_lab(self):
         self.register()
         for kwargs in (dict(fast=True), dict(warm=True), dict(prepare_warm=True),
-                       dict(on_demand=True, fast=True, mac=True)):
+                       dict(preload=True), dict(fast=True, preload=True),
+                       dict(fast=True, preload=True, on_demand=True),
+                       dict(fast=True, preload=True, prepare_warm=True),
+                       dict(on_demand=True, fast=True, mac=True, prepare_warm=True)):
             with self.assertRaises(ValueError):
                 lib.preview_command(self.root, self.key, **kwargs)
         options = dict(on_demand=True, fast=True)
@@ -350,6 +366,119 @@ class LibraryTests(unittest.TestCase):
             lib.preview_command(self.root, self.key, warm=True, **options)
         with self.assertRaises(ValueError):
             lib.preview_command(self.root, self.key, prepare_warm=True, **options)
+
+    def test_fast_cli_optional_mac_and_prepared_disk(self):
+        self.register()
+        argv = ["vm_library.py", "--library", str(self.root), "--preview-apps", self.key, "--fast"]
+        state = self.root / ("Preview-" + self.key + "-" + "d"*64)
+        ready = state.with_name("Ready-" + state.name)
+        for folder in (state, ready):
+            lib.setup_state._mkdir(folder)
+            lib.setup_state._write(folder / "state.json", b"fixture")
+        with patch.object(lib.subprocess, "call", return_value=0) as call, patch("sys.stderr"):
+            for flags in (["--mac"], ["--on-demand", "--mac-console"],
+                          ["--on-demand", "--preload"], ["--preload", "--prepare-warm"],
+                          ["--on-demand", "--prepare-warm", "--mac"]):
+                with patch.object(sys, "argv", argv + flags), self.assertRaises(SystemExit) as result:
+                    lib.main()
+                self.assertEqual(result.exception.code, 2)
+            call.assert_not_called()
+            for flags in ([], ["--warm"], ["--warm", "--mac"]):
+                with patch.object(sys, "argv", argv + ["--preload"] + flags), self.assertRaises(SystemExit) as result:
+                    lib.main()
+                self.assertEqual(result.exception.code, 0)
+                cmd = call.call_args.args[0]
+                self.assertIn(str(ready if "--warm" in flags else state), cmd)
+                self.assertIn("--preload", cmd)
+                self.assertIn("--fast", cmd)
+                self.assertNotIn("--on-demand", cmd)
+                self.assertNotIn("--prepare", cmd)
+                self.assertEqual("--mac-apps" in cmd, "--mac" in flags)
+            for flags in ([], ["--mac"], ["--warm"], ["--warm", "--mac"], ["--prepare-warm"]):
+                with patch.object(sys, "argv", argv + ["--on-demand"] + flags), self.assertRaises(SystemExit) as result:
+                    lib.main()
+                self.assertEqual(result.exception.code, 0)
+                cmd = call.call_args.args[0]
+                self.assertIn(str(ready if "--warm" in flags else state), cmd)
+                self.assertIn("--fast", cmd)
+                self.assertIn("--on-demand", cmd)
+                self.assertEqual("--mac-apps" in cmd, "--mac" in flags)
+                self.assertEqual("--inside-oswiz" in cmd, "--mac" in flags)
+                self.assertEqual("--prepare-warm" in cmd, "--prepare-warm" in flags)
+
+    def test_fast_picker_is_optional_and_preserves_mac_consent(self):
+        self.register()
+        tk = Mock()
+        tk.ttk.Combobox.return_value.current.return_value = 0
+        tk.BooleanVar.side_effect = lambda **kw: Mock(get=Mock(return_value=kw["value"]))
+        with patch.dict(sys.modules, tkinter=tk), patch.object(lib.subprocess, "Popen") as launch, \
+                patch.object(lib, "connect_mac") as connect, \
+                patch.dict(os.environ, OSWIZ_FAST_PREVIEW="0", OSWIZ_ON_DEMAND="1"):
+            lib.picker(Mock(), self.root)
+            self.assertFalse(any("WSL2" in c.kwargs["text"] for c in tk.ttk.Checkbutton.call_args_list))
+            os.environ["OSWIZ_FAST_PREVIEW"] = "1"
+            lib.picker(Mock(), self.root)
+            actions = {c.kwargs.get("text"): c.kwargs["command"] for c in tk.ttk.Button.call_args_list}
+            variables = {c.kwargs["text"]: c.kwargs["variable"] for c in tk.ttk.Checkbutton.call_args_list}
+            gpu = next(v for k, v in variables.items() if "WSL2 GPU" in k)
+            buttons = next(v for k, v in variables.items() if "Mac button" in k)
+            self.assertFalse(gpu.get())
+            preview = actions["Preview Windows apps"]
+            both = actions["Windows + Mac apps…"]
+            desktop = actions["ShellWiz · Windows on demand"]
+            launch.return_value.poll.return_value = launch.return_value.returncode = 0
+            tk.messagebox.askyesno.return_value = False
+            gpu.get.return_value = True
+            both()
+            connect.assert_not_called()
+            launch.assert_not_called()
+            self.assertEqual(tk.messagebox.askyesno.call_args.args[1], lib.ON_DEMAND_NOTICE)
+            self.assertEqual(tk.messagebox.askyesno.call_args.kwargs["default"], "no")
+            tk.messagebox.askyesno.return_value = True
+            connect.return_value = None
+            both()
+            fast = dict(on_demand=True, fast=True)
+            connect.assert_called_once_with(tk.Toplevel.return_value,
+                lib.preview_command(self.root, self.key, mac=True, **fast), apps=True, buttons=False)
+            launch.assert_not_called()
+            preview()
+            launch.assert_called_once_with(lib.preview_command(self.root, self.key, **fast))
+            ready = self.root / ("Ready-Preview-" + self.key + "-" + "d"*64)
+            lib.setup_state._mkdir(ready)
+            lib.setup_state._write(ready / "state.json", b"fixture")
+            tk.messagebox.askyesno.reset_mock()
+            for action in (preview, desktop):
+                action()
+                launch.assert_called_with(lib.preview_command(self.root, self.key, warm=True, **fast))
+            buttons.get.return_value = True
+            both()
+            connect.assert_called_with(tk.Toplevel.return_value,
+                lib.preview_command(self.root, self.key, mac=True, warm=True, **fast), apps=True, buttons=True)
+            buttons.set.assert_called_with(False)
+            tk.messagebox.askyesno.assert_not_called()
+            gpu.get.return_value = False
+            preview()
+            launch.assert_called_with(lib.preview_command(self.root, self.key))
+            desktop()
+            launch.assert_called_with(lib.preview_command(self.root, self.key, on_demand=True))
+            tk.messagebox.showerror.assert_not_called()
+
+    def test_auto_warm_only_uses_exact_private_ready_marker(self):
+        self.register()
+        options = dict(on_demand=True, fast=True, auto_warm=True)
+        ready = self.root / ("Ready-Preview-" + self.key + "-" + "d"*64)
+        for name in (f"Ready-Preview-{self.key}", f"Ready-Preview-{self.key}-" + "e"*64,
+                     "Ready-Preview-" + "f"*64 + "-" + "d"*64):
+            lib.setup_state._mkdir(self.root / name)
+            lib.setup_state._write(self.root / name / "state.json", b"fixture")
+        lib.setup_state._mkdir(ready)
+        self.assertIn("--prepare", lib.preview_command(self.root, self.key, **options))
+        marker = ready / "state.json"
+        lib.setup_state._write(marker, b"fixture")
+        with patch.object(lib.setup_state, "_private", side_effect=lambda path, directory: path != marker):
+            with self.assertRaisesRegex(ValueError, "private"):
+                lib.preview_command(self.root, self.key, **options)
+        self.assertIn(str(ready), lib.preview_command(self.root, self.key, **options))
 
     def test_saved_disk_and_tools_do_not_require_installer(self):
         item = self.register()
