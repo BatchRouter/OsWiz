@@ -16,6 +16,30 @@ Do not connect a job runner, a personal session or an unattended recording
 source. Keep the sender and the receiver private. Review the
 [terms for the release](https://www.apple.com/legal/sla/) and intended use.
 
+### Linux QEMU source
+
+For an isolated test guest you own, the optional sender can supply the
+left side of the pipe. It needs a dedicated local QMP Unix socket in a
+private directory (mode 0700) owned by the same regular Linux user as
+QEMU. Use a separate lab instance with its own socket. Never forward a
+monitor socket or expose it to another machine. A monitor has full VM
+control, even though this sender issues only [capability negotiation](https://www.qemu.org/docs/master/interop/qmp-spec.html)
+and [screendump](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html#command-QMP.screendump).
+The sender needs the same filesystem namespace as QEMU and enough free
+space in `/dev/shm` for one temporary image. Run it from the checkout root
+on the Linux host and pipe stdout directly to the trusted receiver.
+
+```sh
+python3 -IB media/macos/qemu_display.py --socket "$PRIVATE_MONITOR" --share-display --frames 60 --interval 2
+```
+
+The command refuses terminals, regular output files and network sockets.
+For a local Windows and WSL lab, start this command via `wsl.exe` on
+the left of a Command Prompt pipe. Do not mix diagnostics with the binary
+output. Approve only a lab display whose entire contents may be shared.
+No guest is started, stopped or signed in by this tool. Closing the pipe
+ends viewing. The frame limit bounds capture count, not elapsed time.
+
 The adapter opens a diskless KernelWiz VM with the trusted desktop CD,
 checks its hash and waits for ShellWiz and the Mac window viewer. It sends
 one bounded WZM1 window. It does not send input, use a network, open the
@@ -63,8 +87,15 @@ share a single slot, so choose one for each session.
 
 ```sh
 python3 -B -m unittest discover -s media/windows -p test_mac_console.py
+python3 -B -m unittest discover -s media/macos -p test_qemu_display.py
 ```
 
-The tests use generated pixels and a simulated transport. The console
-does not prove an Intel or Apple silicon guest can boot on a particular
-host. Keep Apple's restore checks separate.
+The unit tests use generated pixels and a simulated transport. A second,
+live check used a diskless QEMU 8.2.2 guest under WSL as the source.
+It booted KernelWiz and Linux with a read-only OsWiz CD and no network
+adapter. The Windows receiver ran another diskless OsWiz desktop.
+The viewer acknowledged ten different frames from 27 captures, including
+firmware, a resolution change and the ShellWiz taskbar. Viewing ended
+while the source was still running. The window title identifies the Mac
+channel, not the operating system inside it. A macOS boot and app capture
+remain separate checks.
