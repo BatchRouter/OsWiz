@@ -46,19 +46,30 @@ static void key(Display *d, uint8_t byte) {
 
 static int poll_input(Display *d) {
     static unsigned buttons;
+    static int last_x = -1, last_y = -1;
     int changed = 0;
     for (int i = 0; i < 32; ++i) {
         uint32_t v = inl(INPUT);
         if (!v) break;
         changed = 1;
         if (v >> 31) {
-            XTestFakeMotionEvent(d, 0, v & 4095, (v >> 12) & 4095, 0);
+            int x = v & 4095, y = (v >> 12) & 4095;
+            // Button-only SYN_REPORTs carry coordinates too. Do not send
+            // another motion through the X server ahead of each edge.
+            if ((x != last_x || y != last_y) && XTestFakeMotionEvent(d, 0, x, y, 0)) {
+                last_x = x;
+                last_y = y;
+            }
             unsigned next = (v >> 24) & 3;
             for (int b = 0; b < 2; ++b)
                 if ((buttons ^ next) & (1u << b))
                     XTestFakeButtonEvent(d, b ? 3 : 1, (next >> b) & 1, 0);
             buttons = next;
-        } else if (v >> 30) key(d, (uint8_t)v);
+        } else if (v >> 30) {
+            key(d, (uint8_t)v);
+            // Keyboard shortcuts can warp the pointer or change focus.
+            last_x = last_y = -1;
+        }
     }
     if (changed) XFlush(d);
     return changed;
@@ -203,6 +214,9 @@ int main(void) {
                 return 1;
             }
             if (version == V1) cursor(d, pixels);
+            // Service edges queued during XGetImage before the synchronous
+            // monitor copy. Damage tracks subsequent paints independently.
+            if (damage) poll_input(d);
             send_page(FRAME, pixels);
             // A capture can itself take hundreds of milliseconds under TCG.
             // Always leave a gap for input and for the apps to make progress.

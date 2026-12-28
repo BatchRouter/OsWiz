@@ -6,6 +6,9 @@ pub mod bootfs;
 pub mod bootstage;
 #[cfg(any(feature = "svm-media", test))]
 pub mod cursor;
+#[cfg(test)]
+#[path = "monitor/bridge/rows.rs"]
+mod dirty_rows;
 pub mod efi;
 pub mod eltorito;
 pub mod events;

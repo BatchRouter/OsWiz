@@ -3,6 +3,7 @@
 use super::*;
 use crate::devices::{self, Event};
 use kernelwiz::cursor::{HEIGHT as H, MAX_PIXELS, Shape, WIDTH as W};
+mod rows;
 const PAGE: usize = 4096;
 const MASK: u64 = 0x000f_ffff_ffff_f000;
 
@@ -80,19 +81,22 @@ impl Screen {
         // shadow occurs during the copy. A frame spans exactly 810 pages.
         let bytes =
             unsafe { slice::from_raw_parts_mut(self.shadow.as_mut_ptr().cast::<u8>(), W * H * 4) };
-        let mut top = H;
-        let mut bottom = 0;
+        let mut dirty = rows::DirtyRows::<H>::new();
         for (i, dst) in bytes.as_chunks_mut::<PAGE>().0.iter_mut().enumerate() {
             let p = translate(ram, cr3, va + i * PAGE, false)?;
             let src = ram.get(p..p + PAGE)?;
             if self.frames == 0 || src != dst {
                 dst.copy_from_slice(src);
-                top = top.min(i * PAGE / (4 * W));
-                bottom = ((i + 1) * PAGE).div_ceil(4 * W);
+                dirty.mark(i * PAGE, PAGE, 4 * W);
             }
         }
-        if top < bottom {
-            devices::present(self.shadow, 0, top, W, bottom - top);
+        let cursor = self.shape.and_then(|s| s.clip(self.x, self.y));
+        let mut repaint = false;
+        for rows in dirty.runs() {
+            devices::present(self.shadow, 0, rows.start, W, rows.len());
+            repaint |= cursor.is_some_and(|a| a.y < rows.end && a.y + a.h > rows.start);
+        }
+        if repaint {
             self.draw_cursor();
         }
         self.frames += 1;
@@ -145,10 +149,14 @@ impl Screen {
     }
 
     fn pointer(&mut self, x: i32, y: i32, l: bool, r: bool) -> u32 {
-        self.erase_cursor();
-        self.x = x.clamp(0, W as i32 - 1);
-        self.y = y.clamp(0, H as i32 - 1);
-        self.draw_cursor();
+        let x = x.clamp(0, W as i32 - 1);
+        let y = y.clamp(0, H as i32 - 1);
+        if (x, y) != (self.x, self.y) {
+            self.erase_cursor();
+            self.x = x;
+            self.y = y;
+            self.draw_cursor();
+        }
         0x80000000
             | self.x as u32
             | ((self.y as u32) << 12)
