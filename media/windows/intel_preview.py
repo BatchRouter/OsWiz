@@ -1,0 +1,212 @@
+"""Diskless Intel EFI disc test in ShellWiz, optionally alongside Tiny11 Setup."""
+import argparse
+from contextlib import contextmanager, nullcontext
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+import zlib
+
+import whpx
+import mac_console
+import setup_host
+import setup_state
+from integration.macwindows import bridge
+from refresh import layout
+
+
+def arguments(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--iso", type=Path, required=True)
+    parser.add_argument("--ovmf", type=Path, required=True)
+    for name in ("iso", "dvd", "intel"):
+        parser.add_argument("--" + name + "-sha256", required=True)
+    parser.add_argument("--with-windows", action="store_true",
+                        help="Also boot the read-only Tiny11 DVD and show SetupWiz")
+    return parser.parse_args(argv)
+
+
+def media(cd, args):
+    layout(cd.meta, False)
+    whpx.verified_desktop(cd, args)
+    intel = cd.intel(args.intel_sha256)
+    windows, answer, opts = cd.windows(args.dvd_sha256)
+    if answer is not None or opts.get("profile") != "tiny11":
+        raise ValueError("Select an Intel EFI test build with a verified Tiny11 DVD")
+    cd.unchanged()
+    return intel, windows
+
+
+def disc_command(qemu, outer, region, *, compact=False):
+    # No disk, network, boot arguments, identity material or firmware from the ISO.
+    # QEMU opens just this read-only raw extent without auto-detecting its format.
+    cmd = whpx.machine(qemu)
+    if compact:
+        cmd[cmd.index("-m") + 1] = "2048"
+        cmd[cmd.index("-smp") + 1] = "2"
+    return cmd + whpx.optical(outer, region.start, region.length) + [
+        "-boot", "order=d,strict=on", "-display", "none"]
+
+
+@contextmanager
+def guest(qemu, cd, folder, flash, name, region, *, compact=False):
+    folder.mkdir(mode=0o700)
+    split = whpx.uefi.READER_FIRMWARE[0][1]
+    (folder / "vars.fd").write_bytes(flash[:split])
+    (folder / "code.fd").write_bytes(flash[split:])
+    command = disc_command(qemu, cd.path, region, compact=compact)
+    cd.unchanged()
+    with whpx.process(command, folder, folder / "unused.log", name) as (session, timer):
+        cd.unchanged()
+        timer.cancel()
+        print(f"Booting {name} via WHPX from read-only offset {region.start}, "
+              f"{region.length} bytes. No installation disk.", flush=True)
+        yield session
+
+
+def png(width, height, pixels):
+    """Encode the bounded BGRA capture as RGB for SetupWiz without a graphics dependency."""
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data
+                + struct.pack(">I", zlib.crc32(tag + data)))
+
+    if not (0 < width <= 960 and 0 < height <= 576 and len(pixels) == width * height * 4):
+        raise ValueError("Invalid EFI preview dimensions")
+    rgb = bytearray(width * height * 3)
+    for channel in range(3):
+        rgb[channel::3] = pixels[2-channel::4]
+    stride = width * 3
+    image = b"".join(b"\0" + rgb[offset:offset+stride] for offset in range(0, len(rgb), stride))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(image, 1)) + chunk(b"IEND", b""))
+
+
+class Display:
+    """One bounded frame in flight. Forward pixels only, never QMP input."""
+    def __init__(self, desktop, intel, channel, path):
+        self.desktop, self.intel, self.channel = desktop, intel, channel
+        self.path, self.waiting = path, False
+        self.sequence, self.deadline, self.last = 0, 0, None
+
+    def flush(self, monitor):
+        self.tick(monitor)
+
+    def tick(self, monitor=None):
+        if self.intel.vm.poll() is not None:
+            raise RuntimeError("Intel EFI guest stopped. Check media and firmware compatibility.")
+        if self.waiting or time.monotonic() < self.deadline:
+            return
+        self.deadline = time.monotonic() + 1
+        self.intel.request("screendump", filename=str(self.path))
+        try:
+            with self.path.open("rb") as f:
+                frame = next(mac_console.frames(f), None)
+                if frame is None or f.read(1):
+                    raise ValueError("Expected one EFI display frame")
+        finally:
+            self.path.unlink(missing_ok=True)
+        if frame == self.last:
+            return
+        w, h, pixels = frame
+        self.sequence += 1
+        if monitor is not None:
+            monitor.send(b"A", png(w, h, pixels))
+            self.waiting = True
+            self.last = frame
+            return
+        # Use patches at unchanged resolution so the user can move the window
+        # locally without the next frame moving it back to its starting point.
+        op = 2 if self.last and self.last[:2] == frame[:2] else 1
+        x, y = (1152-w)//2, (668-h)//2
+        pid = os.getpid()
+        magic = b"WZE1" if self.sequence == 1 else b"WZM1"
+        packet = bridge.HEADER.pack(magic, pid, 1, self.sequence, x, y, w, h, 0, 0, w, h, op)
+        self.channel.sendall(packet + pixels)
+        bridge.wait_for(self.desktop, f"KWL_MAC_WINDOW pid={pid} id=1 seq={self.sequence} op={op} "
+                        f"x={x} y={y} width={w} height={h}", 120)
+        self.last = frame
+
+
+def show_both(qemu, cd, folder, flash, region, desktop, display):
+    with setup_host.cable(folder / "windows.sock") as pipe:
+        # Auto-start only a diskless preview. Even a compromised desktop
+        # cannot request persistence, a profile or access to the other guest.
+        pipe.sendall(b"OWS1\x82")
+        request = setup_host.request(pipe, desktop)
+        if request is None:
+            return
+        if json.loads(request) != {"mode": "preview"}:
+            raise ValueError("Expected a read-only SetupWiz preview")
+        monitor = setup_host.Monitor(None, pipe)
+        monitor.report(1, "Verified both optical images")
+        monitor.report(2, "Intel EFI disc booting without a disk")
+        options = SimpleNamespace(control=False, check_profile=False, resume=False, evidence=None,
+                                  intel_preview=True)
+        with guest(qemu, cd, folder / "windows", flash, "Tiny11 DVD", region) as windows:
+            monitor.report(3, "Windows DVD booting without a disk")
+            setup_host.watch(options, monitor, desktop, windows, folder, display, False)
+
+
+def run(args):
+    if sys.platform != "win32":
+        raise ValueError("The local Intel EFI test requires Windows with WHPX")
+    qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64.exe"))
+    if not qemu:
+        raise ValueError("Select a QEMU installation with WHPX")
+    qemu = str(Path(qemu).absolute())
+    with whpx.Disc(args.iso) as cd, tempfile.TemporaryDirectory(prefix="ow-efi-") as tmp:
+        intel, windows = media(cd, args)
+        flash = whpx.uefi.firmware(args.ovmf, reader="preview")
+        folder = Path(tmp) / "vm"
+        setup_state._mkdir(folder)
+        if not setup_state._private(folder, True) or len(str(folder / "windows.sock").encode()) >= 108:
+            raise ValueError("Use a short, private local temporary directory")
+        link = Path("windows.sock") if args.with_windows else None
+        mac_link = None if args.with_windows else Path("macos.sock")
+        command = whpx.boot.machine(qemu, cd.path, link, mac_link=mac_link, mac_apps=bool(mac_link))
+        command[command.index("-serial") + 1] = "file:desktop.log"
+        with whpx.process(command, folder, folder / "desktop.log", "desktop") as (desktop, timer):
+            marker = "KWL_CONSOLE_OPEN windows" if args.with_windows else "KWL_MAC_VIEWER_WZM1"
+            bridge.wait_for(desktop, marker, 450)
+            text = bridge.wait_for(desktop, "KWL_DESKTOP_DONE", 120)
+            whpx.boot.verify(text.splitlines())
+            if mac_link:
+                bridge.wait_for(desktop, "KWL_CONSOLE_OPEN macos", 60)
+            timer.cancel()
+            connection = setup_host.cable(folder / mac_link) if mac_link else nullcontext()
+            with connection as channel, guest(
+                    qemu, cd, folder / "intel", flash, "Intel EFI disc", intel,
+                    compact=args.with_windows) as vm:
+                if channel:
+                    channel.settimeout(120)
+                display = Display(desktop, vm, channel, folder / "intel.ppm")
+                print("This is an EFI console test. Firmware alone does not confirm macOS boot.\n"
+                      "Close the outer OsWiz window to stop the diskless test.", flush=True)
+                try:
+                    if args.with_windows:
+                        show_both(qemu, cd, folder, flash, windows, desktop, display)
+                    else:
+                        while desktop.vm.poll() is None:
+                            display.tick()
+                            time.sleep(.2)
+                except (OSError, EOFError, RuntimeError, subprocess.SubprocessError):
+                    if desktop.vm.poll() != 0:
+                        raise
+                if desktop.vm.poll() not in (0, None):
+                    raise RuntimeError("The OsWiz desktop exited unexpectedly")
+                cd.unchanged()
+            if args.with_windows:
+                setup_host.wait_shell(desktop)
+
+
+if __name__ == "__main__":
+    try:
+        run(arguments())
+    except (OSError, ValueError, EOFError, RuntimeError, subprocess.SubprocessError) as error:
+        sys.exit(f"Intel EFI preview stopped. {error}")

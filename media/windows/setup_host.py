@@ -228,6 +228,10 @@ def request_frame(windows, frame):
 
 def watch(args, monitor, desktop, windows, folder, feed, saved, *, first_boot=False, deployment=None,
           check_app_panel=False):
+    dual = getattr(args, "intel_preview", False)
+    if dual and (saved or not feed or deployment or args.control or args.resume or args.check_profile
+                 or first_boot or check_app_panel or args.evidence or getattr(args, "inside_oswiz", False)):
+        raise ValueError("A local second display requires a read-only diskless preview")
     if check_app_panel and (saved or args.resume or args.control or deployment or first_boot):
         raise ValueError("The panel check requires a diskless, read-only setup diagnostic")
     pipe = monitor.stream
@@ -235,7 +239,7 @@ def watch(args, monitor, desktop, windows, folder, feed, saved, *, first_boot=Fa
     start = time.monotonic()
     key_at = start + 1
     capture_at = start + 1
-    waiting = confirmed = tab_sent = False
+    waiting = confirmed = tab_sent = secondary_ready = False
     app_session = getattr(args, "inside_oswiz", False)
     # The offline app picker has no Windows console. Avoid encoding and
     # transferring a hidden desktop, including while the user is typing.
@@ -317,11 +321,17 @@ def watch(args, monitor, desktop, windows, folder, feed, saved, *, first_boot=Fa
                         draining = False
                         continue
                     if not confirmed:
-                        monitor.report(4, "Windows connected. Open controls to handle prompts." if args.control
-                                       else "Windows display connected. This preview is read-only.")
+                        if dual and secondary_ready:
+                            monitor.report(4, "Both displays connected. This preview is read-only.")
+                        elif not dual:
+                            monitor.report(4, "Windows connected. Open controls to handle prompts." if args.control
+                                           else "Windows display connected. This preview is read-only.")
                         confirmed = True
-                elif event == b"a" and feed:
+                elif event == b"a" and feed and feed.waiting:
                     feed.waiting = False
+                    if dual and confirmed and not secondary_ready:
+                        monitor.report(4, "Both displays connected. This preview is read-only.")
+                    secondary_ready = True
                 elif isinstance(event, list) and deployment and not confirmed:
                     continue
                 elif isinstance(event, list) and confirmed:

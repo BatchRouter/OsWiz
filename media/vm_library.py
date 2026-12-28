@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 from disc import Disc, unique
+from macos.intel_media import INTEL
 from refresh import layout, settings, MAC, WINDOWS
 from windows import setup_state
 
@@ -53,6 +54,7 @@ class Build:
     iso: str
     dvd: str
     ipsw: str | None
+    intel: str | None = None
 
     def __post_init__(self):
         if not isinstance(self.image, str) or local(Path(self.image)).suffix.lower() != ".iso":
@@ -62,6 +64,8 @@ class Build:
                 raise ValueError("Noncanonical digest")
         if self.ipsw is not None and digest(self.ipsw) != self.ipsw:
             raise ValueError("Invalid restore digest")
+        if self.intel is not None and (self.ipsw is not None or digest(self.intel) != self.intel):
+            raise ValueError("Invalid or conflicting Intel disc digest")
 
     def state(self, root):
         return root / ("VM-" + self.iso)
@@ -77,18 +81,30 @@ class Build:
 
     def label(self):
         return f"{Path(self.image).name}    {self.iso[:12]}    " + (
-            "Tiny11 + macOS restore" if self.ipsw else "Tiny11")
+            "Tiny11 + Intel EFI test" if self.intel else "Tiny11 + macOS restore" if self.ipsw else "Tiny11")
 
 
 def read(root, key):
-    record = library(root) / (digest(key) + ".json")
+    root = library(root)
+    key = digest(key)
+    # Older pickers only enumerate <digest>.json and reject unknown fields.
+    # Keep new profiles out of their index without splitting VM disk identities.
+    record = root / (key + ".json")
+    intel = root / (key + ".intel.json")
+    if os.path.lexists(intel):
+        if os.path.lexists(record):
+            raise ValueError("Ambiguous VM library entries")
+        record = intel
     size = record.lstat().st_size
     if not 0 < size <= MAX_RECORD:
         raise ValueError("Unexpected build record size")
     setup_state._check(record, size)
     with record.open("rb") as source:
         data = json.loads(source.read(MAX_RECORD + 1), object_pairs_hook=unique)
-    if not isinstance(data, dict) or set(data) != {"image", "iso", "dvd", "ipsw"}:
+    fields = {"image", "iso", "dvd", "ipsw"}
+    if record == intel:
+        fields.add("intel")
+    if not isinstance(data, dict) or set(data) != fields or (record == intel and data["intel"] is None):
         raise ValueError("Invalid build record")
     build = Build(**data)
     if build.iso != digest(key):
@@ -99,8 +115,8 @@ def read(root, key):
 def entries(root):
     if not os.path.lexists(local(root)):
         return []
-    records = [path for path in library(root).iterdir() if re.fullmatch("[0-9a-f]{64}[.]json", path.name)]
-    return [read(root, path.stem) for path in sorted(records, key=lambda p: p.lstat().st_mtime_ns, reverse=True)]
+    records = [path for path in library(root).iterdir() if re.fullmatch("[0-9a-f]{64}([.]intel)?[.]json", path.name)]
+    return [read(root, path.name[:64]) for path in sorted(records, key=lambda p: p.lstat().st_mtime_ns, reverse=True)]
 
 
 def record_product(root, image, expected, *, verified_manifest=None):
@@ -120,10 +136,17 @@ def record_product(root, image, expected, *, verified_manifest=None):
             raise ValueError("Automatic deployment requires the reviewed English Tiny11 profile")
         dvd = cd.section(WINDOWS[0])[1]
         ipsw = cd.section(MAC)[1] if MAC in cd.meta["files"] else None
+        intel = cd.section(INTEL)[1] if INTEL in cd.meta["files"] else None
         cd.unchanged()
-    build = Build(str(image), expected, dvd, ipsw)
-    target = library(root, create=True) / (build.iso + ".json")
-    payload = (json.dumps(asdict(build), sort_keys=True) + "\n").encode()
+    build = Build(str(image), expected, dvd, ipsw, intel)
+    suffix, other = (".intel.json", ".json") if intel else (".json", ".intel.json")
+    target = library(root, create=True) / (build.iso + suffix)
+    if os.path.lexists(root / (build.iso + other)):
+        raise ValueError("Conflicting VM library profile")
+    fields = asdict(build)
+    if intel is None:
+        del fields["intel"]  # Keep older kits compatible with the original profiles.
+    payload = (json.dumps(fields, sort_keys=True) + "\n").encode()
     if len(payload) > MAX_RECORD:
         raise ValueError("Build path is too long")
     if os.path.lexists(target):
@@ -250,6 +273,16 @@ def command(root, key, *, apps=False, mac=False, mac_console=False, temporary=Fa
     return args
 
 
+def intel_command(root, key, *, windows=False):
+    build = read(root, key)
+    if not build.intel:
+        raise ValueError("Select a build containing an Intel EFI ISO")
+    args = [sys.executable, "-B", "-u", str(KIT / "media/windows/intel_preview.py"),
+            "--iso", preview_source(build), "--iso-sha256", build.iso, "--dvd-sha256", build.dvd,
+            "--intel-sha256", build.intel, "--ovmf", str(KIT / "firmware")]
+    return args + (["--with-windows"] if windows else [])
+
+
 def mac_only_command():
     return [sys.executable, "-B", "-u", str(KIT / "media/windows/mac_apps.py"),
             "--iso", str(KIT / "OsWiz.iso"), "--iso-sha256", kit_pin("BASE"),
@@ -329,6 +362,13 @@ def picker(parent, root, preferred=None):
     preview_button.pack(side="left")
     preview_both = ttk.Button(preview_row, text="Windows + Mac apps…", command=lambda: start(preview=True, mac=True))
     preview_both.pack(side="left", padx=8)
+    intel_row = ttk.Frame(box)
+    intel_row.grid(sticky="w", pady=(8, 0))
+    intel_actions = []
+    for label, both in (("Test Intel ISO", False), ("Test both discs", True)):
+        action = ttk.Button(intel_row, text=label, command=lambda both=both: start(intel=True, both=both))
+        action.pack(side="left", padx=(0, 8))
+        intel_actions.append(action)
     ttk.Label(box, text="Both previews discard Windows changes. Mac windows open view only by default.").grid(
         sticky="w", pady=(6, 0))
     mac_buttons = tk.BooleanVar(master=window, value=False)
@@ -348,12 +388,20 @@ def picker(parent, root, preferred=None):
     overlay.grid(sticky="w", pady=(0, 12))
     buttons = ttk.Frame(box)
     buttons.grid(sticky="e")
-    def start(apps=False, mac=False, preview=False):
+    def start(apps=False, mac=False, preview=False, intel=False, both=False):
         build = builds[menu.current()]
         request = mac and (apps or preview) and mac_buttons.get()
         mac_buttons.set(False)
         try:
-            if preview:
+            if intel:
+                cmd = intel_command(root, build.iso, windows=both)
+                message = ("Boot the Intel EFI disc and Tiny11 DVD" if both else "Boot the Intel EFI disc")
+                if not messagebox.askyesno("Diskless boot test", message + " in offline test VMs?\n\n"
+                        "Only use media you trust. No installation disk or networking is attached. "
+                        "The display is read only. EFI startup does not establish macOS compatibility.",
+                        parent=window, default="no"):
+                    return
+            elif preview:
                 cmd = preview_command(root, build.iso, mac=mac)
                 if "--prepare" in cmd and not messagebox.askyesno(
                         "Preview Windows apps", PREVIEW_NOTICE, parent=window, default="no"):
@@ -373,12 +421,15 @@ def picker(parent, root, preferred=None):
         boot.state(["disabled"])
         preview_button.state(["disabled"])
         preview_both.state(["disabled"])
+        for item in intel_actions:
+            item.state(["disabled"])
         allow.state(["disabled"])
         link.state(["disabled"])
         apps_button.state(["disabled"])
         include.state(["disabled"])
         overlay.state(["disabled"])
-        details.set("Starting an offline Windows preview. Keep the terminal open. First launch can take several minutes."
+        details.set("Starting the diskless test. Close the OsWiz VM window to stop all test guests." if intel else
+                    "Starting an offline Windows preview. Keep the terminal open. First launch can take several minutes."
                     if preview else "The launcher is checking the image. Keep the terminal open. Setup runs in the VM.")
         def poll():
             if vm.poll() is None:
@@ -402,6 +453,12 @@ def picker(parent, root, preferred=None):
         allow.state(["!disabled"])
         preview_button.state(["!disabled"])
         preview_both.state(["!disabled"])
+        if build.intel:
+            intel_row.grid()
+            for item in intel_actions:
+                item.state(["!disabled"])
+        else:
+            intel_row.grid_remove()
         try:
             saved = build.saved(root)
         except (ValueError, OSError) as exc:
@@ -424,6 +481,8 @@ def picker(parent, root, preferred=None):
                 if saved else "Review settings inside SetupWiz. Only an explicit install creates a new 64 GiB sparse VM disk.")
         if build.ipsw:
             mode += " The Mac restore image needs a separate Apple silicon host."
+        elif build.intel:
+            mode += " Test Intel ISO and Test both discs boot read-only media. No macOS install is performed."
         details.set(f"{build.image}\n\n{mode}\n\nVM folder   {build.state(root)}")
     menu.bind("<<ComboboxSelected>>", select)
     select()
@@ -435,6 +494,8 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--register", type=Path)
     mode.add_argument("--list", action="store_true")
+    mode.add_argument("--test-intel", metavar="BUILD_SHA256", help="Read-only boot of an embedded Intel EFI disc")
+    parser.add_argument("--with-windows", action="store_true", help="Also boot the Tiny11 DVD with --test-intel")
     mode.add_argument("--boot", metavar="BUILD_SHA256")
     mode.add_argument("--apps", metavar="BUILD_SHA256")
     mode.add_argument("--preview-apps", metavar="BUILD_SHA256",
@@ -455,11 +516,15 @@ def main():
             raise ValueError("Temporary overlays require --apps")
         if args.mac and not (args.boot or args.apps or args.preview_apps):
             raise ValueError("Mac input requires an explicit VM launch")
+        if args.with_windows and not args.test_intel:
+            raise ValueError("--with-windows requires --test-intel")
         if args.register:
             print(record_product(args.library, args.register, args.iso_sha256).iso)
         elif args.list:
             for item in entries(args.library):
                 print(item.iso, "saved" if item.saved(args.library) else "new", item.image)
+        elif args.test_intel is not None:
+            sys.exit(subprocess.call(intel_command(args.library, args.test_intel, windows=args.with_windows)))
         elif args.preview_apps is not None:
             sys.exit(subprocess.call(preview_command(args.library, args.preview_apps, mac=args.mac)))
         else:

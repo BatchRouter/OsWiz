@@ -9,7 +9,10 @@ import unittest
 from unittest.mock import patch
 
 from disc import Archive, Disc, Extent
+from macos.intel_media import INTEL
+from macos.test_intel_media import fixture
 from pack_windows import assemble, transfer, native_layout, MAC, WINDOWS
+from refresh import BOOT
 
 
 class NativePackingTests(unittest.TestCase):
@@ -25,11 +28,73 @@ class NativePackingTests(unittest.TestCase):
         image.add_fp(BytesIO(bytes(8192)), 8192, iso_path="/BOOT/GRUB/BIOS.IMG;1", rr_name="bios.img")
         image.add_eltorito("/BOOT/GRUB/BIOS.IMG;1", boot_info_table=boot_table)
         meta = {"format": 1, "profile": "ShellWiz", "boot": ["GRUB BIOS", "KernelWiz", "Linux"], "files": {}}
+        for key in BOOT:
+            data = key.encode()
+            image.add_fp(BytesIO(data), len(data), iso_path="/" + key.upper() + ";1", rr_name=Path(key).name)
+            meta["files"][key] = dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
         data = json.dumps(meta).encode()
         image.add_fp(BytesIO(data), len(data), iso_path="/MANIFEST.JSON;1", rr_name="manifest.json")
         image.write(str(path))
         image.close()
         return meta
+
+    def test_native_intel_install_and_reuse(self):
+        with (tempfile.TemporaryDirectory() as folder, patch("pack_windows.subprocess.run") as wsl,
+              patch.dict("os.environ", OSWIZ_OPTICAL_LAYOUT="python"), patch("pack_windows.verify") as verify):
+            root = Path(folder)
+            base, dvd, intel = root / "base.iso", root / "tiny.iso", root / "intel.iso"
+            self.desktop(base)
+            dvd.write_bytes(b"d" * 2048)
+            verify.return_value = dict(bytes=2048, iso_sha256=hashlib.sha256(dvd.read_bytes()).hexdigest(),
+                                       locale="en-US", warnings=[])
+            payload = fixture()
+            intel.write_bytes(payload)
+            digest = hashlib.sha256(payload).hexdigest()
+            args = Namespace(base_iso=base, base_sha256=hashlib.sha256(base.read_bytes()).hexdigest(),
+                             tiny11_iso=dvd, tiny11_report=root / "report.json", source=None, source_sha256=None,
+                             macos_image=None, macos_sha256=None, output=root / "new.iso", require_all=True)
+            with self.assertRaisesRegex(ValueError, "required"):
+                assemble(args)
+            args.intel_iso, args.intel_sha256 = intel, "0" * 64
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                assemble(args)
+            self.assertFalse(args.output.exists())
+            args.intel_sha256 = digest.upper()
+            first = assemble(args)
+            args.source, args.source_sha256 = args.output, first
+            args.intel_iso, args.intel_sha256 = None, None
+            args.output = root / "reused.iso"
+            with patch.dict("os.environ", OSWIZ_OPTICAL_LAYOUT="wsl"), self.assertRaisesRegex(ValueError, "python"):
+                assemble(args)
+            second = assemble(args)
+            for path, sha in ((args.source, first), (args.output, second)):
+                self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), sha)
+                with Disc(path) as product:
+                    self.assertEqual(product.meta["macos"], dict(profile="intel-efi", bytes=len(payload), sha256=digest))
+                    self.assertNotIn(MAC, product.meta["files"])
+                    self.assertEqual(product.read(product.verify(INTEL), len(payload)), payload)
+                    self.assertEqual(product.intel(digest).length, len(payload))
+                    with self.assertRaises(ValueError):
+                        product.intel("0" * 64)
+                    product.meta["files"][MAC] = product.meta["files"][INTEL]
+                    with self.assertRaises(ValueError):
+                        product.intel(digest)
+            wsl.assert_not_called()
+
+    def test_intel_requires_one_pinned_source_and_native_layout(self):
+        with (tempfile.TemporaryDirectory() as folder, patch("pack_windows.Disc") as disc,
+              patch.dict("os.environ", OSWIZ_OPTICAL_LAYOUT="wsl")):
+            iso, sha = Path(folder) / "input.iso", "c" * 64
+            for source, ipsw, intel, pin in [(iso, None, iso, sha), (None, iso, iso, sha),
+                                            (None, None, iso, None), (None, None, None, sha)]:
+                args = Namespace(output=iso.with_name("new.iso"), source=source, source_sha256=source and sha,
+                                 macos_image=ipsw, macos_sha256=ipsw and sha, intel_iso=intel, intel_sha256=pin)
+                with self.assertRaisesRegex(ValueError, "one optional"):
+                    assemble(args)
+            with self.assertRaisesRegex(ValueError, "python"):
+                assemble(Namespace(output=iso.with_name("new.iso"), source=None, source_sha256=None,
+                                   macos_image=None, macos_sha256=None, intel_iso=iso, intel_sha256=sha))
+            disc.assert_not_called()
 
     def test_native_bios_assembly_without_wsl(self):
         with tempfile.TemporaryDirectory() as folder, patch("pack_windows.subprocess.run") as wsl:

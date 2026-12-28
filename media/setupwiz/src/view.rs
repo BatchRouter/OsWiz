@@ -272,8 +272,14 @@ impl Setup {
                 item("Time zone", ZONES[self.zone].0);
             }
             item(
-                "macOS",
-                if self.mac_feed {
+                if self.intel_preview {
+                    "Intel EFI"
+                } else {
+                    "macOS"
+                },
+                if self.intel_preview {
+                    "Read-only EFI boot test with no installation disk"
+                } else if self.mac_feed {
                     "Waiting for an Apple silicon host to report restore progress."
                 } else if self.mac.is_some() {
                     "Monitoring the Mac host log only"
@@ -483,7 +489,9 @@ impl Setup {
             } else {
                 "Previewing OsWiz"
             },
-            if locked && !self.resume {
+            if self.intel_preview {
+                "Both discs are read-only. You can watch them boot without installing either system."
+            } else if locked && !self.resume {
                 "Setup is automatic. Windows controls will appear when the new disk boots."
             } else {
                 "Watch the virtual machines start. You can continue to ShellWiz when you finish."
@@ -501,15 +509,27 @@ impl Setup {
                     .show(col, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            ui.label(
-                                text(if win { "Windows 11" } else { "macOS" }, 16., INK).strong(),
-                            );
+                            let title = if win {
+                                "Windows 11"
+                            } else if self.intel_preview {
+                                "Intel EFI"
+                            } else {
+                                "macOS"
+                            };
+                            ui.label(text(title, 16., INK).strong());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let tag = if win && live {
+                                let active = if win {
+                                    live
+                                } else {
+                                    self.intel_preview
+                                        && self.runner.is_some()
+                                        && self.mac_texture.is_some()
+                                };
+                                let tag = if active {
                                     "Live"
-                                } else if win && self.runner.is_none() {
+                                } else if (win || self.intel_preview) && self.runner.is_none() {
                                     "Stopped"
-                                } else if win {
+                                } else if win || self.intel_preview {
                                     "Waiting"
                                 } else if self.mac_texture.is_some() {
                                     "Restore video"
@@ -523,7 +543,7 @@ impl Setup {
                                 ui.label(text(
                                     tag,
                                     13.,
-                                    if win && live {
+                                    if active {
                                         Color32::from_rgb(0, 123, 88)
                                     } else {
                                         SUB
@@ -552,13 +572,15 @@ impl Setup {
                                 WHITE,
                             );
                         } else {
-                            let (a, b) = if win && self.runner.is_none() {
+                            let (a, b) = if (win || self.intel_preview) && self.runner.is_none() {
                                 ("Session closed", "Go back to review your settings".into())
                             } else if win {
                                 (
                                     "Waiting for video",
                                     "Starting the local virtual machines".into(),
                                 )
+                            } else if self.intel_preview {
+                                ("Waiting for video", "Starting the Intel EFI disc".into())
                             } else if let Some(mac) = &self.mac {
                                 (
                                     mac.status,

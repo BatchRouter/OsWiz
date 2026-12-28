@@ -13,8 +13,9 @@ import tempfile
 
 from builder import translate, WSL
 from disc import Archive, Disc, SECTOR
+from macos import intel_media
 from macos.macmedia import inspect
-from refresh import layout, settings, pin, MAC, WINDOWS, replace_windows, inspect_product
+from refresh import layout, settings, pin, MAC, WINDOWS, mac_path, replace_windows, inspect_product
 from windows.slim.tiny11 import verify
 
 
@@ -48,14 +49,12 @@ def plan(base, source, tiny, verified, mac=None):
     if source:
         layout(source.meta, False)
         settings(source)
-        if MAC in source.meta["files"]:
-            if mac:
-                raise ValueError("Choose either an existing combined image or an IPSW")
-            meta["macos"] = copy.deepcopy(source.meta["macos"])
-            meta["files"][MAC] = copy.deepcopy(source.meta["files"][MAC])
-    if mac:
+        if mac is not None:
+            raise ValueError("Choose either an existing combined image or a Mac installer")
+        mac = copy.deepcopy(source.meta.get("macos"))
+    if mac is not None:
         meta["macos"] = mac
-        meta["files"][MAC] = {"bytes": mac["bytes"], "sha256": mac["sha256"]}
+        meta["files"][mac_path(mac)] = {"bytes": mac["bytes"], "sha256": mac["sha256"]}
     replace_windows(meta, [], tiny, verified)
     layout(meta, False)
     return meta
@@ -102,7 +101,8 @@ def native_layout(base, meta, dvd, restore, output):
             image.rm_file(iso_path="/" + entry.file_identifier().decode("ascii"))
             manifest = json.dumps(meta, indent=2).encode()
             image.add_fp(io.BytesIO(manifest), len(manifest), iso_path="/MANIFEST.JSON;1", rr_name="manifest.json")
-            for name, stream in ((WINDOWS[0], dvd), (MAC, restore)):
+            mac_name = intel_media.INTEL if intel_media.INTEL in meta["files"] else MAC
+            for name, stream in ((WINDOWS[0], dvd), (mac_name, restore)):
                 if stream is None:
                     continue
                 folder, filename = name.split("/")
@@ -132,9 +132,15 @@ def assemble(args):
     out = args.output.absolute()
     if out.exists() or out.is_symlink() or out.suffix.casefold() != ".iso" or not out.parent.is_dir():
         raise ValueError("Choose a new ISO in an existing folder")
-    if (bool(args.source) != bool(args.source_sha256) or
-            bool(args.macos_image) != bool(args.macos_sha256) or (args.source and args.macos_image)):
-        raise ValueError("Select one optional IPSW or existing image with its SHA-256")
+    intel = getattr(args, "intel_iso", None)
+    intel_sha = getattr(args, "intel_sha256", None)
+    choices = ((args.source, args.source_sha256), (args.macos_image, args.macos_sha256), (intel, intel_sha))
+    if (sum(bool(path) for path, _ in choices) > 1 or
+            any(bool(path) != bool(sha) for path, sha in choices)):
+        raise ValueError("Select one optional IPSW, Intel EFI ISO or existing image with its SHA-256")
+    native = os.environ.get("OSWIZ_OPTICAL_LAYOUT") == "python"
+    if intel and not native:
+        raise ValueError("Intel EFI media requires OSWIZ_OPTICAL_LAYOUT=python")
     with ExitStack() as stack:
         base = stack.enter_context(Disc(args.base_iso))
         pin(base, args.base_sha256)
@@ -143,29 +149,36 @@ def assemble(args):
         if args.source:
             source = stack.enter_context(Disc(args.source))
             pin(source, args.source_sha256)
+            if intel_media.INTEL in source.meta["files"] and not native:
+                raise ValueError("Intel EFI media requires OSWIZ_OPTICAL_LAYOUT=python")
         print("Checking the Tiny11 build report and DVD", flush=True)
         verified = verify(args.tiny11_iso, args.tiny11_report)
         for warning in verified["warnings"]:
             print("Builder warning", warning, flush=True)
         print("Tiny11 DVD SHA-256", verified["iso_sha256"], flush=True)
-        mac = inspect(args.macos_image, args.macos_sha256) if args.macos_image else None
+        mac = None
+        if intel:
+            mac = intel_media.inspect(intel, intel_sha)
+        elif args.macos_image:
+            mac = inspect(args.macos_image, args.macos_sha256)
         meta = plan(base, source, args.tiny11_iso, verified, mac)
-        mac_len = meta["files"].get(MAC, {}).get("bytes", 0)
+        mac_name = intel_media.INTEL if intel_media.INTEL in meta["files"] else MAC
+        mac_len = meta["files"].get(mac_name, {}).get("bytes", 0)
         if args.require_all and not mac_len:
-            raise ValueError("An Apple restore image is required")
+            raise ValueError("An Apple restore image or Intel EFI ISO is required")
         if shutil.disk_usage(out.parent).free < base.identity.st_size + mac_len + verified["bytes"] + (64 << 20):
             raise ValueError("Insufficient space for the new ISO")
         tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=out.parent)))
         (tmp / "manifest.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
         temp_image = tmp / "image.iso"
-        if os.environ.get("OSWIZ_OPTICAL_LAYOUT") == "python":
+        if native:
             print("Writing the GRUB desktop and verified installers directly on Windows", flush=True)
             with ExitStack() as inputs:
                 dvd = inputs.enter_context(args.tiny11_iso.open("rb"))
                 restore = None
                 if mac_len:
-                    restore = inputs.enter_context(Archive(source.stream, source.section(MAC)[0])
-                                                   if source else args.macos_image.open("rb"))
+                    restore = inputs.enter_context(Archive(source.stream, source.section(mac_name)[0])
+                                                   if source else (intel or args.macos_image).open("rb"))
                 native_layout(base, meta, dvd, restore, temp_image)
         else:
             wsl_layout(tmp, temp_image, base, meta, source, args, mac_len, verified)
@@ -220,6 +233,8 @@ if __name__ == "__main__":
     parser.add_argument("--source-sha256")
     parser.add_argument("--macos-image", type=Path)
     parser.add_argument("--macos-sha256")
+    parser.add_argument("--intel-iso", type=Path, help="Local Intel EFI installer ISO for the native layout")
+    parser.add_argument("--intel-sha256", help="Trusted SHA-256 of the Intel EFI installer ISO")
     parser.add_argument("--require-all", action="store_true")
     parser.add_argument("--vm-library", type=Path)
     try:

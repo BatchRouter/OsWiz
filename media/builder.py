@@ -28,6 +28,15 @@ def digest(text):
 def command(args):
     tiny11 = validate_tiny11(args, args.windows)
     chosen = [(args.base_iso, args.base_sha256, "--base-iso", "--base-sha256")]
+    intel = getattr(args, "intel_iso", None)
+    intel_hash = getattr(args, "intel_sha256", None)
+    if intel or intel_hash:
+        if args.macos or args.macos_sha256:
+            raise ValueError("Choose either an Intel EFI ISO or an Apple silicon IPSW")
+        if not (tiny11 and os.name == "nt" and os.environ.get("OSWIZ_NATIVE_PACK") == "1"
+                and os.environ.get("OSWIZ_OPTICAL_LAYOUT") == "python"):
+            raise ValueError("Intel EFI discs require the Windows native Tiny11 builder")
+        chosen.append((intel, intel_hash, "--intel-iso", "--intel-sha256"))
     for pair in ((args.windows, args.windows_sha256, "--windows-iso", "--windows-sha256"),
                  (args.macos, args.macos_sha256, "--macos-image", "--macos-sha256")):
         if pair[0] or pair[1]:
@@ -115,6 +124,10 @@ def window(args):
             if name == "output":
                 path = filedialog.asksaveasfilename(initialfile="OsWiz-Private.iso", defaultextension=".iso",
                                                      filetypes=[("ISO", "*.iso")])
+            elif name == "macos":
+                path = filedialog.askopenfilename(filetypes=[
+                    ("Apple silicon restore or Intel EFI disc", "*.ipsw *.iso"),
+                    ("Apple silicon restore", "*.ipsw"), ("Intel EFI disc", "*.iso")])
             else:
                 path = filedialog.askopenfilename(filetypes=[(label, "*." + suffix)])
             if path:
@@ -132,8 +145,8 @@ def window(args):
     else:
         field(2, "Standard Windows ISO", "windows", "iso")
         field(3, "Windows SHA-256", "windows_sha256")
-        field(4, "macOS restore IPSW", "macos", "ipsw")
-        field(5, "macOS SHA-256", "macos_sha256")
+        field(4, "Mac IPSW or Intel ISO", "macos", "ipsw")
+        field(5, "Mac image SHA-256", "macos_sha256")
         options = ttk.Frame(panel)
         options.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(14, 8))
         for label, key in (("Windows edition index", "image_index"), ("Setup language", "locale")):
@@ -144,8 +157,9 @@ def window(args):
             row=10, column=0, columnspan=3, sticky="w")
         ttk.Checkbutton(panel, text="Skip optional Windows consumer app cleanup at first setup", variable=stock).grid(
             row=11, column=0, columnspan=3, sticky="w")
-        note = ("For regular Tiny11, select its DVD and matching report. Leave the standard Windows fields "
-                "blank and setup options at their defaults. The IPSW requires a compatible Mac.")
+        note = ("For Tiny11, use its DVD and report. Leave standard Windows fields blank and options at "
+                "defaults. An IPSW needs a compatible Mac. An Intel EFI ISO supports a diskless boot "
+                "test with the native Windows Tiny11 builder. macOS compatibility is unverified.")
     field(6, "Tiny11 DVD (optional)", "tiny11_iso", "iso")
     field(7, "Tiny11 Builder report", "tiny11_report", "json")
     field(8, "New output ISO", "output", "iso")
@@ -186,6 +200,12 @@ def window(args):
                     setattr(args, key, Path(text) if text else None)
                 else:
                     setattr(args, key, text)
+            if not args.refresh:
+                # The form has one Mac slot. Clear a previous selection on retry.
+                args.intel_iso = args.intel_sha256 = None
+                if args.macos and args.macos.suffix.lower() == ".iso":
+                    args.intel_iso, args.intel_sha256 = args.macos, args.macos_sha256
+                    args.macos = args.macos_sha256 = None
             args.stock, args.require_all = stock.get(), require.get()
             argv = command(args)
             proc = subprocess.Popen(argv)
@@ -228,6 +248,8 @@ def main():
     for name in ("windows", "macos", "source"):
         parser.add_argument("--" + name, type=Path)
         parser.add_argument("--" + name + "-sha256")
+    parser.add_argument("--intel-iso", type=Path, help="Intel EFI optical image instead of a restore IPSW")
+    parser.add_argument("--intel-sha256", help="Expected SHA-256 for the Intel EFI optical image")
     parser.add_argument("--tiny11-iso", type=Path, help="Local regular Tiny11 Builder DVD instead of --windows")
     parser.add_argument("--tiny11-report", type=Path, help="Matching Tiny11 Builder job report.json")
     parser.add_argument("--output", type=Path)
@@ -239,7 +261,8 @@ def main():
     try:
         if (args.source or args.source_sha256) and not args.refresh:
             raise ValueError("Select --refresh to use an existing combined image")
-        if not args.output and not (args.windows or args.macos or args.tiny11_iso or args.tiny11_report):
+        if not args.output and not (args.windows or args.macos or args.intel_iso or args.intel_sha256
+                                    or args.tiny11_iso or args.tiny11_report):
             digest(args.base_sha256)
             window(args)
         else:

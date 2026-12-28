@@ -67,6 +67,7 @@ struct Setup {
     controlling: bool,
     check_profile: bool,
     mac_feed: bool,
+    intel_preview: bool,
     mac_texture: Option<TextureHandle>,
 }
 
@@ -130,6 +131,7 @@ impl Setup {
         }
         if !self.app_session
             && !self.mac_feed
+            && !self.intel_preview
             && self
                 .last_poll
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
@@ -153,6 +155,9 @@ impl Setup {
                     }
                 }
                 Event::Apple(meta) => {
+                    if self.intel_preview {
+                        continue;
+                    }
                     if !meta.restoring {
                         self.mac_texture = None;
                     }
@@ -162,7 +167,11 @@ impl Setup {
                     self.mac = Some(meta);
                 }
                 Event::AppleFrame(frame) => {
-                    if self.mac.as_ref().is_some_and(|m| m.restoring) {
+                    if self.intel_preview || self.mac.as_ref().is_some_and(|m| m.restoring) {
+                        if self.intel_preview && self.mac_texture.is_none() {
+                            eprintln!("KWL_SETUP_INTEL_VIDEO");
+                            self.record("Intel EFI display connected");
+                        }
                         match &mut self.mac_texture {
                             Some(texture) => texture.set(frame, TextureOptions::LINEAR),
                             None => {
@@ -210,6 +219,9 @@ impl Setup {
                 }
                 Event::End(success) => {
                     self.controlling = false;
+                    if self.intel_preview {
+                        self.mac_texture = None;
+                    }
                     self.runner = None;
                     self.texture = None;
                     if !self.error {
@@ -290,6 +302,7 @@ fn main() -> eframe::Result {
             Ok(Box::new(Setup {
                 app_session,
                 preview: flags == 159,
+                intel_preview: flags == 130,
                 linked,
                 disk: flags & (8 | 64) != 0,
                 name: if flags & 64 != 0 {

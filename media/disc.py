@@ -259,7 +259,22 @@ class Disc:
         self.unchanged()
         if "macos/restore.ipsw" in self.meta["files"]:
             self._mac_manifest(*self.section("macos/restore.ipsw"))
+        if "macos/intel.iso" in self.meta["files"]:
+            self.intel(self.section("macos/intel.iso")[1])
         return total.hexdigest()
+
+    def intel(self, expected):
+        """Validate an Intel disc inside an already pinned outer image."""
+        from macos import intel_media
+        region, sha = self.section(intel_media.INTEL)
+        if ("macos/restore.ipsw" in self.meta["files"] or not isinstance(expected, str)
+                or sha != expected.lower()):
+            raise ValueError("Expected one Intel EFI disc and its trusted SHA-256")
+        intel_media.check(self.meta.get("macos"), region.length, sha)
+        with Archive(self.stream, region) as stream:
+            intel_media.probe(stream, region.length)
+        self.unchanged()
+        return region
 
     def macos(self, expected, output=None):
         name = "macos/restore.ipsw"
@@ -339,6 +354,8 @@ def main():
                     os.link(stage, out)
             elif args.macos_sha256 is not None:
                 cd.macos(args.macos_sha256)
+            elif args.verify and "macos/intel.iso" in cd.meta["files"]:
+                cd.intel(cd.section("macos/intel.iso")[1])
             elif args.verify and (cd.meta.get("macos") is not None or name in cd.meta["files"]):
                 cd.macos(cd.section(name)[1])
             print(json.dumps(cd.meta, indent=2))

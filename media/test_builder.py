@@ -108,6 +108,30 @@ class BuilderTests(unittest.TestCase):
                 self.assertEqual(argv[argv.index("--tiny11-report") + 1], str(args.tiny11_report))
             convert.assert_not_called()
 
+    def test_intel_disc_requires_a_pin_and_native_tiny11_layout(self):
+        args = self.select_tiny11()
+        args.intel_iso = args.output.with_name("Intel disc.iso")
+        args.intel_iso.touch()
+        args.intel_sha256 = "e" * 64
+        with patch.object(builder, "os", wraps=os) as platform, patch.object(builder, "translate") as convert:
+            platform.name = "nt"
+            platform.environ = {"OSWIZ_NATIVE_PACK": "1", "OSWIZ_OPTICAL_LAYOUT": "python"}
+            with self.assertRaisesRegex(ValueError, "either"):
+                builder.command(args)
+            args.macos = args.macos_sha256 = None
+            argv = builder.command(args)
+            self.assertIn("--require-all", argv)
+            self.assertNotIn("--macos-image", argv)
+            self.assertEqual(argv[argv.index("--intel-iso") + 1], str(args.intel_iso))
+            self.assertEqual(argv[argv.index("--intel-sha256") + 1], args.intel_sha256)
+            for key in ("intel_iso", "intel_sha256"):
+                with patch.object(args, key, None), self.assertRaises(ValueError):
+                    builder.command(args)
+            platform.environ.pop("OSWIZ_OPTICAL_LAYOUT")
+            with self.assertRaisesRegex(ValueError, "native"):
+                builder.command(args)
+            convert.assert_not_called()
+
     def test_tiny11_private_dependencies(self):
         args = self.select_tiny11()
         with patch.dict(os.environ, OSWIZ_BUILD_MODULES="/private/python modules", OSWIZ_BUILD_TOOLS="/tools"), \

@@ -6,6 +6,14 @@ for a new build or **Resume VM** for an existing disk. The builder launches
 the QEMU host tools. [SetupWiz](setupwiz/README.md) runs inside the
 KernelWiz Linux guest alongside ShellWiz.
 
+## Test one or both discs without a VM disk
+
+The [Intel EFI preview](macos/INTEL.md) accepts an EFI-bootable ISO in
+the second slot of a native Windows Tiny11 build. In **Test in VM**, select
+that build and choose **Test Intel ISO** for a ShellWiz window or **Test
+both discs** for two live panels in SetupWiz. Neither test writes an
+installation disk. The Mac app sharing actions use an independent host.
+
 ## Preview Windows apps
 
 In **Test in VM**, select any registered Tiny11 build and choose **Preview

@@ -158,9 +158,12 @@ through the existing virtio console. The Windows helper connects to QEMU's
 AF_UNIX socket in a private temporary directory. The greeting is `OWS1` and
 one byte of flags. Bits 0 to 6 signal disk support, automatic start,
 saved disk support, resume, manual controls, a Mac feed and the disposable
-navigation check. Bit 7 is valid only for the exact greeting `0x9f`
-on the independent app port configuration. It selects a temporary preview,
-disables the interactive Windows console and suppresses desktop frames.
+navigation check. Bit 7 is valid only for two exact profiles. The `0x9f`
+profile on the independent app port selects a temporary preview, disables
+the interactive Windows console and suppresses desktop frames. The `0x82`
+profile opens a [diskless Intel EFI preview](../macos/INTEL.md) beside the
+Windows DVD. It accepts a second PNG display without an Apple restore
+event, disables Mac status polling and never advertises disk or input support.
 The guest sends one JSON line of at most 4096 bytes.
 The helper validates the selected mode and supplies no guest-selected path
 or command to QEMU.

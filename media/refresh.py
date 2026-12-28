@@ -11,13 +11,24 @@ import subprocess
 import sys
 import tempfile
 
-from disc import Disc
+from disc import Archive, Disc
+from macos import intel_media
 from make import base_probe
 from windows.prepare import answer, volume
 
 BOOT = ("boot/kernel.bin", "boot/guest.bin", "boot/grub/grub.cfg")
 WINDOWS = ("windows/setup.iso", "windows/answer.img")
 MAC = "macos/restore.ipsw"
+
+
+def mac_path(mac):
+    if not isinstance(mac, dict):
+        raise ValueError("Invalid Mac installer metadata")
+    if "profile" not in mac:
+        return MAC
+    if mac["profile"] == "intel-efi":
+        return intel_media.INTEL
+    raise ValueError("Unknown Mac installer profile")
 
 
 def pin(cd, expected):
@@ -40,7 +51,7 @@ def layout(meta, desktop):
         if meta["windows"].get("profile") != "tiny11":
             required.add(WINDOWS[1])
     if meta.get("macos") is not None:
-        required.add(MAC)
+        required.add(mac_path(meta["macos"]))
     if files != required or desktop != (files == set(BOOT)):
         raise ValueError("Use a combined source CD and a desktop-only replacement")
 
@@ -51,9 +62,14 @@ def settings(cd):
         if data is not None and data != volume(answer(opts["index"], opts["locale"], opts["slim"])):
             raise ValueError("The original Windows answer volume is not reproducible")
     if cd.meta.get("macos") is not None:
-        region, sha = cd.section(MAC)
         meta = cd.meta["macos"]
-        if not isinstance(meta, dict) or meta.get("sha256") != sha or meta.get("bytes") != region.length:
+        name = mac_path(meta)
+        region, sha = cd.section(name)
+        if name == intel_media.INTEL:
+            intel_media.check(meta, region.length, sha)
+            with Archive(cd.stream, region) as stream:
+                intel_media.probe(stream, region.length)
+        elif meta.get("sha256") != sha or meta.get("bytes") != region.length:
             raise ValueError("Mismatched Apple restore metadata")
 
 
@@ -61,6 +77,7 @@ def inspect_product(path, meta):
     with Disc(path) as cd:
         if cd.meta != meta:
             raise ValueError("Output manifest differs from the intended desktop and installers")
+        layout(cd.meta, False)
         settings(cd)
         return cd.verify_image(lambda key: print(f"Verifying {key}…", flush=True))
 

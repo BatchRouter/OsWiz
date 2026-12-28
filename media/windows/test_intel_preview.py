@@ -1,0 +1,158 @@
+"""Diskless Intel previews use synthetic frames and mocked QMP sessions here."""
+from contextlib import nullcontext
+import io
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+import zlib
+
+import intel_preview as lab
+
+IMAGE = b"P6\n2 1\n255\n\x11\x22\x33\x55\x66\x77"
+
+
+class IntelTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.path = self.root / "frame.ppm"
+        self.desktop, self.guest, self.channel = Mock(), Mock(), Mock()
+        self.guest.vm.poll.return_value = None
+        self.display = lab.Display(self.desktop, self.guest, self.channel, self.path)
+        self.payload = IMAGE
+
+        def dump(command, *, filename):
+            self.assertEqual(command, "screendump")
+            self.assertEqual(filename, str(self.path))
+            self.path.write_bytes(self.payload)
+        self.guest.request.side_effect = dump
+
+    def test_disc_mapping(self):
+        for compact in (True, False):
+            region = SimpleNamespace(start=2048, length=8192)
+            cmd = lab.disc_command("qemu", self.root / "DVD, 1.iso", region, compact=compact)
+            self.assertEqual(cmd[cmd.index("-nic")+1], "none")
+            self.assertEqual(cmd[cmd.index("-accel")+1], "whpx")
+            self.assertEqual(cmd[cmd.index("-m")+1], "2048" if compact else "4096")
+            self.assertEqual(cmd.count("-drive"), 2)
+            for i, part in enumerate(cmd):
+                if part == "-drive":
+                    self.assertIn("if=pflash", cmd[i+1])
+            block = json.loads(cmd[cmd.index("-blockdev")+1])
+            self.assertEqual((block["driver"], block["offset"], block["size"]), ("raw", 2048, 8192))
+            self.assertTrue(block["read-only"] and block["file"]["read-only"])
+            for name in ("-netdev", "-vnc", "-hda", "-virtfs"):
+                self.assertNotIn(name, cmd)
+
+    def test_wrong_image_or_profile_stops_before_guest(self):
+        args = SimpleNamespace(iso_sha256="b"*64, intel_sha256="c"*64, dvd_sha256="d"*64)
+        cd = Mock()
+        with patch.object(lab, "layout"), patch.object(lab, "guest") as guest:
+            cd.verify_image.return_value = "e"*64
+            with self.assertRaisesRegex(ValueError, "digest"):
+                lab.media(cd, args)
+            cd.intel.assert_not_called()
+            cd.verify_image.return_value = args.iso_sha256
+            for answer, opts in ((None, {}), (b"answer", {"profile": "tiny11"})):
+                cd.windows.return_value = ("dvd", answer, opts)
+                with self.assertRaisesRegex(ValueError, "Tiny11"):
+                    lab.media(cd, args)
+            cd.windows.return_value = ("dvd", None, {"profile": "tiny11"})
+            self.assertEqual(lab.media(cd, args), (cd.intel.return_value, "dvd"))
+            cd.intel.assert_called_with(args.intel_sha256)
+            cd.windows.assert_called_with(args.dvd_sha256)
+            guest.assert_not_called()
+
+    def test_efi_header_patch_resize_and_duplicate_suppression(self):
+        with patch.object(lab.bridge, "wait_for") as ack:
+            for data in (IMAGE, IMAGE, IMAGE[:-1]+b"0", b"P6\n1 2\n255\n"+bytes(6)):
+                self.payload = data
+                self.display.deadline = 0
+                self.display.tick()
+                self.assertFalse(self.path.exists())
+            self.assertEqual(ack.call_count, 3)
+        frames = [call.args[0] for call in self.channel.sendall.call_args_list]
+        self.assertEqual(frames[0][:4], b"WZE1")
+        events = list(lab.bridge.records(io.BytesIO(b"WZM1"+b"".join(frames)[4:])))
+        self.assertEqual([lab.bridge.HEADER.unpack_from(row[0])[-1] for row in events], [1, 2, 1])
+        self.assertEqual(self.display.sequence, 3)
+
+    def test_two_panels_wait_for_ack_and_keep_rgb_order(self):
+        monitor = Mock()
+        self.display.tick(monitor)
+        self.assertTrue(self.display.waiting)
+        self.display.deadline = 0
+        self.display.tick(monitor)
+        self.guest.request.assert_called_once()
+        self.display.waiting = False
+        self.display.tick(monitor)
+        monitor.send.assert_called_once()
+        tag, png = monitor.send.call_args.args
+        self.assertEqual(tag, b"A")
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(zlib.decompress(png[41:]), b"\0" + IMAGE[-6:])
+        self.channel.sendall.assert_not_called()
+        self.assertFalse(self.path.exists())
+        self.guest.vm.poll.return_value = 1
+        with self.assertRaisesRegex(RuntimeError, "stopped"):
+            self.display.tick(monitor)
+
+    def test_reject_empty_extra_and_malformed_frames(self):
+        for data in (b"", IMAGE[:8], IMAGE+IMAGE):
+            self.payload = data
+            self.display.deadline = 0
+            with self.assertRaises(ValueError):
+                self.display.tick()
+            self.assertFalse(self.path.exists())
+        self.channel.sendall.assert_not_called()
+
+    def test_progress_requires_both_display_acknowledgements(self):
+        options = SimpleNamespace(intel_preview=True, control=False, resume=False,
+                                  check_profile=False, evidence=None)
+        for acknowledgements in ([b"F", b"a", b"X"], [b"a", b"F", b"X"], [b"F", b"X"], [b"a", b"X"]):
+            with self.subTest(order=acknowledgements):
+                monitor, feed, windows = Mock(), Mock(), Mock()
+                pipe = monitor.stream
+                windows.vm.poll.return_value = None
+                self.desktop.vm.poll.return_value = None
+                self.desktop.transcript.return_value = ""
+                # First poll captures the Windows display. Send an acknowledgement
+                # on each subsequent poll and stop via the guest's Exit packet.
+                polls = iter([([], [], [])] + [([pipe], [], [])] * len(acknowledgements))
+                pipe.recv.side_effect = acknowledgements
+                feed.waiting = True
+                def capture(vm, path):
+                    path.write_bytes(b"fixture")
+                    return True
+                with patch.object(lab.setup_host.select, "select", side_effect=polls), \
+                        patch.object(lab.setup_host, "request_frame", side_effect=capture), \
+                        patch.object(lab.setup_host.time, "monotonic", side_effect=[0]+[1.1]*20):
+                    lab.setup_host.watch(options, monitor, self.desktop, windows, self.root, feed, False)
+                expected = int(len(acknowledgements) == 3)
+                self.assertEqual(monitor.report.call_count, expected)
+                if expected:
+                    self.assertEqual(monitor.report.call_args.args[0], 4)
+
+    def test_setup_only_accepts_a_diskless_preview(self):
+        pipe = Mock()
+        with patch.object(lab.setup_host, "cable", return_value=nullcontext(pipe)), \
+                patch.object(lab.setup_host, "request") as request, patch.object(lab, "guest") as guest:
+            for mode in ("persistent", "resume", "disposable"):
+                request.return_value = json.dumps({"mode": mode})
+                with self.assertRaisesRegex(ValueError, "read-only"):
+                    lab.show_both(None, None, self.root, None, None, self.desktop, self.display)
+            pipe.sendall.assert_called_with(b"OWS1\x82")
+            guest.assert_not_called()
+        options = SimpleNamespace(intel_preview=True, control=False, resume=False,
+                                  check_profile=False, evidence=None)
+        for saved, feed in ((True, self.display), (False, None)):
+            with self.assertRaisesRegex(ValueError, "diskless"):
+                lab.setup_host.watch(options, None, None, None, self.root, feed, saved)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -41,6 +41,19 @@ class Attributes(c.Structure):
         ("screen", P)]
 
 
+def efi(binary, d, path):
+    root = function("XDefaultRootWindow", U, P)(d)
+    with viewer(binary, path) as (proc, peer):
+        frame = key(1, 1, a, red)
+        peer.sendall(b"WZE1" + frame[4:])
+        eventually(lambda: "Intel EFI · Read only" in clients(d, root))
+        peer.sendall(record(2, 1, 2, a, (0, 0, 1, 1), green))
+        # A local test console only carries pixels for the first display.
+        peer.sendall(key(3, 2, b, blue)[:40])  # Rejected before reading the pixels.
+        assert proc.wait(timeout=5) == 1
+        assert peer.recv(1) == b""
+
+
 def live(binary, d, path, decorated, buttons=False):
     root = function("XDefaultRootWindow", U, P)(d)
     sync = function("XSync", I, P, I)
@@ -176,6 +189,7 @@ def check(args, d, folder):
     binary = args.binary
     live(binary, d, folder / "mac.sock", args.wiz_header)
     live(binary, d, folder / "mac.sock", args.wiz_header, buttons=True)
+    efi(binary, d, folder / "efi.sock")
     replay(binary, first, 0)
     bad = [
         b"", first[:12], first[:-1], b"bad!" + first[4:], key(1, 0, a, red),

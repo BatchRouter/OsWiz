@@ -10,6 +10,10 @@ The [Windows boot tests](docs/efi-reader.md) run the DVD bootstrap in slot two, 
 
 The [per-window Mac display test](media/integration/macwindows/BRIDGE.md) replayed two synthetic windows on the real ShellWiz desktop. A Mac running the [capture provider](media/macos/windows/README.md) and a trusted connection are still required to test live app windows.
 
+The [Intel EFI disc test](media/macos/INTEL.md) booted Tiny11 Setup and a
+small x64 firmware application from the same combined ISO. SetupWiz displayed
+both guests at once. A macOS boot remains unverified.
+
 [KernelWiz monitor lab](docs/monitor-lab.md) boots Linux inside a disposable KernelWiz VM using QEMU software virtualization. The [storage prototype](docs/storage-design.md) projects one folder into a read-only FAT16 volume and tests NTFS and ext4 image files. Windows Setup runs separately in QEMU.
 
 **The default viewer starts [the upstream ShellWiz desktop and 20 Wiz apps](docs/upstream-desktop.md).** These are real Linux programs in a temporary Ubuntu 24.04 environment under WSL 2. Open Settings or double-click the app shortcuts. Closing the viewer discards the session. Network and host files are unavailable to the apps.

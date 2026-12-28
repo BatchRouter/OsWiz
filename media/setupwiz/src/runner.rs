@@ -87,7 +87,8 @@ pub fn connect() -> Option<(UnixStream, u8)> {
         .ok()?;
     let mut greeting = [0u8; 5];
     pipe.read_exact(&mut greeting).ok()?;
-    if &greeting[..4] != b"OWS1" || (greeting[4] > 127 && greeting[4] != 159) {
+    // Extended profiles are exact values, never freely combinable capabilities.
+    if &greeting[..4] != b"OWS1" || !matches!(greeting[4], 0..=127 | 130 | 159) {
         return None;
     }
     pipe.set_read_timeout(None).ok()?;

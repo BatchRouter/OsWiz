@@ -34,6 +34,7 @@ struct record {
 static struct surface surfaces[MAX_WINDOWS];
 static uint32_t pid, seq;
 static int buttons = -1;
+static int efi_console;
 static Display *display;
 static int screen;
 static Atom protocols, delete_window;
@@ -134,10 +135,13 @@ static int apply(struct record *r, const unsigned char *pixels) {
         int created = !s->window;
         if (created) {
             char title[80], instance[48];
-            snprintf(title, sizeof title, "Mac - PID %u - Window %u%s", pid, s->id,
-                     buttons >= 0 ? " - Buttons enabled" : "");
-            snprintf(instance, sizeof instance, "oswiz-mac-%u", s->id);
-            XClassHint cls = { instance, "OsWizMacWindow" };
+            if (efi_console)
+                strcpy(title, "Intel EFI · Read only");
+            else
+                snprintf(title, sizeof title, "Mac - PID %u - Window %u%s", pid, s->id,
+                         buttons >= 0 ? " - Buttons enabled" : "");
+            snprintf(instance, sizeof instance, "oswiz-%s-%u", efi_console ? "efi" : "mac", s->id);
+            XClassHint cls = { instance, efi_console ? "OsWizEfiWindow" : "OsWizMacWindow" };
             s->window = XCreateSimpleWindow(display, RootWindow(display, screen),
                                             x, y, width, height, 0, 0, 0);
             XSetClassHint(display, s->window, &cls);
@@ -153,7 +157,8 @@ static int apply(struct record *r, const unsigned char *pixels) {
             XSelectInput(display, s->window, events);
 #ifdef OSWIZ_WIZ_HEADER
             // Put the opt-in mode before the ID so a narrow title cannot hide it.
-            snprintf(title, sizeof title, buttons >= 0 ? "Mac · Buttons %u" : "Mac window %u", s->id);
+            if (!efi_console)
+                snprintf(title, sizeof title, buttons >= 0 ? "Mac · Buttons %u" : "Mac window %u", s->id);
             if (wiz_init(&s->bar, display, s->window, title, s->image)) return -1;
 #endif
         }
@@ -246,8 +251,14 @@ static int run(int fd) {
             if (!seq && fd != STDIN_FILENO && !memcmp(header, "WZB1", 4)) {
                 buttons = fd;
                 memcpy(header, "WZM1", 4);
+            } else if (!seq && fd != STDIN_FILENO && !memcmp(header, "WZE1", 4)) {
+                // The local optical preview uses the same pixels with a distinct
+                // read-only header. It never negotiates a return channel.
+                efi_console = 1;
+                memcpy(header, "WZM1", 4);
             }
             if (decode(header, &r)) return 1;
+            if (efi_console && (r.s->id != 1 || (r.op != KEY && r.op != PATCH))) return 1;
             need = (size_t)r.dw * r.dh * 4;
             have = 0;
             buf = payload;

@@ -9,6 +9,11 @@ window hides its local view until the stream ends. The default is read-only.
 The [optional button return pipe](BRIDGE.md#button-return-pipe) requires a
 fresh viewer build and explicit enablement at both ends.
 
+The [local EFI console](../../macos/INTEL.md) also uses this renderer.
+It sends `WZE1` on the first frame over a local socket. This mode has
+one read-only window in class `OsWizEfiWindow` and only accepts a keyframe
+or a pixel patch for ID 1. It cannot negotiate button access.
+
 ## Build and test
 
 From the repository root on Linux, use a C11 compiler with Xlib headers and

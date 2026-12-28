@@ -63,6 +63,34 @@ class LibraryTests(unittest.TestCase):
                     lib.command(self.root, self.key, **kwargs)
             process.assert_not_called()
 
+    def test_intel_record_is_separate_and_launch_is_diskless(self):
+        lib.library(self.root, create=True)
+        item = lib.Build(str(self.path), self.key, "d"*64, None, "f"*64)
+        record = self.root / (self.key + ".intel.json")
+        lib.setup_state._write(record, json.dumps(vars(item)).encode())
+        self.assertEqual(lib.entries(self.root), [item])
+        self.assertIn("Intel EFI", item.label())
+        for both in (True, False):
+            cmd = lib.intel_command(self.root, self.key, windows=both)
+            self.assertEqual(Path(cmd[3]).name, "intel_preview.py")
+            self.assertEqual("--with-windows" in cmd, both)
+            self.assertEqual(cmd[cmd.index("--intel-sha256")+1], item.intel)
+            self.assertEqual(cmd[cmd.index("--dvd-sha256")+1], item.dvd)
+            self.assertEqual(cmd[cmd.index("--iso-sha256")+1], self.key)
+            self.assertNotIn("--state", cmd)
+            self.assertNotIn("--control", cmd)
+        self.assertEqual(list(self.root.iterdir()), [record])
+        with self.assertRaises(ValueError):
+            lib.Build(item.image, item.iso, item.dvd, "e"*64, item.intel)
+        lib.setup_state._write(self.root / (self.key + ".json"), b"{}")
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            lib.entries(self.root)
+
+    def test_no_intel_disc_no_test(self):
+        self.register()
+        with self.assertRaisesRegex(ValueError, "Intel EFI"):
+            lib.intel_command(self.root, self.key)
+
     def test_checked_packer_handoff_and_replacement(self):
         with patch.object(lib.Disc, "verify_image", side_effect=AssertionError("duplicate read")):
             item = lib.record_product(self.root, self.path, self.key, verified_manifest=self.meta)

@@ -8,6 +8,9 @@ from types import SimpleNamespace
 
 import refresh
 import test_disc
+from disc import Extent
+from macos.intel_media import INTEL
+from macos.test_intel_media import fixture
 from windows.prepare import answer, volume
 
 
@@ -27,6 +30,37 @@ class RefreshTests(unittest.TestCase):
                            ({"files": {**self.basic["files"], "extra": {}}}, True)]:
             with self.assertRaises(ValueError):
                 refresh.layout(meta, only)
+
+    def test_exact_intel_layout(self):
+        files = self.basic["files"]
+        mac = {"profile": "intel-efi"}
+        intel = {**files, INTEL: {}}
+        refresh.layout({"files": intel, "macos": mac}, False)
+        for entries, profile in [(intel, None), (intel, {}), (intel, {"profile": "unknown"}),
+                                 ({**files, refresh.MAC: {}}, mac), ({**intel, refresh.MAC: {}}, mac)]:
+            with self.assertRaises(ValueError):
+                refresh.layout({"files": entries, "macos": profile}, False)
+
+    def test_verify_embedded_intel_metadata_and_catalog(self):
+        payload = fixture()
+        digest = hashlib.sha256(payload).hexdigest()
+        region = Extent(6, len(payload))
+        mac = dict(profile="intel-efi", bytes=len(payload), sha256=digest)
+        with tempfile.TemporaryFile() as backing:
+            backing.write(b"prefix" + payload + b"tail")
+            backing.flush()
+            cd = SimpleNamespace(meta={"macos": mac}, stream=backing, section=lambda key: (region, digest))
+            refresh.settings(cd)
+            for change in (dict(sha256="0" * 64), dict(bytes=1), dict(extra=True)):
+                cd.meta["macos"] = {**mac, **change}
+                with self.assertRaisesRegex(ValueError, "metadata"):
+                    refresh.settings(cd)
+            cd.meta["macos"] = mac
+            backing.seek(region.start + 17 * 2048)
+            backing.write(b"damaged")
+            backing.flush()
+            with self.assertRaisesRegex(ValueError, "El Torito"):
+                refresh.settings(cd)
 
     def test_source_pins_and_preserve_existing_output(self):
         with patch("refresh.Disc") as disc:
