@@ -3,3 +3,31 @@
 __pycache__/
 *.pyc
 /linux/target/
+
+# Keep installer inputs, combined media and private VM state local.
+# Only publish a separately reviewed, standalone OsWiz image as a release.
+*.[iI][sS][oO]
+*.[iI][pP][sS][wW]
+*.[dD][mM][gG]
+*.[wW][iI][mM]
+*.[eE][sS][dD]
+*.[sS][wW][mM]
+*.[iI][mM][gG]
+*.[rR][aA][wW]
+*.[qQ][cC][oO][wW]*
+*.[vV][hH][dD]
+*.[vV][hH][dD][xX]
+*.[vV][mM][dD][kK]
+*.[vV][dD][iI]
+*.[oO][vV][aA]
+*.[fF][dD]
+*.[lL][oO][gG]
+desktop.pack
+[Aa]utounattend.xml
+[Uu]nattend.xml
+/.env
+/.env.*
+*.pfx
+*.p12
+*.key
+*.pem

@@ -1,5 +1,7 @@
 # OsWiz
 
+Keep personal data, setup answers, VM disks, Windows media and Apple restore images on your own machine. Combined installers are private. Only a standalone OsWiz ISO is eligible for publication. Check screenshots and logs before sharing them in an issue.
+
 The [bootable desktop CD](media/README.md) starts KernelWiz first. Its RAM-only Linux guest runs the upstream ShellWiz and FileWiz. The [private media builder](media/VM-LIBRARY.md) combines the desktop, a user-supplied Windows DVD and an optional macOS restore archive.
 
 On the Windows lab host, SetupWiz deployed Tiny11 to a new virtual disk. The [app session](media/windows/installed_apps.md) uses one host display. Windows runs as a separate WHPX guest. An [offline preview](media/VM-LIBRARY.md#preview-windows-apps) connects to the Windows app launcher automatically using a temporary Audit Mode session. The [ShellWiz header integration](media/setupwiz/README.md) keeps guest app controls separate from the local window frame. A [diskless diagnostic](media/windows/setup_diagnostic.md) verified typing in two Windows PE editors while the Mac viewer replayed synthetic frames. An everyday Windows account, a live Mac and bare-metal installation remain unverified.
