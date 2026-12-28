@@ -2,17 +2,25 @@ name: Private media checks
 
 on:
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Run the full suite or check only the newer Apple silicon SDK
+        type: choice
+        default: all
+        options:
+          - all
+          - macos-26
 
 permissions:
   contents: read
 
 concurrency:
-  group: media-checks-${{ github.ref }}
+  group: media-checks-${{ github.ref }}${{ inputs.profile == 'macos-26' && '-macos-26' || '' }}
   cancel-in-progress: true
 
 jobs:
   mac-host:
-    runs-on: macos-15
+    runs-on: ${{ inputs.profile == 'macos-26' && 'macos-26' || 'macos-15' }}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -40,6 +48,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash media/macos/host/test.sh
   linux:
+    if: inputs.profile != 'macos-26'
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
@@ -63,6 +72,7 @@ jobs:
           python3 -B media/integration/check_surfaces.py "$RUNNER_TEMP/wiz-surfaces" "$(command -v Xvfb)"
           sh media/integration/macwindows/test.sh "$RUNNER_TEMP/mac-viewer"
   windows:
+    if: inputs.profile != 'macos-26'
     runs-on: windows-2025
     timeout-minutes: 6
     steps:
