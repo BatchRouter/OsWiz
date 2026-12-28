@@ -9,6 +9,18 @@ no autorun, network service, command channel or remote app discovery.
 
 ## Guest commands
 
+For on-demand launch from the Linux desktop, choose **L** in
+`SHOWAPPS.CMD` or run `OSWIZ.EXE --guest-launcher` on the read-only CD.
+This opts in to the [WZL1 protocol](../../integration/GUEST-SURFACES.md).
+The provider advertises Notepad and Character Map and waits for a request.
+Only fixed numeric identifiers cross the connection. Each new Notepad
+starts in its own process. There are four slots, reusable after close.
+The About dialog remains available only through explicit guest selection.
+The launch mode is for the in-OsWiz app session with the updated tools and
+desktop CD. Exiting the provider ends the connection for this boot.
+
+### Fixed selections
+
 Wait for `WZF1_BRIDGE_READY`. In the Windows VM, open a terminal in the
 directory containing the provider. Choose **one** command for this session.
 
@@ -52,6 +64,11 @@ HWND or replacement digest is accepted from a caller.
 
 The provider checks the fresh PID and window ownership before printing
 the client area or targeting a child. It never reads a desktop framebuffer.
+In an installed LTSC guest, printing Notepad's child EDIT directly failed.
+The provider now prints the private parent client into a bounded bitmap
+and sends only the 320 × 176 EDIT rectangle. It checks ownership and
+geometry again before copying any rows. Windows PE retains its separate
+visible-client path.
 The connection sends a key frame per client, then a changed rectangle or
 an empty update after each event. No periodic refresh, clipboard bridge,
 file access UI, dragging or dynamic resize is supported. A client larger
@@ -73,5 +90,6 @@ rustc --edition 2021 -Dwarnings media/windows/surfaces/host.rs -o "$out\OSWIZ.EX
 ```
 
 These checks cover selection, content pins, input, window ownership,
-synthetic client rendering and WZA1 updates. Real utility rendering and
-control behavior still need an installed-guest acceptance run.
+the child crop, synthetic clients and protocol updates. A separate
+[installed-guest run](../installed_apps.md) exercised the WZL1 launcher.
+About Windows and the older fixed selections were outside that run.

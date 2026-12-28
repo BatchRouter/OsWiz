@@ -243,12 +243,13 @@ fn main() -> io::Result<()> {
                 "--guest-pe-notepad",
                 "--guest-pe-windows",
                 "--guest-notepads",
+                "--guest-launcher",
             ]
             .iter()
             .any(|arg| args[0] == *arg))
     {
         return Err(io::Error::other(
-            "usage: oswiz-controls [--guest-port | --guest-notepad | --guest-pe-notepad | --guest-pe-windows | --guest-notepads | --guest-selected APP ...]",
+            "usage: oswiz-controls [--guest-port | --guest-notepad | --guest-pe-notepad | --guest-pe-windows | --guest-notepads | --guest-selected APP ... | --guest-launcher]",
         ));
     }
     // A named virtserialport in a disposable Windows guest. No COM fallback,
@@ -259,6 +260,9 @@ fn main() -> io::Result<()> {
         .write(true)
         .share_mode(0)
         .open(r"\\.\org.oswiz.windows.0")?;
+    if args[0] == "--guest-launcher" {
+        return notepad::selected::launcher(&port, PortWriter(&port));
+    }
     if let Some(selected) = selections {
         return notepad::selected::publish(&port, PortWriter(&port), selected);
     }

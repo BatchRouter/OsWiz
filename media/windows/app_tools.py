@@ -20,7 +20,8 @@ There is no autorun. Do not install this driver on your host computer.\r
 In guest Device Manager select the VirtIO serial controller, then Update driver.\r
 Use Browse my computer and select this CD. Verify the signed Red Hat driver.\r
 After the Linux bridge says WZF1_BRIDGE_READY run from this CD in the VM\r
-SHOWAPPS.CMD lets you choose Notepad, Character Map, or both.\r
+Run SHOWAPPS.CMD and choose L for the ShellWiz launcher. Keep it open.\r
+The other choices open a fixed set of apps for older desktop kits.\r
 For the original single-editor mode use this command.\r
 \r
     OSWIZ.EXE --guest-notepad\r
@@ -36,14 +37,17 @@ setlocal
 title OsWiz guest applications
 echo Open temporary Windows applications in ShellWiz
 echo.
+echo L   Link to ShellWiz and open apps from Linux
+echo.
 echo 1   Notepad
 echo 2   Character Map
 echo 3   Notepad and Character Map
 echo Q   Exit
 echo.
 echo Edits are discarded on close. Use test data only.
-"%SystemRoot%\\System32\\choice.exe" /C 123Q /N /M "Select an option  "
-if errorlevel 4 exit /b 0
+"%SystemRoot%\\System32\\choice.exe" /C 123LQ /N /M "Select an option  "
+if errorlevel 5 exit /b 0
+if errorlevel 4 goto link
 if errorlevel 3 goto both
 if errorlevel 2 goto characters
 if not errorlevel 1 exit /b 0
@@ -54,6 +58,10 @@ goto done
 goto done
 :both
 "%~dp0OSWIZ.EXE" --guest-selected notepad charmap
+goto done
+:link
+echo Keep this window open. Press F12 in OsWiz, then choose a Windows app.
+"%~dp0OSWIZ.EXE" --guest-launcher
 :done
 if errorlevel 1 pause
 """.replace(b"\n", b"\r\n")

@@ -1,4 +1,4 @@
-"""Private WZF1, WZN1 and WZA1 socket fixtures. Never open a VM or connect to a real device."""
+"""Private surface socket fixtures. Never open a VM or connect to a real device."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
 import os
@@ -50,6 +50,122 @@ def pair():
         for peer in peers:
             peer.settimeout(5)
         yield *peers, result
+
+
+@contextmanager
+def launcher():
+    with pair() as (linux, windows, result):
+        hello = wire.HEADER.pack(b"WZL1", 0, 3, 0, 0)
+        windows.sendall(hello[:5])
+        windows.sendall(hello[5:])
+        if wire.exact(linux, len(hello)) != hello:
+            raise AssertionError("Wrong WZL1 announcement")
+        yield linux, windows, result
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux QEMU sockets")
+class LauncherTests(unittest.TestCase):
+    def test_launch_failure_retry_input_close_and_reuse(self):
+        title = b"Demo".ljust(48, b"\0")
+        with launcher() as (linux, windows, result):
+            for args, reply in (
+                ((4, 4, 2, 0), app_header(4, 0, 0, 4, 4)),
+                ((4, 4, 1, 0), app_header(4, count=4) + title + bytes(60)),
+                ((1, 4, 2, 0), app_header(1, 2, 1, 1, 4) + title + bytes(8)),
+                ((4, 1, 65, 0), app_header(4, op=2, count=4) + bytes(8)),
+                ((4, 3, 0, 0), app_header(4, 0, 0, 3, 4)),
+                ((1, 2, 1, 0), app_header(1, 2, 1, 2, 4) + wire.EVENT.pack(1, 0, 1, 1) + bytes(4)),
+                ((1, 3, 0, 0), app_header(1, 0, 0, 3, 4)),
+                ((1, 4, 1, 0), app_header(1, count=4) + title + bytes(60)),
+            ):
+                event = wire.EVENT.pack(*args)
+                linux.sendall(event[:1])
+                linux.sendall(event[1:])
+                self.assertEqual(wire.exact(windows, 8), event)
+                windows.sendall(reply[:9])
+                windows.sendall(reply[9:])
+                self.assertEqual(wire.exact(linux, len(reply)), reply)
+            linux.shutdown(socket.SHUT_WR)
+            result.result(5)
+
+    def test_one_outstanding_launch(self):
+        with launcher() as (linux, windows, result):
+            event = wire.EVENT.pack(2, 4, 2, 0)
+            linux.sendall(event * 2)
+            self.assertEqual(wire.exact(windows, 8), event)
+            windows.settimeout(0.05)
+            with self.assertRaises(socket.timeout):
+                windows.recv(1)
+            windows.settimeout(5)
+            for attempt in range(2):
+                if attempt:
+                    self.assertEqual(wire.exact(windows, 8), event)
+                reply = app_header(2, 0, 0, 4, 4)
+                windows.sendall(reply)
+                self.assertEqual(wire.exact(linux, 12), reply)
+            windows.shutdown(socket.SHUT_WR)
+            result.result(5)
+
+    def test_invalid_announcement(self):
+        for fields in ((1, 3, 0, 0), (0, 1, 0, 0), (0, 7, 0, 0), (0, 3, 1, 0), (0, 3, 0, 4)):
+            with self.subTest(fields), pair() as (linux, windows, result):
+                windows.sendall(wire.HEADER.pack(b"WZL1", *fields))
+                with self.assertRaises(ValueError):
+                    result.result(5)
+                self.assertEqual(linux.recv(1), b"")
+
+    def test_invalid_or_occupied_slot(self):
+        for args in ((0, 4, 1, 0), (5, 4, 1, 0), (1, 4, 0, 0), (1, 4, 3, 0),
+                     (1, 4, 1, 1), (1, 1, 65, 0), (1, 3, 0, 0), (2, 4, 2, 0), (2, 2, 5, 0)):
+            with self.subTest(args), launcher() as (linux, windows, result):
+                linux.sendall(wire.EVENT.pack(2, 4, 1, 0))
+                wire.exact(windows, 8)
+                packet = app_header(2, count=4) + b"Demo".ljust(48, b"\0") + bytes(60)
+                windows.sendall(packet)
+                wire.exact(linux, len(packet))
+                linux.sendall(wire.EVENT.pack(*args))
+                with self.assertRaises(ValueError):
+                    result.result(5)
+                self.assertEqual(windows.recv(1), b"")
+
+    def test_invalid_launch_reply(self):
+        for packet in (app_header(), app_header(2, count=4), app_header(width=961, count=4),
+                       app_header(height=641, count=4), app_header(op=2, count=4),
+                       app_header(2, 0, 0, 4, 4), app_header(1, 0, 0, 4, 1),
+                       app_header(1, 0, 1, 4, 4), app_header(1, 0, 0, 4, 4, b"WZL1"),
+                       app_header(count=4) + bytes(48)):
+            with self.subTest(packet), launcher() as (linux, windows, result):
+                linux.sendall(wire.EVENT.pack(1, 4, 1, 0))
+                wire.exact(windows, 8)
+                windows.sendall(packet)
+                windows.shutdown(socket.SHUT_WR)
+                with self.assertRaises(ValueError):
+                    result.result(5)
+                self.assertEqual(linux.recv(1), b"")
+
+    def test_partial_event_or_keyframe_is_not_clean_eof(self):
+        event = wire.EVENT.pack(1, 4, 1, 0)
+        with launcher() as (linux, windows, result):
+            linux.sendall(event[:-1])
+            linux.shutdown(socket.SHUT_WR)
+            with self.assertRaises(EOFError):
+                result.result(5)
+            self.assertEqual(windows.recv(1), b"")
+        with launcher() as (linux, windows, result):
+            linux.sendall(event)
+            wire.exact(windows, 8)
+            windows.sendall(app_header(count=4) + b"Demo".ljust(48, b"\0") + bytes(59))
+            windows.shutdown(socket.SHUT_WR)
+            with self.assertRaises(EOFError):
+                result.result(5)
+            self.assertEqual(linux.recv(1), b"")
+
+    def test_unsolicited_reply_with_no_windows(self):
+        with launcher() as (linux, windows, result):
+            windows.sendall(app_header(1, 0, 0, 4, 4))
+            with self.assertRaises(EOFError):
+                result.result(5)
+            self.assertEqual(linux.recv(1), b"")
 
 
 @unittest.skipUnless(sys.platform == "linux", "Linux QEMU sockets")

@@ -1,4 +1,5 @@
 mod control;
+mod launcher;
 mod runner;
 mod view;
 use eframe::egui::*;
@@ -237,6 +238,9 @@ impl eframe::App for Setup {
 }
 
 fn main() -> eframe::Result {
+    if let Some(code) = launcher::shortcut() {
+        std::process::exit(code);
+    }
     let (linked, flags) = match runner::connect() {
         Some((stream, flags)) => (Some(stream), flags),
         None => (None, 0),

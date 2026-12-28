@@ -42,6 +42,9 @@ class ToolTests(unittest.TestCase):
                 self.assertEqual(names, {n+";1" for n in ("OSWIZ.EXE", "README.TXT", "VIOSER.CAT",
                                                          "VIOSER.SYS", "VIOSER.INF", "SHOWAPPS.CMD")})
                 self.assertIn(b'--guest-selected notepad charmap', app_tools.MENU)
+                self.assertIn(b'/C 123LQ', app_tools.MENU)
+                self.assertIn(b'if errorlevel 4 goto link', app_tools.MENU)
+                self.assertEqual(app_tools.MENU.count(b'"%~dp0OSWIZ.EXE" --guest-launcher'), 1)
                 self.assertNotIn(b'--guest-pe', app_tools.MENU)
                 self.assertNotIn(b'%1', app_tools.MENU)
             finally:

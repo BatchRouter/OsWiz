@@ -238,6 +238,8 @@ def watch(args, monitor, desktop, windows, folder, feed, saved, *, first_boot=Fa
     waiting = confirmed = tab_sent = False
     app_session = getattr(args, "inside_oswiz", False)
     apps_ready = False
+    app_windows = set()
+    app_log = 0
     last = None
     controls = Controls(allowed=args.control, navigation_test=args.check_profile)
     # A final PE frame can still be in flight across the VM restart.
@@ -257,9 +259,30 @@ def watch(args, monitor, desktop, windows, folder, feed, saved, *, first_boot=Fa
             return
         # A connected provider alone does not mean a window exists. Wait for
         # the Linux renderer to paint one before yielding keyboard focus.
-        if app_session and confirmed and not apps_ready and "KWL_SURFACE_FRAME id=1 " in transcript:
-            monitor.send(b"W", b"")
-            apps_ready = True
+        if app_session and confirmed:
+            # The serial reader may end in the middle of a line. Each event
+            # applies once, even across repeated polls of the same transcript.
+            end = transcript.rfind("\n") + 1
+            for line in transcript[app_log:end].splitlines():
+                if line == "KWL_LAUNCHER_READY":
+                    monitor.report(4, "Linked. Choose an app here or in ShellWiz.")
+                elif line.startswith("KWL_LAUNCH_FAILED id="):
+                    monitor.report(4, "Windows could not open this app. Check the tools CD console.")
+                elif line.startswith("KWL_SURFACE_CLOSED id="):
+                    slot = line.split()[1]
+                    if slot in app_windows:
+                        app_windows.remove(slot)
+                        if not app_windows:
+                            monitor.report(4, "All app windows closed. Windows is still running.")
+                elif line.startswith("KWL_SURFACE_FRAME id="):
+                    slot = line.split()[1]
+                    if slot not in app_windows and slot in {"id=1", "id=2", "id=3", "id=4"}:
+                        app_windows.add(slot)
+                        monitor.report(4, "Windows app opened in ShellWiz.")
+                        if not apps_ready:
+                            monitor.send(b"W", b"")
+                            apps_ready = True
+            app_log = end
         if check_app_panel:
             if apps_ready and "KWL_WINDOWS_MINIMIZE" in transcript:
                 return

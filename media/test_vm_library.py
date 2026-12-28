@@ -97,10 +97,13 @@ class LibraryTests(unittest.TestCase):
         lib.setup_state._write(state / "state.json", b"fixture")
         for kwargs, expected in ((dict(mac=True), "--mac-apps"), (dict(mac_console=True), "--mac-console")):
             cmd = lib.command(self.root, self.key, apps=True, **kwargs)
+            self.assertNotIn("--temporary", cmd)
+            self.assertEqual(lib.command(self.root, self.key, apps=True, temporary=True, **kwargs),
+                             cmd + ["--temporary"])
             self.assertIn(expected, cmd)
             self.assertIn("--inside-oswiz", cmd)
             self.assertNotIn("--mac-feed", cmd)
-        for options in (dict(mac=True), dict(mac_console=True), dict(apps=True, mac=True, mac_console=True)):
+        for options in (dict(mac=True), dict(temporary=True), dict(mac_console=True), dict(apps=True, mac=True, mac_console=True)):
             with self.assertRaises(ValueError):
                 lib.command(self.root, self.key, **options)
 

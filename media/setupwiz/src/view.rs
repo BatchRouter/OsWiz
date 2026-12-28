@@ -332,12 +332,17 @@ impl Setup {
     }
 
     fn app_session_view(&mut self, ui: &mut Ui) {
+        let live = self.runner.is_some() && self.texture.is_some();
+        let linked = live && launcher::available();
         Self::title(
             ui,
             "Open Windows apps in ShellWiz",
-            "Use Windows controls to sign in, then run SHOWAPPS.CMD from the OsWiz tools CD.",
+            if linked {
+                "Choose an app here or search in ShellWiz. Closing a temporary Notepad discards its text."
+            } else {
+                "Sign in through Windows controls. Run SHOWAPPS.CMD on the tools CD, choose L and press F12."
+            },
         );
-        let live = self.runner.is_some() && self.texture.is_some();
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -357,15 +362,36 @@ impl Setup {
                 }
                 ui.add_space(10.);
                 ui.vertical(|ui| {
-                    ui.label(text("Windows 11", 18., INK).strong());
-                    ui.label(text(&self.status, 14., SUB));
+                    ui.label(text(if linked { "Windows apps connected" } else { "Windows 11" }, 18., INK).strong());
+                    if linked {
+                        ui.add_space(6.);
+                        ui.horizontal_wrapped(|ui| {
+                            for app in [launcher::App::Notepad, launcher::App::Characters] {
+                                if button(ui, app.name(), true) {
+                                    self.status = if app.open().is_ok() {
+                                        format!("Requested {}.", app.name())
+                                    } else {
+                                        "Could not reach the Windows app service.".into()
+                                    };
+                                    self.record(&self.status.clone());
+                                }
+                            }
+                        });
+                    } else {
+                        ui.label(text(&self.status, 14., SUB));
+                    }
                     ui.add_space(6.);
-                    if live && button(ui, "Windows controls", true) {
+                    if live && button(ui, "Windows controls", !linked) {
                         self.controlling = true;
                         self.send_console(b"C");
                     }
                     ui.add_space(8.);
-                    ui.label(text("Press F12 to return here. This window minimizes when your first app opens. Reopen it from the taskbar to shut down.", 14., SUB));
+                    if linked {
+                        ui.label(text("Open up to four windows. Use the taskbar to return here or shut down Windows.", 14., SUB));
+                        ui.label(text(&self.status, 13., SUB));
+                    } else {
+                        ui.label(text("Press F12 to return here. This window minimizes when your first app opens. Reopen it from the taskbar to shut down.", 14., SUB));
+                    }
                 });
             });
         });

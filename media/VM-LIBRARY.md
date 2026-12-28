@@ -37,8 +37,12 @@ KernelWiz Linux guest alongside ShellWiz.
    and disk. **Test installed apps** is a [separate experiment](windows/installed_apps.md)
    after Windows first-run setup. It opens a **Windows session** window
    inside ShellWiz. Sign in through **Windows controls** and run
-   `SHOWAPPS.CMD` from the tools CD. Press F12 to return, then minimize
-   the session window while using your apps. A saved disk records
+   `SHOWAPPS.CMD` from the tools CD. Choose **L**, keep the provider open
+   and press F12 to return. Open Notepad or Character Map from ShellWiz.
+   To use a disposable overlay, check **Discard Windows changes after
+   this app test** before starting. This checkbox applies only to
+   **Test installed apps**. **Resume VM** always writes to the saved disk.
+   A saved disk records
    allocation only. If installation
    failed, keep the state for diagnosis. The launcher refuses to redeploy
    into an existing directory.

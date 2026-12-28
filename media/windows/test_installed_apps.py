@@ -53,6 +53,23 @@ class InstalledAppsTests(unittest.TestCase):
         self.assertEqual(desktop[desktop.index("-nic")+1], "none")
         self.assertNotIn("surfaces.sock", " ".join(desktop))
 
+    def test_temporary_boot_uses_both_overlay_and_copied_variables(self):
+        self.state.variables.parent.mkdir()
+        self.state.variables.write_bytes(b"synthetic firmware state")
+        temp = self.folder / "guest"
+        temp.mkdir()
+        cmd = apps.windows_command("qemu", self.state, self.cd, "none", temporary_folder=temp)
+        self.assertIn("if=pflash,unit=1,format=raw,file=vars.fd", cmd)
+        self.assertNotIn(self.state.drive("variables"), cmd)
+        self.assertIn(self.state.drive("disk") + ",snapshot=on", cmd)
+        self.assertNotIn(self.state.drive("disk"), cmd)
+        self.assertEqual(cmd[cmd.index("-nic")+1], "none")
+        self.assertEqual((temp / "vars.fd").read_bytes(), self.state.variables.read_bytes())
+        (temp / "vars.fd").write_bytes(b"guest changes")
+        self.assertEqual(self.state.variables.read_bytes(), b"synthetic firmware state")
+        with self.assertRaises(FileExistsError):
+            apps.windows_command("qemu", self.state, None, temporary_folder=temp)
+
     def test_embedded_commands_keep_three_distinct_desktop_channels(self):
         desktop = apps.desktop_command("qemu", self.cd, "sdl", inside_oswiz=True, mac_apps=True)
         self.assertEqual(desktop[desktop.index("-display")+1], "sdl")
@@ -255,8 +272,18 @@ class InstalledAppsTests(unittest.TestCase):
             self.assertEqual(packet(b"P"), b"fixture")
             console.sendall(b"FCK\x2b\x00Z")
             self.assertEqual(json.loads(packet(b"S"))["step"], 4)
-            self.desktop.transcript.return_value = "KWL_SURFACE_FRAME id=1 x=12 y=34\n"
+            self.desktop.transcript.return_value = "KWL_LAUNCHER_READY\nKWL_LAUNCH_FAI"
+            self.assertIn("Linked", json.loads(packet(b"S"))["message"])
+            self.desktop.transcript.return_value += "LED id=1\nKWL_SURFACE_FRAME id=2 x=12 y=34\n"
+            self.assertIn("could not open", json.loads(packet(b"S"))["message"])
+            self.assertIn("opened", json.loads(packet(b"S"))["message"])
             self.assertEqual(packet(b"W"), b"")
+            # Repainting the same slot must not report or minimize again.
+            self.desktop.transcript.return_value += (
+                "KWL_SURFACE_FRAME id=2 x=12 y=34\nKWL_SURFACE_CLOSED id=2\n"
+                "KWL_SURFACE_FRAME id=2 x=12 y=34\n")
+            self.assertIn("still running", json.loads(packet(b"S"))["message"])
+            self.assertIn("opened", json.loads(packet(b"S"))["message"])
             close = EVENT.pack(1, 3, 0, 0)
             renderer.sendall(close)
             self.assertEqual(exact(provider, len(close)), close)
@@ -320,7 +347,7 @@ class InstalledAppsTests(unittest.TestCase):
     def test_launch_requires_verified_channels_before_hidden_guest(self):
         args = Mock(state=self.folder / "state", iso=self.cd, iso_sha256=self.sha, install_sha256=None,
                     dvd_sha256="b"*64, tools=None, tools_sha256=None, ovmf=self.folder,
-                    display="sdl", mac_apps=False, mac_console=False, inside_oswiz=True)
+                    display="sdl", mac_apps=False, mac_console=False, inside_oswiz=True, temporary=False)
         cd = Mock(path=self.cd)
         cd.verify_image.return_value = self.sha
         cd.windows.return_value = (None, None, {"profile": "tiny11"})
@@ -353,6 +380,8 @@ class InstalledAppsTests(unittest.TestCase):
             self.assertEqual(process.call_count, 3)
             command, folder = process.call_args.args[:2]
             self.assertEqual(command[command.index("-display")+1], "none")
+            self.assertIn(self.state.drive("disk"), command)
+            self.assertIn(self.state.drive("variables"), command)
             embedded.assert_called_once_with(desktop, guest, folder)
             legacy.assert_not_called()
 

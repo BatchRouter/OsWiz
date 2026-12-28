@@ -1,4 +1,4 @@
-"""Relay WZF1, WZN1 or WZA1 between two private QEMU chardev sockets on Linux."""
+"""Relay WZF1, WZN1, WZA1 or WZL1 between two private QEMU chardev sockets on Linux."""
 import argparse
 from contextlib import ExitStack
 from pathlib import Path
@@ -13,13 +13,17 @@ from relay import private
 HEADER = struct.Struct("<4sHHHH")
 EVENT = struct.Struct("<HHHH")
 WIDTH, HEIGHT = 320, 176
+LAUNCH_SLOTS = 4
+LAUNCH_HELLO = HEADER.pack(b"WZL1", 0, 3, 0, 0)
 
 
-def exact(peer, size):
+def exact(peer, size, *, allow_eof=False):
     data = bytearray()
     while len(data) < size:
         part = peer.recv(size - len(data))
         if not part:
+            if allow_eof and not data:
+                return None
             raise EOFError("Surface stream interrupted")
         data.extend(part)
     return data
@@ -40,6 +44,20 @@ def frame(windows, linux, ident, close=False, magic=None, header=None):
     return magic
 
 
+def keyframe(windows, linux, header, expected, count):
+    magic, ident, width, height, flags = HEADER.unpack(header)
+    if (magic != b"WZA1" or ident != expected or flags != (0x100 | count)
+            or not 1 <= width <= 960 or not 1 <= height <= 640):
+        raise ValueError("Invalid WZA1 initial window")
+    label = exact(windows, 48)
+    title = label.rstrip(b"\0")
+    if not title or any(c < 32 or c > 126 for c in title):
+        raise ValueError("Invalid WZA1 window label")
+    pixels = exact(windows, width * height * 4)
+    linux.sendall(header + label + pixels)
+    return width, height
+
+
 def applications(windows, linux, header):
     """Validate the bounded initial set before accepting input for any window."""
     count = HEADER.unpack(header)[4] & 0xff
@@ -49,17 +67,7 @@ def applications(windows, linux, header):
     for expected in range(1, count + 1):
         if expected != 1:
             header = exact(windows, HEADER.size)
-        magic, ident, width, height, flags = HEADER.unpack(header)
-        if (magic != b"WZA1" or ident != expected or flags != (0x100 | count)
-                or not 1 <= width <= 960 or not 1 <= height <= 640):
-            raise ValueError("Invalid WZA1 initial window")
-        label = exact(windows, 48)
-        title = label.rstrip(b"\0")
-        if not title or any(c < 32 or c > 126 for c in title):
-            raise ValueError("Invalid WZA1 window label")
-        pixels = exact(windows, width * height * 4)
-        linux.sendall(header + label + pixels)
-        live[ident] = width, height
+        live[expected] = keyframe(windows, linux, header, expected, count)
     return live
 
 
@@ -85,8 +93,14 @@ def exchange(linux, windows):
     # bytes from the Linux guest reach Windows before the initial window set.
     header = exact(windows, HEADER.size)
     magic = bytes(header[:4])
-    apps = magic == b"WZA1"
-    if apps:
+    launcher = magic == b"WZL1"
+    apps = launcher or magic == b"WZA1"
+    if launcher:
+        if header != LAUNCH_HELLO:
+            raise ValueError("Invalid WZL1 launcher announcement")
+        linux.sendall(header)
+        live = {}
+    elif apps:
         live = applications(windows, linux, header)
     else:
         frame(windows, linux, 1, header=header)
@@ -94,22 +108,28 @@ def exchange(linux, windows):
         if magic == b"WZF1":
             frame(windows, linux, 2, magic=magic)
             live[2] = WIDTH, HEIGHT
-    count = len(live)
+    count = LAUNCH_SLOTS if launcher else len(live)
     print("WZF1_BRIDGE_CONNECTED", flush=True)
     with selectors.DefaultSelector() as selector:
         for peer in (windows, linux):
             selector.register(peer, selectors.EVENT_READ)
-        while live:
+        while launcher or live:
             if any(key.fileobj is windows for key, _ in selector.select()):
+                if launcher and not windows.recv(1):
+                    return
                 raise EOFError("Unexpected Windows data or disconnect")
-            event = exact(linux, EVENT.size)
+            event = exact(linux, EVENT.size, allow_eof=launcher)
+            if event is None:
+                return
             ident, op, a, b = EVENT.unpack(event)
-            if ident not in live:
+            if launcher and op == 4:
+                if not 1 <= ident <= count or ident in live or a not in (1, 2) or b:
+                    raise ValueError("Invalid WZL1 launch request")
+            elif ident not in live:
                 raise ValueError("Unknown or closed window")
-            width, height = live[ident]
-            if not (
+            elif not (
                 ((apps or ident == 1) and op == 1 and (a in (8, 13) or 32 <= a <= 126) and b == 0)
-                or ((apps or ident == 2) and op == 2 and a < width and b < height)
+                or ((apps or ident == 2) and op == 2 and a < live[ident][0] and b < live[ident][1])
                 or (op == 3 and a == b == 0)
             ):
                 raise ValueError("Invalid surface event")
@@ -117,7 +137,13 @@ def exchange(linux, windows):
             if apps and any(key.fileobj is windows for key, _ in selector.select(0)):
                 raise EOFError("Unsolicited WZA1 reply or disconnect")
             windows.sendall(event)
-            if apps:
+            if op == 4:
+                header = exact(windows, HEADER.size)
+                if HEADER.unpack(header) == (b"WZA1", ident, 0, 0, 0x400 | count):
+                    linux.sendall(header)
+                else:
+                    live[ident] = keyframe(windows, linux, header, ident, count)
+            elif apps:
                 application_reply(windows, linux, ident, live[ident], count, op == 3)
             else:
                 frame(windows, linux, ident, op == 3, magic)

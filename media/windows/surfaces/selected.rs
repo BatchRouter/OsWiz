@@ -1,5 +1,5 @@
-//! Opt-in installed-guest programs. Selection, executable identity and
-//! process creation stay local. The wire contains only WZA1 inputs.
+//! Opt-in installed-guest programs. Only launcher mode accepts numeric
+//! app aliases over the wire. Executable identity stays guest-local.
 use super::*;
 use std::ffi::OsString;
 use std::mem::ManuallyDrop;
@@ -358,17 +358,70 @@ enum App {
     Note(Editor),
 }
 
-pub(crate) fn publish(
-    input: &std::fs::File,
-    output: PortWriter<&std::fs::File>,
-    selected: Vec<Selection>,
-) -> io::Result<()> {
+impl App {
+    fn open(
+        desktop: &mut [u16],
+        selection: Selection,
+        slot: i32,
+    ) -> io::Result<(apps::Size, Self)> {
+        if selection == Selection::Editor {
+            // Each launch owns a new process and blank, unsaved document.
+            Ok((
+                apps::FIXED,
+                Self::Note(Editor::open(Some(desktop), Some(slot))?),
+            ))
+        } else {
+            let utility = Dialog::launch(desktop, selection)?;
+            let size = utility.client.size()?;
+            Ok((size, Self::Utility(utility, size)))
+        }
+    }
+
+    fn capture(&mut self, event: Option<apps::Input>) -> io::Result<Vec<u8>> {
+        match self {
+            Self::Note(editor) => editor.capture(event),
+            Self::Utility(dialog, size) => dialog.capture(*size, event),
+        }
+    }
+}
+
+fn installed_desktop(action: impl FnOnce(&mut [u16]) -> io::Result<()> + Send) -> io::Result<()> {
     if !cfg!(target_arch = "x86_64") || mini_nt() {
         return Err(io::Error::other(
             "selected apps require an installed Windows x64 guest",
         ));
     }
-    private_desktop(move |desktop| {
+    private_desktop(action)
+}
+
+pub(crate) fn launcher(
+    input: &std::fs::File,
+    output: PortWriter<&std::fs::File>,
+) -> io::Result<()> {
+    installed_desktop(move |desktop| {
+        apps::launcher(
+            input,
+            output,
+            |id, alias| {
+                let (selection, label) = match alias {
+                    1 => (Selection::Editor, format!("Notepad - Temporary {id}")),
+                    2 => (Selection::CharacterMap, "Character Map".to_owned()),
+                    _ => return Err(usage()),
+                };
+                let (size, app) = App::open(desktop, selection, i32::from(id - 1))?;
+                Ok((label, size, app))
+            },
+            App::capture,
+        )
+    })
+}
+
+pub(crate) fn publish(
+    input: &std::fs::File,
+    output: PortWriter<&std::fs::File>,
+    selected: Vec<Selection>,
+) -> io::Result<()> {
+    installed_desktop(move |desktop| {
         let mut slots = Vec::new();
         for selection in selected {
             let label = match selection {
@@ -376,22 +429,10 @@ pub(crate) fn publish(
                 Selection::About => "About Windows",
                 Selection::Editor => "Notepad - Temporary",
             };
-            let (size, app) = if selection == Selection::Editor {
-                (
-                    apps::FIXED,
-                    App::Note(Editor::open(Some(desktop), Some(0))?),
-                )
-            } else {
-                let utility = Dialog::launch(desktop, selection)?;
-                let size = utility.client.size()?;
-                (size, App::Utility(utility, size))
-            };
+            let (size, app) = App::open(desktop, selection, 0)?;
             slots.push((label, size, app));
         }
-        apps::stream_sized(input, output, slots, |app, event| match app {
-            App::Note(editor) => editor.capture(event),
-            App::Utility(dialog, size) => dialog.capture(*size, event),
-        })
+        apps::stream_sized(input, output, slots, App::capture)
     })
 }
 

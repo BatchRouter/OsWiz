@@ -1,4 +1,4 @@
-//! Fixed, ordered app slots. Only a guest-side caller can allocate a slot.
+//! Fixed WZA1 selections and opt-in WZL1 launcher slots.
 //! There is no remote application name, command, file or window handle.
 use super::*;
 
@@ -43,7 +43,7 @@ fn words(out: &mut impl Write, nums: [u16; 4]) -> io::Result<()> {
 }
 
 fn header(out: &mut impl Write, id: u16, count: u16, op: u16, size: Size) -> io::Result<()> {
-    let (w, h) = if op == 3 {
+    let (w, h) = if matches!(op, 3 | 4) {
         (0, 0)
     } else {
         (size.width, size.height)
@@ -115,7 +115,38 @@ pub(super) fn stream_sized<T>(
     }
     let count = slots.len() as u16;
     let mut active = Vec::new();
-    for (label, size, mut client) in slots {
+    for (label, size, client) in slots {
+        let slot = Slot::start(label, size, client, &mut render)?;
+        slot.keyframe(&mut output, active.len() as u16 + 1, count)?;
+        active.push(Some(slot));
+    }
+    output.flush()?;
+    while active.iter().any(Option::is_some) {
+        let mut packet = [0; 8];
+        input.read_exact(&mut packet)?;
+        let [id, op, a, b] = decode(packet);
+        let slot = active
+            .get_mut(usize::from(id.wrapping_sub(1)))
+            .ok_or_else(bad)?;
+        update(slot, &mut output, id, count, [op, a, b], &mut render)?;
+    }
+    Ok(())
+}
+
+struct Slot<T> {
+    client: T,
+    size: Size,
+    title: [u8; 48],
+    pixels: Vec<u8>,
+}
+
+impl<T> Slot<T> {
+    fn start(
+        label: &str,
+        size: Size,
+        mut client: T,
+        render: &mut impl FnMut(&mut T, Option<Input>) -> io::Result<Vec<u8>>,
+    ) -> io::Result<Self> {
         Size::checked(size.width.into(), size.height.into())?;
         if label.is_empty() || label.len() > 48 || !label.bytes().all(|v| (32..=126).contains(&v)) {
             return Err(bad());
@@ -126,43 +157,100 @@ pub(super) fn stream_sized<T>(
         }
         let mut title = [0u8; 48];
         title[..label.len()].copy_from_slice(label.as_bytes());
-        header(&mut output, active.len() as u16 + 1, count, 1, size)?;
-        output.write_all(&title)?;
-        output.write_all(&pixels)?;
-        active.push(Some((client, size, pixels)));
+        Ok(Self {
+            client,
+            size,
+            title,
+            pixels,
+        })
     }
+
+    fn keyframe(&self, out: &mut impl Write, id: u16, count: u16) -> io::Result<()> {
+        header(out, id, count, 1, self.size)?;
+        out.write_all(&self.title)?;
+        out.write_all(&self.pixels)
+    }
+}
+
+fn decode(packet: [u8; 8]) -> [u16; 4] {
+    [0, 2, 4, 6].map(|i| u16::from_le_bytes([packet[i], packet[i + 1]]))
+}
+
+fn update<T>(
+    slot: &mut Option<Slot<T>>,
+    output: &mut impl Write,
+    id: u16,
+    count: u16,
+    [op, a, b]: [u16; 3],
+    render: &mut impl FnMut(&mut T, Option<Input>) -> io::Result<Vec<u8>>,
+) -> io::Result<()> {
+    let current = slot.as_mut().ok_or_else(bad)?;
+    let size = current.size;
+    let event = match (op, a, b) {
+        (1, 8 | 13 | 32..=126, 0) => Input::Key(a),
+        (2, _, _) if a < size.width && b < size.height => Input::Click(a, b),
+        (3, 0, 0) => {
+            *slot = None;
+            header(output, id, count, 3, size)?;
+            return output.flush();
+        }
+        _ => return Err(bad()),
+    };
+    let pixels = render(&mut current.client, Some(event))?;
+    if pixels.len() != size.bytes() {
+        return Err(bad());
+    }
+    header(output, id, count, 2, size)?;
+    delta(output, &current.pixels, &pixels, size)?;
+    current.pixels = pixels;
+    output.flush()
+}
+
+pub(super) fn launcher<T>(
+    mut input: impl Read,
+    mut output: impl Write,
+    mut open: impl FnMut(u16, u16) -> io::Result<(String, Size, T)>,
+    mut render: impl FnMut(&mut T, Option<Input>) -> io::Result<Vec<u8>>,
+) -> io::Result<()> {
+    const COUNT: u16 = 4;
+    let mut active = [const { None }; COUNT as usize];
+    output.write_all(b"WZL1")?;
+    words(&mut output, [0, 3, 0, 0])?;
     output.flush()?;
-    while active.iter().any(Option::is_some) {
+    loop {
         let mut packet = [0; 8];
-        input.read_exact(&mut packet)?;
-        let [id, op, a, b] = [0, 2, 4, 6].map(|i| u16::from_le_bytes([packet[i], packet[i + 1]]));
-        if id == 0 || id > count {
+        let n = input.read(&mut packet)?;
+        if n == 0 {
+            return Ok(());
+        }
+        input.read_exact(&mut packet[n..])?;
+        let [id, op, a, b] = decode(packet);
+        let slot = active
+            .get_mut(usize::from(id.wrapping_sub(1)))
+            .ok_or_else(bad)?;
+        if op != 4 {
+            update(slot, &mut output, id, COUNT, [op, a, b], &mut render)?;
+            continue;
+        }
+        if slot.is_some() || !matches!(a, 1 | 2) || b != 0 {
             return Err(bad());
         }
-        let slot = &mut active[usize::from(id - 1)];
-        let (client, dimensions, previous) = slot.as_mut().ok_or_else(bad)?;
-        let size = *dimensions;
-        let event = match (op, a, b) {
-            (1, 8 | 13 | 32..=126, 0) => Input::Key(a),
-            (2, _, _) if a < size.width && b < size.height => Input::Click(a, b),
-            (3, 0, 0) => {
-                *slot = None;
-                header(&mut output, id, count, 3, size)?;
-                output.flush()?;
-                continue;
+        // Prepare the entire first frame before writing any bytes. Transport
+        // errors cannot be recovered as per-slot launch failures.
+        match open(id, a)
+            .and_then(|(label, size, client)| Slot::start(&label, size, client, &mut render))
+        {
+            Ok(app) => {
+                app.keyframe(&mut output, id, COUNT)?;
+                *slot = Some(app);
             }
-            _ => return Err(bad()),
-        };
-        let pixels = render(client, Some(event))?;
-        if pixels.len() != size.bytes() {
-            return Err(bad());
+            Err(error) => {
+                eprintln!("Guest app {id} unavailable: {error}");
+                header(&mut output, id, COUNT, 4, FIXED)?;
+            }
         }
-        header(&mut output, id, count, 2, size)?;
-        delta(&mut output, previous, &pixels, size)?;
         output.flush()?;
-        *previous = pixels;
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -301,6 +389,137 @@ mod sized_tests {
                 }
             )
             .is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod launcher_tests {
+    use super::*;
+
+    const READY: &[u8] = b"WZL1\0\0\x03\0\0\0\0\0";
+
+    fn packets(events: &[[u16; 4]]) -> Vec<u8> {
+        events
+            .iter()
+            .flatten()
+            .flat_map(|x| x.to_le_bytes())
+            .collect()
+    }
+
+    #[test]
+    fn independent_documents_and_reopen_from_empty() {
+        let input = packets(&[
+            [4, 4, 1, 0],
+            [1, 4, 1, 0],
+            [4, 1, 65, 0],
+            [4, 3, 0, 0],
+            [1, 2, 0, 0],
+            [1, 3, 0, 0],
+            [4, 4, 2, 0],
+            [4, 3, 0, 0],
+        ]);
+        let mut out = Vec::new();
+        let mut calls = Vec::new();
+        launcher(
+            input.as_slice(),
+            &mut out,
+            |id, alias| Ok(("A".into(), Size::checked(1, 1)?, (id, alias))),
+            |client, event| {
+                calls.push((*client, event));
+                Ok(vec![0; 4])
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            calls,
+            [
+                ((4, 1), None),
+                ((1, 1), None),
+                ((4, 1), Some(Input::Key(65))),
+                ((1, 1), Some(Input::Click(0, 0))),
+                ((4, 2), None)
+            ]
+        );
+        assert_eq!(&out[..12], READY);
+        assert_eq!(&out[12..25], b"WZA1\x04\0\x01\0\x01\0\x04\x01A");
+        assert_eq!(&out[25..76], &[0; 51]);
+        assert_eq!(&out[140..152], b"WZA1\x04\0\x01\0\x01\0\x04\x02");
+        assert_eq!(&out[160..172], b"WZA1\x04\0\0\0\0\0\x04\x03");
+        assert_eq!(&out[204..268], &out[12..76]);
+        assert_eq!(&out[268..], &out[160..172]);
+    }
+
+    #[test]
+    fn failed_launch_and_first_capture_leave_other_slot_alive() {
+        let input = packets(&[
+            [1, 4, 1, 0],
+            [2, 4, 2, 0],
+            [2, 4, 2, 0],
+            [2, 4, 2, 0],
+            [1, 1, 65, 0],
+            [2, 4, 2, 0],
+        ]);
+        let mut out = Vec::new();
+        let mut attempt = 0;
+        launcher(
+            input.as_slice(),
+            &mut out,
+            |_, _| {
+                attempt += 1;
+                if attempt == 2 {
+                    return Err(bad());
+                }
+                Ok(("A".into(), Size::checked(1, 1)?, attempt))
+            },
+            |client, event| match (*client, event) {
+                (1, None) | (5, None) => Ok(vec![0; 4]),
+                (1, Some(Input::Key(65))) => Ok(vec![1; 4]),
+                (3, None) => Err(bad()),
+                (4, None) => Ok(vec![]),
+                _ => panic!("unexpected capture"),
+            },
+        )
+        .unwrap();
+        assert_eq!(&out[76..112], b"WZA1\x02\0\0\0\0\0\x04\x04".repeat(3));
+        assert_eq!(&out[112..124], b"WZA1\x01\0\x01\0\x01\0\x04\x02");
+        assert_eq!(&out[136..148], b"WZA1\x02\0\x01\0\x01\0\x04\x01");
+        assert_eq!(out.len(), 200);
+    }
+
+    #[test]
+    fn empty_eof_truncation_and_invalid_transitions() {
+        let run = |input: &[u8]| {
+            let mut out = Vec::new();
+            launcher(
+                input,
+                &mut out,
+                |_, _| Ok(("A".into(), Size::checked(1, 1)?, ())),
+                |_, event| {
+                    assert_eq!(event, None);
+                    Ok(vec![0; 4])
+                },
+            )?;
+            Ok::<_, io::Error>(out)
+        };
+        assert_eq!(run(&[]).unwrap(), READY);
+        assert_eq!(
+            run(&[1; 7]).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        for event in [
+            [0, 4, 1, 0],
+            [5, 4, 1, 0],
+            [2, 4, 0, 0],
+            [2, 4, 3, 0],
+            [2, 4, 1, 1],
+            [1, 4, 2, 0],
+            [2, 1, 65, 0],
+            [2, 3, 0, 0],
+            [1, 2, 1, 0],
+            [1, 3, 1, 0],
+        ] {
+            assert!(run(&packets(&[[1, 4, 1, 0], event])).is_err());
         }
     }
 }

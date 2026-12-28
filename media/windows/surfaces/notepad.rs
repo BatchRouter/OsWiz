@@ -408,6 +408,15 @@ impl Editor {
                 SetForegroundWindow(parent);
             }
             std::thread::sleep(Duration::from_millis(450));
+        } else {
+            // PrintWindow on LTSC can reject a child HWND across processes.
+            // Keep the new, private parent small enough for a bounded print.
+            let parent = unsafe { GetParent(edit) };
+            if !owns(parent, process.pid)
+                || unsafe { SetWindowPos(parent, 0, 0, 0, 640, 420, 0x16) } == 0
+            {
+                return Err(io::Error::other("expected a resizable private Notepad"));
+            }
         }
         size_edit(edit)?;
         Ok(Self {
@@ -451,9 +460,11 @@ impl Editor {
                 }
                 None => {}
             }
-            render_dib(true, |dc| {
-                paint_edit(edit, dc, process.pid, self.winpe, self.paired)
-            })
+            if self.winpe {
+                render_dib(true, |dc| paint_pe(edit, dc, process.pid, self.paired))
+            } else {
+                print_editor(edit, process.pid)
+            }
         })
     }
 }
@@ -545,13 +556,56 @@ extern "system" {
     ) -> i32;
 }
 
-fn paint_edit(edit: Handle, dc: Handle, pid: u32, winpe: bool, paired: bool) -> io::Result<()> {
-    if !winpe {
-        if unsafe { PrintWindow(edit, dc, 1) } == 0 {
-            return Err(io::Error::other("Notepad client print failed"));
+// Print the new Notepad's client only, on its private desktop. No screen
+// pixels are read. Only the checked EDIT rectangle leaves the provider.
+fn print_editor(edit: Handle, pid: u32) -> io::Result<Vec<u8>> {
+    let parent = unsafe { GetParent(edit) };
+    let geometry = || {
+        let mut origin = [0; 2];
+        let mut child = [0; 2];
+        let mut rect = [0; 4];
+        let mut bounds = [0; 4];
+        if !owns(parent, pid)
+            || !owns(edit, pid)
+            || unsafe {
+                GetParent(edit) != parent
+                    || IsIconic(parent) != 0
+                    || IsWindowVisible(edit) == 0
+                    || GetClientRect(parent, &mut rect) == 0
+                    || GetClientRect(edit, &mut bounds) == 0
+                    || ClientToScreen(parent, &mut origin) == 0
+                    || ClientToScreen(edit, &mut child) == 0
+            }
+            || bounds[2] < i32::from(W)
+            || bounds[3] < i32::from(H)
+        {
+            return Err(io::Error::other("private Notepad client unavailable"));
         }
-        return Ok(());
+        let size = apps::Size::checked(rect[2], rect[3])?;
+        let x = child[0].saturating_sub(origin[0]);
+        let y = child[1].saturating_sub(origin[1]);
+        if !(0..=rect[2] - i32::from(W)).contains(&x) || !(0..=rect[3] - i32::from(H)).contains(&y)
+        {
+            return Err(io::Error::other("Notepad client outside parent"));
+        }
+        Ok((size, x as usize, y as usize))
+    };
+    let (size, x, y) = geometry()?;
+    let bitmap = render_sized(size, true, |dc| {
+        if unsafe { PrintWindow(parent, dc, 1) } == 0 || geometry()? != (size, x, y) {
+            return Err(io::Error::other("private Notepad print failed"));
+        }
+        Ok(())
+    })?;
+    let mut result = Vec::with_capacity(SIZE);
+    for row in y..y + usize::from(H) {
+        let start = 4 * (row * usize::from(size.width) + x);
+        result.extend_from_slice(&bitmap[start..start + 4 * usize::from(W)]);
     }
+    Ok(result)
+}
+
+fn paint_pe(edit: Handle, dc: Handle, pid: u32, paired: bool) -> io::Result<()> {
     // Only an owned, visible child EDIT on a diskless Windows setup guest.
     // Never use a desktop DC or fall back to another window.
     unsafe {
@@ -651,6 +705,43 @@ mod tests {
         assert!(!allow_pe(PIN, &wrong, true));
         assert_eq!(size_of::<Startup>(), 104);
         assert_eq!(size_of::<Process>(), 24);
+    }
+
+    #[test]
+    fn private_child_crop() {
+        private_desktop(|_| {
+            let parent = Window::new("STATIC", 0x10000000)?;
+            let pid = std::process::id();
+            let edit = Window(unsafe {
+                CreateWindowExW(
+                    0,
+                    wide("EDIT").as_ptr(),
+                    null(),
+                    0x50000004,
+                    12,
+                    14,
+                    W.into(),
+                    H.into(),
+                    parent.0,
+                    0,
+                    0,
+                    null_mut(),
+                )
+            });
+            assert!(owns(edit.0, pid));
+            assert!(print_editor(edit.0, pid).is_err()); // clipped client
+            assert_ne!(
+                unsafe { SetWindowPos(parent.0, 0, 0, 0, 640, 420, 0x16) },
+                0
+            );
+            assert!(print_editor(edit.0, 0).is_err());
+            let blank = print_editor(edit.0, pid)?;
+            assert_eq!(blank.len(), SIZE);
+            message(edit.0, 0x0102, 65)?;
+            assert!(print_editor(edit.0, pid)? != blank);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

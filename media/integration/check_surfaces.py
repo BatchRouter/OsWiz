@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import select
 import socket
+import stat
 import struct
 import subprocess
 import tempfile
@@ -80,7 +81,7 @@ def viewer(binary, path):
         server.bind(str(path))
         server.listen(1)
         with subprocess.Popen([binary, path], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              bufsize=0) as child:
+                              bufsize=0, env=dict(os.environ, XDG_RUNTIME_DIR=str(path.parent))) as child:
             try:
                 peer, _ = server.accept()
                 with peer:
@@ -153,6 +154,114 @@ def pixel(d, window, x, y):
         return function("XGetPixel", U, P, I, I)(image, 0, 0) & 0xffffff
     finally:
         function("XDestroyImage", I, P)(image)
+
+
+def check_launch(binary, path, d):
+    root = function("XDefaultRootWindow", U, P)(d)
+    address = path.parent / "oswiz-launch.sock"
+    greeting = HEADER.pack(b"WZL1", 0, 3, 0, 0)
+    failed = HEADER.pack(b"WZA1", 1, 0, 0, 0x404)
+    for bad in (HEADER.pack(b"WZL1", 0, 1, 0, 0), HEADER.pack(b"WZL1", 1, 3, 0, 0),
+                greeting + greeting, greeting + failed):
+        with viewer(binary, path) as (proc, link):
+            link.sendall(bad)
+            assert proc.wait(5) == 1
+            assert not address.exists()
+    # Fail closed on a shared directory or occupied launcher path.
+    path.parent.chmod(0o750)
+    try:
+        with viewer(binary, path) as (proc, link):
+            link.sendall(greeting)
+            assert proc.wait(5) == 1
+            assert not address.exists()
+    finally:
+        path.parent.chmod(0o700)
+    address.write_bytes(b"occupied")
+    with viewer(binary, path) as (proc, link):
+        link.sendall(greeting)
+        assert proc.wait(5) == 1
+        assert address.read_bytes() == b"occupied"
+    address.unlink()
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
+        sender.settimeout(5)
+
+        def launch(i, alias):
+            sender.sendto(str(alias).encode(), str(address))
+            assert link.recv(8, socket.MSG_WAITALL) == EVENT.pack(i, 4, alias, 0)
+
+        def frame(i, image):
+            x, y = (80 if i % 2 else 620), (80 if i <= 2 else 376)
+            report(proc, f"KWL_SURFACE_FRAME id={i} x={x} y={y} width=8 height=8 checksum={checksum(image)}")
+
+        def opened(i, title):
+            image = bytes([i]) * 256
+            packet = HEADER.pack(b"WZA1", i, 8, 8, 0x104) + title.encode().ljust(48, b"\0") + image
+            link.sendall(packet[:33])
+            link.sendall(packet[33:])
+            frame(i, image)
+            window = clients(d, root)[title + " (Windows)"]
+            assert pixel(d, window, 0, 0) == i * 0x010101
+            return window
+
+        def closed(i):
+            link.sendall(HEADER.pack(b"WZA1", i, 0, 0, 0x304))
+            report(proc, f"KWL_SURFACE_CLOSED id={i}")
+
+        with viewer(binary, path) as (proc, link):
+            link.sendall(greeting[:7])
+            assert not address.exists()
+            link.sendall(greeting[7:])
+            report(proc, "KWL_LAUNCHER_READY")
+            assert not clients(d, root)
+            info = address.lstat()
+            assert stat.S_ISSOCK(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+            for bad in (b"", b"0", b"3", b"1\0", b"2 /path", b"\x01"):
+                sender.sendto(bad, str(address))
+            assert not select.select([link], [], [], 0.1)[0]
+            launch(1, 1)
+            launch(2, 2)
+            launch(3, 1)
+            launch(4, 2)
+            sender.sendto(b"1", str(address))
+            assert not select.select([link], [], [], 0.1)[0]
+            link.sendall(failed)
+            report(proc, "KWL_LAUNCH_FAILED id=1")
+            win = {i: opened(i, f"Test {i}") for i in (2, 3, 4)}
+            event(d, root, win[2], link, 2, 1)
+            launch(1, 2)
+            event(d, root, win[3], link, 3, 2)
+            event(d, root, win[4], link, 4, 3)
+            link.sendall(HEADER.pack(b"WZA1", 2, 8, 8, 0x204) + bytes(8))
+            frame(2, bytes([2]) * 256)
+            win[1] = opened(1, "Character Map")
+            link.sendall(HEADER.pack(b"WZA1", 3, 8, 8, 0x204) + EVENT.pack(0, 0, 1, 1) + bytes(4))
+            frame(3, bytes(4) + bytes([3]) * 252)
+            closed(4)
+            for i in (1, 3, 2):
+                event(d, root, win[i], link, i, 3)
+                closed(i)
+            assert not clients(d, root)
+            launch(1, 1)
+            new = opened(1, "Notepad")
+            assert new != win[1]
+            event(d, root, new, link, 1, 3)
+            closed(1)
+            link.shutdown(socket.SHUT_WR)
+            assert proc.wait(5) == 1  # provider disconnected
+            assert not address.exists()
+
+        for bad in (HEADER.pack(b"WZA1", 2, 0, 0, 0x404), HEADER.pack(b"WZA1", 1, 1, 0, 0x404),
+                    HEADER.pack(b"WZA1", 1, 8, 8, 0x101), HEADER.pack(b"WZA1", 1, 8, 8, 0x204),
+                    HEADER.pack(b"WZA1", 1, 0, 0, 0x304), HEADER.pack(b"WZA1", 1, 961, 8, 0x104)):
+            with viewer(binary, path) as (proc, link):
+                link.sendall(greeting)
+                report(proc, "KWL_LAUNCHER_READY")
+                launch(1, 1)
+                launch(2, 2)
+                link.sendall(bad)
+                assert proc.wait(5) == 1
+                assert not address.exists()
 
 
 def check(binary, path, d):
@@ -246,7 +355,8 @@ def check(binary, path, d):
             link.sendall(HEADER.pack(b"WZA1", 1, 8, 8, 0x201) + EVENT.pack(*rect))
             assert proc.wait(5) == 1
             assert b"KWL_SURFACE_ERROR" in proc.stderr.read()
-    print("Verified WZF1, WZN1 and WZA1 through four windows, patches, input, close order and invalid streams.")
+    check_launch(binary, path, d)
+    print("Verified WZF1, WZN1, WZA1 and WZL1 through four windows, patches, input, close order and invalid streams.")
 
 
 if __name__ == "__main__":

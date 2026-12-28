@@ -137,12 +137,14 @@ def kit_pin(name):
         raise ValueError("Configure the trusted kit digest in " + key) from exc
 
 
-def command(root, key, *, apps=False, mac=False, mac_console=False):
+def command(root, key, *, apps=False, mac=False, mac_console=False, temporary=False):
     """No executable, state directory, command or extra argument comes from the record."""
     build = read(root, key)
     saved = build.saved(root)
     if mac_console and (not apps or mac):
         raise ValueError("A Mac console pipe requires an app session with no other Mac feed")
+    if temporary and not apps:
+        raise ValueError("Temporary overlays require an installed app test")
     if apps and not saved:
         raise ValueError("Install Windows and finish first-run setup before testing apps")
     windows = KIT / "media/windows"
@@ -165,6 +167,8 @@ def command(root, key, *, apps=False, mac=False, mac_console=False):
         if apps:
             args += ["--inside-oswiz", "--tools", str(advanced / "OsWiz-Tools.iso"),
                      "--tools-sha256", kit_pin("TOOLS")]
+            if temporary:
+                args.append("--temporary")
         else:
             args += ["--resume", "--disk-only"]
     else:
@@ -203,12 +207,16 @@ def picker(parent, root, preferred=None):
     include = ttk.Checkbutton(box, text="Show approved Mac windows during the app test (view only)",
                               variable=include_apps)
     include.grid(sticky="w", pady=(0, 12))
+    temporary = tk.BooleanVar(master=window, value=False)
+    overlay = ttk.Checkbutton(box, text="Discard Windows changes after this app test",
+                              variable=temporary)
+    overlay.grid(sticky="w", pady=(0, 12))
     buttons = ttk.Frame(box)
     buttons.grid(sticky="e")
     def start(apps=False, mac=False):
         build = builds[menu.current()]
         try:
-            cmd = command(root, build.iso, apps=apps, mac=mac)
+            cmd = command(root, build.iso, apps=apps, mac=mac, temporary=apps and temporary.get())
             if mac:
                 if apps:
                     from macos.transport.receive import start_viewer
@@ -236,6 +244,7 @@ def picker(parent, root, preferred=None):
         link.state(["disabled"])
         apps_button.state(["disabled"])
         include.state(["disabled"])
+        overlay.state(["disabled"])
         details.set("The launcher is checking the image. Keep the terminal open. Setup runs in the VM.")
         def poll():
             if vm.poll() is None:
@@ -263,6 +272,7 @@ def picker(parent, root, preferred=None):
             link.state(["disabled"])
             apps_button.state(["disabled"])
             include.state(["disabled"])
+            overlay.state(["disabled"])
             return
         boot.configure(text="Resume VM" if saved else "Boot installer in VM")
         boot.state(["!disabled"])
@@ -270,6 +280,8 @@ def picker(parent, root, preferred=None):
         apps_button.state(["!disabled" if saved else "disabled"])
         include.state(["!disabled" if saved else "disabled"])
         include_apps.set(False)
+        overlay.state(["!disabled" if saved else "disabled"])
+        temporary.set(False)
         mode = ("Resume the saved disk. After Windows setup, use Test installed apps to open apps inside ShellWiz."
                 if saved else "Review settings inside SetupWiz. Only an explicit install creates a new 64 GiB sparse VM disk.")
         if build.ipsw:
@@ -287,6 +299,7 @@ def main():
     mode.add_argument("--list", action="store_true")
     mode.add_argument("--boot", metavar="BUILD_SHA256")
     mode.add_argument("--apps", metavar="BUILD_SHA256")
+    parser.add_argument("--temporary", action="store_true", help="Discard Windows changes after --apps")
     parser.add_argument("--iso-sha256")
     feed = parser.add_mutually_exclusive_group()
     feed.add_argument("--mac", action="store_true", help="Read a restore preview with --boot or selected Mac windows with --apps")
@@ -297,6 +310,8 @@ def main():
             raise ValueError("Select --library and provide --iso-sha256 only with --register")
         if args.mac_console and not args.apps:
             raise ValueError("Mac console input requires --apps")
+        if args.temporary and not args.apps:
+            raise ValueError("Temporary overlays require --apps")
         if args.mac and not (args.boot or args.apps):
             raise ValueError("Mac input requires an explicit VM launch")
         if args.register:
@@ -306,7 +321,7 @@ def main():
                 print(item.iso, "saved" if item.saved(args.library) else "new", item.image)
         else:
             cmd = command(args.library, args.boot or args.apps, apps=bool(args.apps),
-                          mac=args.mac, mac_console=args.mac_console)
+                          mac=args.mac, mac_console=args.mac_console, temporary=args.temporary)
             sys.exit(subprocess.call(cmd))
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))

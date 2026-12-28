@@ -1,4 +1,5 @@
-// Native controls (WZF1), classic Notepad (WZN1), or up to four app clients (WZA1).
+// Native controls (WZF1), classic Notepad (WZN1), or up to four app clients (WZA1, WZL1).
+#define _POSIX_C_SOURCE 200809L
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <errno.h>
@@ -9,6 +10,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 enum { WIDTH = 320, HEIGHT = 176, HEADER = 12, LABEL = 48, RECT = 8,
@@ -17,13 +19,15 @@ enum protocol { UNKNOWN, CONTROLS, NOTEPAD, APPS };
 struct surface {
     Window window;
     XImage *image;
-    int mapped, closing, closed;
+    int opening, mapped, closing, closed;
     uint32_t checksum;
 };
 static struct surface windows[MAX_WINDOWS];
 static enum protocol mode;
 static unsigned count, initialized, closed;
-// A patch or close must match the oldest outstanding input, even when
+static int launcher = -1;
+static struct sockaddr_un launch_addr = {.sun_family = AF_UNIX};
+// A launch, patch or close must match the oldest outstanding input, even when
 // the user switches windows before a previous response arrives.
 static struct request { unsigned id, op; } pending[MAX_PENDING];
 static unsigned first, queued;
@@ -113,6 +117,29 @@ static int valid_label(const unsigned char *label) {
     return 1;
 }
 
+static int start_launcher(void) {
+    const char *dir = getenv("XDG_RUNTIME_DIR");
+    struct stat st;
+    if (!dir || dir[0] != '/' || lstat(dir, &st) || !S_ISDIR(st.st_mode) ||
+        st.st_uid != geteuid() || (st.st_mode & 07777) != 0700) return -1;
+    int len = snprintf(launch_addr.sun_path, sizeof launch_addr.sun_path,
+                       "%s/oswiz-launch.sock", dir);
+    if (len < 0 || (size_t)len >= sizeof launch_addr.sun_path) return -1;
+    int sock = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (sock < 0) return -1;
+    // Never unlink an existing endpoint belonging to another viewer.
+    mode_t previous = umask(0177);
+    int status = bind(sock, (struct sockaddr *)&launch_addr, sizeof launch_addr);
+    umask(previous);
+    if (status) { close(sock); return -1; }
+    launcher = sock;
+    if (chmod(launch_addr.sun_path, 0600)) return -1;
+    mode = APPS;
+    count = MAX_WINDOWS;
+    puts("KWL_LAUNCHER_READY");
+    return 0;
+}
+
 // Keep incomplete frames separate so Expose repaints the last good image.
 // Read exactly one bounded header, optional descriptor or pixel body per poll.
 static int receive_frame(int fd) {
@@ -125,6 +152,11 @@ static int receive_frame(int fd) {
     if (have < need) return 0;
     unsigned id = word(frame + 4), w = word(frame + 6), h = word(frame + 8);
     unsigned flags = word(frame + 10), op = flags >> 8;
+    if (!memcmp(frame, "WZL1", 4)) {
+        if (mode || id || w != 3 || h || flags) return -1;
+        have = 0;
+        return start_launcher();
+    }
     enum protocol kind = !memcmp(frame, "WZF1", 4) ? CONTROLS :
                          !memcmp(frame, "WZN1", 4) ? NOTEPAD :
                          !memcmp(frame, "WZA1", 4) ? APPS : UNKNOWN;
@@ -138,13 +170,23 @@ static int receive_frame(int fd) {
     if (s->closed) return -1;
     unsigned x = 0, y = 0, pw = w, ph = h, offset = HEADER;
     if (kind == APPS) {
-        if (op == 1) {
-            if (id != initialized + 1 || !w || !h || w > MAX_WIDTH || h > MAX_HEIGHT) return -1;
+        if (op == 1 || op == 4) {
+            if (launcher >= 0) {
+                if (!queued || pending[first].id != id || pending[first].op != 4 ||
+                    !s->opening || s->image) return -1;
+            } else if (op != 1 || id != initialized + 1) return -1;
+            if (op == 4) {
+                if (w || h) return -1;
+                s->opening = 0;
+                printf("KWL_LAUNCH_FAILED id=%u\n", id);
+                goto complete;
+            }
+            if (!w || !h || w > MAX_WIDTH || h > MAX_HEIGHT) return -1;
             offset += LABEL;
             if (have == HEADER) { need = offset; return 0; }
             if (!valid_label(frame + HEADER)) return -1;
         } else {
-            if (initialized != count || !queued || pending[first].id != id ||
+            if ((launcher < 0 && initialized != count) || !s->image || !queued || pending[first].id != id ||
                 op != (pending[first].op == 3 ? 3u : 2u)) return -1;
             if (op == 3) {
                 if (w || h) return -1;
@@ -166,15 +208,20 @@ static int receive_frame(int fd) {
         if (!s->closing) return -1;
         XDestroyWindow(display, s->window);
         XSync(display, False);
-        s->closed = 1;
-        ++closed;
+        XDestroyImage(s->image);
+        *s = (struct surface){0};
+        if (launcher < 0) {
+            s->closed = 1;
+            ++closed;
+        }
         printf("KWL_SURFACE_CLOSED id=%u\n", id);
     } else {
         need = offset + (size_t)pw * ph * 4;
         if (have < need) return 0;
         if (!s->image) {
             if (create_window(s, (int)w, (int)h, frame + HEADER)) return -1;
-            ++initialized;
+            s->opening = 0;
+            if (launcher < 0) ++initialized;
         }
         for (unsigned row = 0; row < ph; ++row)
             memcpy(s->image->data + ((y + row) * w + x) * 4,
@@ -187,12 +234,42 @@ static int receive_frame(int fd) {
         }
         paint(s, 1, x, y, pw, ph);
     }
-    if (kind == APPS && op != 1) {
+complete:
+    if (kind == APPS && (op != 1 || launcher >= 0)) {
         first = (first + 1) % MAX_PENDING;
         --queued;
     }
     have = 0;
     need = HEADER;
+    return 0;
+}
+
+static int send_request(int fd, unsigned id, unsigned op, unsigned a, unsigned b) {
+    if (mode == APPS) {
+        if (queued == MAX_PENDING) return -1;
+        pending[(first + queued++) % MAX_PENDING] = (struct request){ id, op };
+    }
+    unsigned char msg[8] = { id, 0, op, 0, a, a >> 8, b, b >> 8 };
+    for (size_t sent = 0; sent < sizeof msg;) {
+        ssize_t n = send(fd, msg + sent, sizeof msg - sent, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        sent += (size_t)n;
+    }
+    return 0;
+}
+
+static int handle_launch(int fd) {
+    unsigned char msg[2];
+    ssize_t n = recv(launcher, msg, sizeof msg, 0);
+    if (n < 0) return errno == EINTR ? 0 : -1;
+    if (n != 1 || (msg[0] != '1' && msg[0] != '2') || queued == MAX_PENDING) return 0;
+    for (unsigned i = 0; i < MAX_WINDOWS; ++i) {
+        struct surface *s = &windows[i];
+        if (s->opening || s->image) continue;
+        s->opening = 1;
+        return send_request(fd, i + 1, 4, msg[0] - '0', 0);
+    }
     return 0;
 }
 
@@ -228,36 +305,29 @@ static int handle_event(int fd, XEvent *event) {
         if (a >= (unsigned)s->image->width || b >= (unsigned)s->image->height) return 0;
         op = 2;
     } else return 0;
-    if (mode == APPS) {
-        if (queued == MAX_PENDING) return -1;
-        pending[(first + queued++) % MAX_PENDING] = (struct request){ id, op };
-    }
-    unsigned char msg[8] = { id, 0, op, 0, a, a >> 8, b, b >> 8 };
-    for (size_t sent = 0; sent < sizeof msg;) {
-        ssize_t n = send(fd, msg + sent, sizeof msg - sent, MSG_NOSIGNAL);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return -1;
-        sent += (size_t)n;
-    }
-    return 0;
+    return send_request(fd, id, op, a, b);
 }
 
 static int run(int fd) {
-    struct pollfd fds[] = {{fd, POLLIN, 0}, {ConnectionNumber(display), POLLIN, 0}};
-    while (!count || closed < count) {
+    struct pollfd fds[] = {{fd, POLLIN, 0}, {ConnectionNumber(display), POLLIN, 0},
+                           {-1, POLLIN, 0}};
+    while (launcher >= 0 || !count || closed < count) {
         while (queued < MAX_PENDING && XPending(display)) {
             XEvent event;
             XNextEvent(display, &event);
             if (handle_event(fd, &event)) return 1;
         }
         // Stop consuming X input when the reply queue fills. Poll the
-        // provider alone until at least one complete reply has arrived.
+        // provider for replies and discard excess launcher requests.
         fds[1].events = queued == MAX_PENDING ? 0 : POLLIN;
-        if (poll(fds, 2, -1) < 0) {
+        fds[2].fd = launcher;
+        if (poll(fds, 3, -1) < 0) {
             if (errno == EINTR) continue;
             return 1;
         }
         if (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) return 1;
+        if (fds[2].revents & (POLLERR | POLLHUP | POLLNVAL)) return 1;
+        if ((fds[2].revents & POLLIN) && handle_launch(fd)) return 1;
         if (fds[0].revents && receive_frame(fd)) return 1;
     }
     return 0;
@@ -283,6 +353,10 @@ int main(int argc, char **argv) {
     }
     int status = run(fd);
     if (status) fprintf(stderr, "KWL_SURFACE_ERROR invalid or interrupted stream\n");
+    if (launcher >= 0) {
+        unlink(launch_addr.sun_path);
+        close(launcher);
+    }
     close(fd);
     for (int i = 0; i < MAX_WINDOWS; ++i)
         if (windows[i].image) XDestroyImage(windows[i].image);

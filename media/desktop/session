@@ -26,6 +26,25 @@ fi
 if [ "$windows_apps" = 0 ] && [ -x /usr/local/bin/setupwiz ] &&
     [ -x /usr/local/bin/wiz-surfaces ] && /usr/local/bin/wiz-console --apps surfaces; then
     touch /run/wiz/surfaces.apps
+    # ShellWiz scans its app catalog at startup. Expose shortcuts only in a
+    # session wired for independent Windows app windows.
+    for alias in notepad charmap; do
+        case "$alias" in
+            notepad) title=Notepad; icon=accessories-text-editor ;;
+            charmap) title="Character Map"; icon=accessories-character-map ;;
+        esac
+        cat >"/usr/share/applications/oswiz-win-$alias.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$title (Windows)
+Comment=Open $title in the linked Windows VM
+Exec=/usr/local/bin/setupwiz --open $alias
+TryExec=/usr/local/bin/setupwiz
+Icon=$icon
+Terminal=false
+Categories=Utility;
+EOF
+    done
 fi
 if [ -x /usr/bin/wiz-companion ] && [ ! -x /usr/local/bin/setupwiz ]; then
     for system in windows macos; do

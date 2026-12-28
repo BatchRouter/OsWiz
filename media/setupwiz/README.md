@@ -9,6 +9,23 @@ The [Windows media kit and VM library](../VM-LIBRARY.md) can launch a
 verified build directly from **Test in VM**. Start with **Boot installer
 in VM**. After allocating a saved disk, the same build offers **Resume VM**.
 
+## Open apps from ShellWiz
+
+Start **Test installed apps** with a current desktop and Windows tools CD.
+In the Windows guest, run `SHOWAPPS.CMD`, choose **L** and keep the provider
+open. Press F12 to return to the Windows panel. The panel and the ShellWiz
+app entries for Notepad and Character Map use the same local Rust sender.
+Each action requests one new window. Close a window to free one of the
+four slots. Test documents are temporary.
+
+The Linux session registers both shortcuts before ShellWiz starts, only
+when the independent app port is present. The viewer binds a private
+datagram socket after the guest advertises the launcher. Each shortcut
+calls `setupwiz --open notepad` or `setupwiz --open charmap`, which sends
+one byte and exits without opening a second setup control connection.
+Only the existing provider on the Windows side can start the two pinned
+executables. See [the launch protocol](../integration/GUEST-SURFACES.md).
+
 ## Build the guest UI
 
 On Ubuntu x86-64, use the same Rust toolchain as ShellWiz and the pinned

@@ -39,12 +39,20 @@ def tools_image(path, digest):
     return image
 
 
-def windows_command(qemu, state, tools, display="gtk"):
+def windows_command(qemu, state, tools, display="gtk", *, temporary_folder=None):
     cmd = whpx.machine(qemu)
     cmd.remove("-no-reboot")
-    cmd[cmd.index("if=pflash,unit=1,format=raw,file=vars.fd")] = state.drive("variables")
+    disk = state.drive("disk")
+    if temporary_folder is None:
+        cmd[cmd.index("if=pflash,unit=1,format=raw,file=vars.fd")] = state.drive("variables")
+    else:
+        # QEMU runs in this fresh private directory. Protect the original
+        # writable pflash attachment as well as the Windows disk.
+        with state.variables.open("rb") as source, (temporary_folder / "vars.fd").open("xb") as target:
+            shutil.copyfileobj(source, target)
+        disk += ",snapshot=on"
     cmd.extend(["-S", "-display", display, "-name", "OsWiz - Windows lab VM", "-boot", "order=c,strict=on",
-                "-drive", state.drive("disk"), "-device", "ide-hd,bus=ide.0,drive=test",
+                "-drive", disk, "-device", "ide-hd,bus=ide.0,drive=test",
                 "-device", "qemu-xhci",
                 "-device", "virtio-serial-pci,id=wzfbus",
                 "-chardev", "socket,id=wzf,path=provider.sock,server=on,wait=off",
@@ -233,10 +241,11 @@ def serve_embedded(desktop, windows, folder):
                     resumed = False
                     raise
                 worker.start()
-                monitor.report(3, "Windows running. Sign in and run SHOWAPPS.CMD from the tools CD.")
+                monitor.report(3, "Windows is running. Open SHOWAPPS.CMD on the tools CD and choose L.")
                 print("WZF1_BRIDGE_READY", flush=True)
                 print("In SetupWiz, open controls, sign in manually and run SHOWAPPS.CMD "
-                      "from the tools CD. Shut down Windows before closing OsWiz.", flush=True)
+                      "from the tools CD. Choose L to link apps, then press F12. "
+                      "Shut down Windows before closing OsWiz.", flush=True)
                 setup_host.watch(args, monitor, desktop, windows, folder, None, saved=True)
             finally:
                 stopping.set()
@@ -315,7 +324,11 @@ def run(args):
                 desktop_timer.cancel()
                 if tools:
                     tools_image(tools, args.tools_sha256)
-                command = windows_command(qemu, state, tools, "none" if inside else args.display)
+                temporary = getattr(args, "temporary", False)
+                if temporary:
+                    print("Temporary app session. Windows disk and firmware changes will be discarded.", flush=True)
+                command = windows_command(qemu, state, tools, "none" if inside else args.display,
+                                          temporary_folder=folder if temporary else None)
                 source = mac_source(mac_enabled, console=console)
                 with mac_view(desktop, folder, source, console=console):
                     with whpx.process(command, folder, serial, "installed Windows") as (windows, timer):
@@ -336,6 +349,8 @@ def main():
     parser.add_argument("--state", type=Path, required=True, help="existing installed SetupWiz state directory")
     parser.add_argument("--tools", type=Path, help="optional read-only guest tools CD")
     parser.add_argument("--tools-sha256")
+    parser.add_argument("--temporary", action="store_true",
+                        help="Use a disposable disk overlay and a temporary copy of firmware variables")
     parser.add_argument("--inside-oswiz", action="store_true",
                         help="Show the Windows console and app windows inside OsWiz only")
     apple = parser.add_mutually_exclusive_group()

@@ -128,6 +128,30 @@ slots. The [diskless deployment check](../windows/setup_diagnostic.md)
 uses this protocol with `--multi`. The [X11 client test](check_surfaces.py)
 expects a fresh private virtual display and synthetic records.
 
+## Launching from the Linux desktop
+
+For an installed, disposable Windows guest with a matching client and
+provider, manually run `OSWIZ.EXE --guest-launcher` in Windows after
+`WZF1_BRIDGE_READY`. Only this provider mode offers launches. The bridge
+recognizes it from the first packet and takes no additional arguments.
+
+- Windows sends exactly one little-endian `<4sHHHH>` announcement
+  `(WZL1, 0, 3, 0, 0)`. The mask 3 enables both aliases. No windows
+  are open yet.
+- Linux opens a free slot with `<HHHH>` containing slot ID 1–4, kind 4,
+  alias 1 for Notepad or 2 for Character Map, and zero. The request
+  carries no path, command line or file data.
+- Windows replies with WZA1 and the requested ID. Flags `0x104` introduce
+  the bounded dimensions, 48-byte label and full BGRX image described
+  above. Flags `0x404` with zero dimensions and no payload indicate a
+  failed launch. The slot stays free and other windows are unaffected.
+- Only one request may be outstanding. Live slots use the same key,
+  click and close events as WZA1. Count always means capacity 4, so
+  patch flags are `0x204` and close flags are `0x304`. A successful
+  close frees the ID for reuse, even after the last window closes.
+  The channel stays open until disconnect. Shut down Windows through
+  the installed guest controls.
+
 ## Limits and checks
 
 The Notepad mode shows the owned EDIT client on a separate Win32 desktop.
@@ -142,7 +166,7 @@ non-ASCII input, pointer selection, persistence and resize are unsupported.
 [WZF1](CONTROLS.md) with ID 1 only. A 320 × 176 BGRX frame opens the
 window. Each accepted key produces a frame. A zero-size reply acknowledges
 close. A connection cannot change protocols. Existing bridge status markers
-use the WZF1 prefix for all three modes.
+use the WZF1 prefix for all modes.
 
 Run the Windows Rust tests from CONTROLS.md. On Linux, run
 `cd media/integration && python3 -B -m unittest test_guest_bridge test_native_windows`.
@@ -151,4 +175,6 @@ live control round trip over both sockets. Tests use synthetic inputs,
 including a private Win32 EDIT and synthetic WZN1 frames. They do not
 launch Microsoft Notepad. The deployment diagnostic has demonstrated the
 driver and two-VM link with the pinned editor in the Windows setup environment.
-The installed LTSC private desktop path still needs its own live test.
+The [installed LTSC test](../windows/installed_apps.md) exercised a private
+desktop with the WZL1 launcher. The older WZN1 mode was tested with
+synthetic frames only.
