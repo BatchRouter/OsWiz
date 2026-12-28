@@ -1,6 +1,7 @@
 """Preview a verified Windows DVD inside ShellWiz on a Windows WHPX host."""
 import argparse
 from contextlib import contextmanager
+import errno
 import json
 import os
 from pathlib import Path
@@ -62,6 +63,14 @@ def process(command, folder, serial, name):
                 except subprocess.TimeoutExpired:
                     vm.kill()
                     vm.wait()
+            # BufferedWriter.close retries any interrupted QMP flush. Once
+            # the child is reaped that retry can only hit the closed pipe.
+            # Do not let Popen.__exit__ mask the actual VM exit status.
+            try:
+                vm.stdin.close()
+            except OSError as exc:
+                if vm.returncode is None or exc.errno not in (errno.EPIPE, errno.EINVAL):
+                    raise
 
 
 def verified_desktop(cd, args):

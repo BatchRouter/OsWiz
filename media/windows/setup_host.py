@@ -1,6 +1,7 @@
 """Host transports for the in-guest SetupWiz app. No host GUI or network listeners."""
 from contextlib import ExitStack
 import hashlib
+import json
 import subprocess
 import sys
 import ctypes
@@ -202,6 +203,25 @@ def wait_shell(desktop):
         time.sleep(0.5)
 
 
+def request_frame(windows, frame):
+    """A shutdown can close QMP while select() is waiting for the next frame."""
+    if windows.vm.poll() is not None:
+        return False
+    try:
+        windows.request("screendump", filename=str(frame), format="png")
+    except (OSError, json.JSONDecodeError):
+        # A Windows pipe write after process exit can report EINVAL. Let the
+        # watch loop classify the exit status. Preserve errors from live VMs.
+        try:
+            windows.vm.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        if windows.vm.poll() is None:
+            raise
+        return False
+    return True
+
+
 def watch(args, monitor, desktop, windows, folder, feed, saved, *, first_boot=False, deployment=None):
     pipe = monitor.stream
     frame = folder / "frame.png"
@@ -272,7 +292,8 @@ def watch(args, monitor, desktop, windows, folder, feed, saved, *, first_boot=Fa
         if now >= capture_at:
             capture_at = now + (0.25 if controls.engaged else 1)
             if not waiting:
-                windows.request("screendump", filename=str(frame), format="png")
+                if not request_frame(windows, frame):
+                    break
                 with frame.open("rb") as f:
                     data = f.read((8 << 20) + 1)
                 frame.unlink()

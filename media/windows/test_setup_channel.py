@@ -1,17 +1,76 @@
 from io import BytesIO
 from types import SimpleNamespace
 import json
+import os
 from pathlib import Path
 import struct
+import subprocess
+import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 import setup_host
 import setup_input
 import setup_mac
 import setup_monitor
+import whpx
 
 
 class Channel(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("TEST_QEMU"), "Set TEST_QEMU to a trusted local QEMU")
+    def test_real_qmp_exit_during_frame_request(self):
+        cmd = [os.environ["TEST_QEMU"], "-machine", "none", "-nodefaults", "-no-user-config",
+               "-nic", "none", "-S", "-display", "none", "-monitor", "none", "-serial", "none"]
+        for force in (False, True):
+            with self.subTest(force=force), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                with whpx.process(cmd, folder, folder / "unused", "fixture") as (guest, _):
+                    send = guest.request
+
+                    def close_first(name, **kwargs):
+                        if force:
+                            guest.vm.kill()
+                        else:
+                            send("quit")
+                        guest.vm.wait(timeout=6)
+                        return send(name, **kwargs)
+
+                    guest.request = close_first
+                    self.assertFalse(setup_host.request_frame(guest, folder / "frame.png"))
+                    self.assertEqual(bool(guest.vm.returncode), force)
+
+    def test_guest_exit_while_capturing_frames(self):
+        for error in (OSError(22, "Invalid argument"), json.JSONDecodeError("EOF", "", 0)):
+            windows = Mock()
+            windows.vm.poll.side_effect = [None, 0]
+            windows.request.side_effect = error
+            self.assertFalse(setup_host.request_frame(windows, Path("frame.png")))
+            windows.vm.wait.assert_called_once_with(timeout=2)
+            windows.vm.poll.side_effect = None
+            windows.vm.poll.return_value = None
+            windows.vm.wait.side_effect = subprocess.TimeoutExpired("vm", 2)
+            with self.assertRaises(type(error)):
+                setup_host.request_frame(windows, Path("frame.png"))
+
+    def test_shutdown_while_waiting_for_frame_checks_exit_status(self):
+        for status in (0, 1):
+            desktop, windows, monitor = Mock(), Mock(), Mock()
+            desktop.vm.poll.return_value = None
+            desktop.transcript.return_value = ""
+            windows.vm.poll.side_effect = [None, status, status]
+            windows.vm.returncode = status
+            with patch.object(setup_host.select, "select", return_value=([], [], [])), \
+                    patch.object(setup_host.time, "monotonic", side_effect=[0, 0, 1]):
+                args = self.options(control=True, resume=True)
+                if status:
+                    with self.assertRaisesRegex(RuntimeError, "Windows VM stopped"):
+                        setup_host.watch(args, monitor, desktop, windows, Path("."), None, True)
+                    monitor.send.assert_not_called()
+                else:
+                    setup_host.watch(args, monitor, desktop, windows, Path("."), None, True)
+                    monitor.send.assert_called_once_with(b"E", b"")
+                windows.request.assert_not_called()
+
     def options(self, **args):
         defaults = dict(state=None, resume=False, evidence=None, check_profile=False,
                         dvd=None, control=False, mac_feed=False)
