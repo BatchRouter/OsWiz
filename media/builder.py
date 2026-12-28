@@ -60,6 +60,8 @@ def command(args):
             cmd.extend([flag, str(file), hash_flag, digest(sha)])
         if args.require_all:
             cmd.append("--require-all")
+        if getattr(args, "vm_library", None):
+            cmd.extend(["--vm-library", str(args.vm_library)])
         return cmd
     cmd = WSL.copy() if os.name == "nt" else []
     tools = os.environ.get("OSWIZ_BUILD_TOOLS")
@@ -152,6 +154,18 @@ def window(args):
     ttk.Label(panel, textvariable=status, wraplength=490).grid(row=13, column=0, columnspan=2, sticky="w")
     bar = ttk.Progressbar(panel, mode="indeterminate")
     bar.grid(row=14, column=0, columnspan=3, sticky="ew", pady=(12, 0))
+    preferred = None
+    library = getattr(args, "vm_library", None)
+    if library:
+        def choose():
+            import vm_library
+            try:
+                vm_library.picker(root, library, preferred)
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Check the VM library", str(exc))
+        ttk.Button(panel, text="Test in VM…", command=choose).grid(row=15, column=2, sticky="e", pady=(14, 0))
+        ttk.Label(panel, text="Verified Tiny11 builds can start in SetupWiz or resume a saved VM.",
+                  wraplength=480).grid(row=15, column=0, columnspan=2, sticky="w", pady=(14, 0))
     def start():
         try:
             for key, var in entries.items():
@@ -161,7 +175,8 @@ def window(args):
                 else:
                     setattr(args, key, text)
             args.stock, args.require_all = stock.get(), require.get()
-            proc = subprocess.Popen(command(args))
+            argv = command(args)
+            proc = subprocess.Popen(argv)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             messagebox.showerror("Check your media", str(error))
             return
@@ -170,13 +185,20 @@ def window(args):
         bar.start()
         root.protocol("WM_DELETE_WINDOW", lambda: messagebox.showinfo("Building", "Wait for the builder to finish."))
         def poll():
+            nonlocal preferred
             if proc.poll() is None:
                 root.after(350, poll)
                 return
             bar.stop()
             button.state(["!disabled"])
             root.protocol("WM_DELETE_WINDOW", root.destroy)
-            status.set(f"Saved {args.output}" if proc.returncode == 0 else "Build failed. See the terminal output.")
+            if proc.returncode:
+                status.set("Check the terminal for the build or VM registration error.")
+            elif "--vm-library" in argv:
+                preferred = args.output.absolute()
+                status.set(f"Saved {args.output.name}. Choose Test in VM to open SetupWiz.")
+            else:
+                status.set(f"Saved {args.output}")
         poll()
     button = ttk.Button(panel, text="Create ISO", command=start)
     button.grid(row=13, column=2, sticky="e")
@@ -187,6 +209,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-iso", type=Path, default=HERE.parent / "OsWiz.iso")
     parser.add_argument("--base-sha256", default=os.environ.get("OSWIZ_BASE_SHA256"))
+    parser.add_argument("--vm-library", type=Path, default=os.environ.get("OSWIZ_VM_LIBRARY"),
+                        help="Register native Windows Tiny11 builds in a private local VM library")
     parser.add_argument("--refresh", action="store_true",
                         help="Update the desktop and optionally replace Windows with Tiny11")
     for name in ("windows", "macos", "source"):

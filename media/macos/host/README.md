@@ -20,6 +20,10 @@ support. Reserve room for a full copy of the IPSW and the growing
 SHA-256 of the **original IPSW**, recorded independently of the ISO.
 The SHA-256 of the complete ISO is a different value.
 
+To monitor this restore inside SetupWiz, use the
+[one-use SSH preview](../installer_link/README.md) in place of the plain
+setup command below. Connect the reader before confirming **INSTALL**.
+
 ```sh
 # From the checkout root on the Mac
 launcher="$PWD/media/macos/host/launch.sh"

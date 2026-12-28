@@ -116,6 +116,18 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(argv.count("env"), 1)
         self.assertIn("PYTHONPATH=/private/python modules", argv)
 
+    def test_native_library_is_opt_in_and_does_not_start_a_vm(self):
+        args = self.select_tiny11()
+        with patch.object(builder, "os", wraps=os) as platform:
+            platform.name = "nt"
+            platform.environ = {"OSWIZ_NATIVE_PACK": "1"}
+            self.assertNotIn("--vm-library", builder.command(args))
+            args.vm_library = args.output.parent / "private VMs"
+            argv = builder.command(args)
+            self.assertEqual(argv[argv.index("--vm-library")+1], str(args.vm_library))
+            self.assertNotIn("--deploy-new", argv)
+            self.assertFalse(args.vm_library.exists())
+
     def test_tiny11_rejects_mixed_incomplete_or_missing_inputs(self):
         args = self.select_tiny11()
         for key, value in (("tiny11_iso", None), ("tiny11_report", None), ("tiny11_report", args.output),

@@ -71,6 +71,37 @@ class Channel(unittest.TestCase):
                     monitor.send.assert_called_once_with(b"E", b"")
                 windows.request.assert_not_called()
 
+    def test_continuous_input_cannot_postpone_frames(self):
+        desktop, windows, monitor = Mock(), Mock(), Mock()
+        desktop.vm.poll.return_value = windows.vm.poll.return_value = None
+        desktop.transcript.return_value = ""
+        captures = []
+        tick = 0
+
+        def ready(readers, *_):
+            nonlocal tick
+            tick += 1
+            return (readers if tick > 32 else [], [], [])
+
+        def capture(guest, path):
+            captures.append(tick)
+            path.write_bytes(bytes([tick]))
+            return True
+
+        # A key every 31.25 ms. Ack the first frame immediately, hold the
+        # second across another deadline, then permit a third refresh.
+        key = b"K\x04\x00"
+        monitor.stream.recv.side_effect = [b"FC" + key] + [key] * 9 + [b"F" + key] + [key] * 4 + [b"X"]
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(setup_host.select, "select", side_effect=ready), \
+                patch.object(setup_host.time, "monotonic", side_effect=lambda: tick / 32), \
+                patch.object(setup_host, "request_frame", side_effect=capture):
+            setup_host.watch(self.options(control=True, resume=True), monitor,
+                             desktop, windows, Path(tmp), None, True)
+        self.assertEqual(captures, [32, 37, 47])
+        self.assertEqual(monitor.send.call_count, 3)
+        self.assertEqual(windows.request.call_count, 15)
+
     def options(self, **args):
         defaults = dict(state=None, resume=False, evidence=None, check_profile=False,
                         dvd=None, control=False, mac_feed=False)

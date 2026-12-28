@@ -10,7 +10,7 @@ pub enum Event {
     AppleFrame(egui::ColorImage),
     Apple(Mac),
     CheckTab,
-    Stage(i64, String),
+    Stage(i64, String, Option<(u8, u8)>),
     End(bool),
 }
 
@@ -35,7 +35,22 @@ fn read_event(stream: &mut impl Read) -> Option<Event> {
             if !(-1..=4).contains(&n) {
                 return None;
             }
-            Some(Event::Stage(n, value["message"].as_str()?.to_owned()))
+            let install = match value.get("install") {
+                None => None,
+                Some(Value::Array(pair)) if n == 3 && pair.len() == 2 => {
+                    let (current, total) = (pair[0].as_u64()?, pair[1].as_u64()?);
+                    if current == 0 || current > total || total > 64 {
+                        return None;
+                    }
+                    Some((current as u8, total as u8))
+                }
+                _ => return None,
+            };
+            Some(Event::Stage(
+                n,
+                value["message"].as_str()?.to_owned(),
+                install,
+            ))
         }
         b'E' if len == 0 => Some(Event::End(true)),
         b'T' if len == 0 => Some(Event::CheckTab),
@@ -175,6 +190,24 @@ pub fn mac_status() -> Option<Mac> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deployment_progress_is_bounded_and_optional() {
+        let stage = |fields: &str| {
+            let body = format!(r#"{{"step":3,"message":"Applying"{fields}}}"#);
+            let mut buf = vec![b'S'];
+            buf.extend((body.len() as u32).to_le_bytes());
+            buf.extend(body.as_bytes());
+            read_event(&mut buf.as_slice())
+        };
+        assert!(matches!(stage(""), Some(Event::Stage(3, _, None))));
+        assert!(matches!(
+            stage(r#","install":[4,10]"#),
+            Some(Event::Stage(3, _, Some((4, 10))))
+        ));
+        for pair in ["[0,10]", "[4,3]", "[1,65]", "null", "[1,2,3]"] {
+            assert!(stage(&format!(r#","install":{pair}"#)).is_none());
+        }
+    }
     #[test]
     fn mac_rejects_bad_data() {
         assert!(parse_mac("hello").is_none());

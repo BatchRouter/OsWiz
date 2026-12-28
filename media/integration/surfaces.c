@@ -35,16 +35,18 @@ static unsigned word(const unsigned char *p) {
     return p[0] | (unsigned)p[1] << 8;
 }
 
-static void paint(struct surface *s, int report) {
+static void paint(struct surface *s, int report, int x, int y, unsigned w, unsigned h) {
     if (!s->mapped) return;
-    XPutImage(display, s->window, DefaultGC(display, DefaultScreen(display)),
-              s->image, 0, 0, 0, 0, s->image->width, s->image->height);
+    // An empty patch still completes an input request and reports its checksum.
+    if (w && h)
+        XPutImage(display, s->window, DefaultGC(display, DefaultScreen(display)),
+                  s->image, x, y, x, y, w, h);
     if (report) {
-        int x, y;
+        int root_x, root_y;
         Window child;
-        if (XTranslateCoordinates(display, s->window, root, 0, 0, &x, &y, &child))
+        if (XTranslateCoordinates(display, s->window, root, 0, 0, &root_x, &root_y, &child))
             printf("KWL_SURFACE_FRAME id=%td x=%d y=%d width=%d height=%d checksum=%08x\n",
-                   s - windows + 1, x, y, s->image->width, s->image->height, s->checksum);
+                   s - windows + 1, root_x, root_y, s->image->width, s->image->height, s->checksum);
     }
 }
 
@@ -183,7 +185,7 @@ static int receive_frame(int fd) {
             for (size_t i = 0; i < (size_t)w * h * 4; ++i)
                 s->checksum = (s->checksum ^ pixels[i]) * 16777619u;
         }
-        paint(s, 1);
+        paint(s, 1, x, y, pw, ph);
     }
     if (kind == APPS && op != 1) {
         first = (first + 1) % MAX_PENDING;
@@ -203,11 +205,12 @@ static int handle_event(int fd, XEvent *event) {
     unsigned op, a = 0, b = 0;
     if (event->type == MapNotify || event->type == ConfigureNotify) {
         if (event->type == MapNotify) s->mapped = 1;
-        paint(s, 1);
+        paint(s, 1, 0, 0, s->image->width, s->image->height);
         return 0;
     }
     if (event->type == UnmapNotify) s->mapped = 0;
-    if (event->type == Expose && !event->xexpose.count) paint(s, 0);
+    if (event->type == Expose && !event->xexpose.count)
+        paint(s, 0, 0, 0, s->image->width, s->image->height);
     if (s->closing) return 0;
     if (event->type == ClientMessage && event->xclient.message_type == protocols &&
         event->xclient.format == 32 && (Atom)event->xclient.data.l[0] == delete_window) {

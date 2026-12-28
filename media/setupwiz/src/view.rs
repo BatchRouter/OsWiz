@@ -308,6 +308,9 @@ impl Setup {
     }
 
     fn progress(&mut self, ui: &mut Ui) {
+        // The live deployment preview belongs to WinPE. Wait for the first
+        // acknowledged frame from the booted disk before enabling input.
+        let locked = self.runner.is_some() && self.persistent && self.disk && self.number < 4;
         Self::title(
             ui,
             if self.resume {
@@ -319,7 +322,11 @@ impl Setup {
             } else {
                 "Previewing OsWiz"
             },
-            "Watch the virtual machines start. You can continue to ShellWiz when you finish.",
+            if locked && !self.resume {
+                "Setup is automatic. Windows controls will appear when the new disk boots."
+            } else {
+                "Watch the virtual machines start. You can continue to ShellWiz when you finish."
+            },
         );
         let live = self.runner.is_some() && self.texture.is_some();
         ui.columns(2, |cols| {
@@ -438,17 +445,30 @@ impl Setup {
             ui.add(ProgressBar::new(mac.fraction).fill(BLUE).desired_height(5.));
         }
         ui.add_space(9.);
+        let (heading, detail, fraction) = match self.install {
+            Some((_, total)) if self.number == 4 => (
+                "Windows installation",
+                format!("{total} of {total} steps complete"),
+                1.,
+            ),
+            Some((current, total)) => (
+                "Windows installation",
+                format!("Step {current} of {total}"),
+                f32::from(current - 1) / f32::from(total),
+            ),
+            None => (
+                "Boot progress",
+                format!("{} of 4 checks", self.number),
+                self.number as f32 / 4.,
+            ),
+        };
         ui.horizontal(|ui| {
-            ui.label(text("Boot progress", 15., INK).strong());
+            ui.label(text(heading, 15., INK).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(text(format!("{} of 4 checks", self.number), 14., SUB));
+                ui.label(text(detail, 14., SUB));
             });
         });
-        ui.add(
-            ProgressBar::new(self.number as f32 / 4.)
-                .fill(BLUE)
-                .desired_height(8.),
-        );
+        ui.add(ProgressBar::new(fraction).fill(BLUE).desired_height(8.));
         ui.label(text(
             &self.status,
             14.,
@@ -470,6 +490,10 @@ impl Setup {
                 false,
             ) {
                 self.drawer = !self.drawer;
+            }
+            if locked {
+                ui.label(text("Read-only preview", 14., SUB));
+                return;
             }
             if self.can_control && live && button(ui, "Windows controls", true) {
                 self.controlling = true;

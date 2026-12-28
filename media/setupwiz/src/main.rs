@@ -46,6 +46,7 @@ struct Setup {
     status: String,
     error: bool,
     number: i64,
+    install: Option<(u8, u8)>,
     log: Vec<String>,
     start: Option<Instant>,
     drawer: bool,
@@ -83,6 +84,7 @@ impl Setup {
         self.status = "Connecting to the local setup service".into();
         self.error = false;
         self.number = 0;
+        self.install = None;
         self.step = Step::Run;
         self.stop_confirm = false;
         let profile = if self.resume {
@@ -180,11 +182,14 @@ impl Setup {
                         }
                     }
                 }
-                Event::Stage(step, message) => {
+                Event::Stage(step, message, install) => {
                     if step < 0 {
                         self.error = true;
                     } else {
                         self.number = step;
+                        if let Some(checkpoint) = install {
+                            self.install = Some(checkpoint);
+                        }
                     }
                     self.record(&message);
                     self.status = message;

@@ -131,6 +131,13 @@ def assemble(args):
         digest = inspect_product(temp_image, meta)
         os.link(temp_image, out)
         print(digest, out, flush=True)
+        if getattr(args, "vm_library", None):
+            from vm_library import record_product
+            try:
+                record_product(args.vm_library, out, digest, verified_manifest=meta)
+            except (ValueError, OSError) as exc:
+                raise ValueError(f"ISO saved. VM registration failed: {exc}") from exc
+            print("Ready for Test in VM. No guest has been started.", flush=True)
         return digest
 
 
@@ -144,6 +151,7 @@ if __name__ == "__main__":
     parser.add_argument("--macos-image", type=Path)
     parser.add_argument("--macos-sha256")
     parser.add_argument("--require-all", action="store_true")
+    parser.add_argument("--vm-library", type=Path)
     try:
         assemble(parser.parse_args())
     except (OSError, ValueError, subprocess.SubprocessError) as error:

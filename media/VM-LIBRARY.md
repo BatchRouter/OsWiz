@@ -1,0 +1,93 @@
+# From the media builder to SetupWiz
+
+Run **Create installer ISO** on the Windows lab PC when preparing media.
+Open **Test in VM** to choose a verified build. Choose **Boot installer in VM**
+for a new build or **Resume VM** for an existing disk. The builder launches
+the QEMU host tools. [SetupWiz](setupwiz/README.md) runs inside the
+KernelWiz Linux guest alongside ShellWiz.
+
+## Create and test
+
+1. Choose a [regular Tiny11 DVD and its matching report](windows/slim/TINY11.md).
+   Leave the standard Windows fields empty. The automatic path checks the
+   English US image at index 1. Prepare the DVD before assembly. No
+   servicing or Windows installation runs on the PC in this step.
+2. Optionally select a trusted Mac Virtualization restore IPSW with its
+   expected SHA-256. Select **Require both installers** to reject a missing
+   input. Choose a new ISO file on a fixed local drive.
+3. Choose **Create ISO**. The Windows packer uses WSL for the optical
+   layout. It fills the extents, checks each payload and the whole image,
+   publishes a new file, then registers it. The picker can also reopen
+   earlier builds after the builder restarts. A completed build never
+   starts a VM on its own.
+4. Choose **Test in VM**. Confirm the image name and VM directory in the
+   picker. With **Boot installer in VM**, the launcher rechecks the disc.
+   Choose **Preview only** in SetupWiz for a diskless DVD boot. Choose
+   **Install on a new saved disk** to [deploy Windows](windows/deploy_new.md)
+   to a separate sparse 64 GiB VM disk. Allow room for the disk to grow.
+   Review the registered owner, regional format, keyboard and time zone.
+   Only **Start installation** commits the new disk.
+5. The deployment preview is read-only. The steps count observed stages
+   from the guest. The final step confirms a display from the disk boot.
+   Windows can still be starting. Open **Windows controls** for first-run
+   prompts. Account creation, legal terms and sign-in stay in the guest.
+   Return with F12 or **Back to setup**. Shut down Windows before closing
+   the VM. Leave the launch terminal open.
+6. **Resume VM** uses the small trusted desktop CD and existing firmware
+   and disk. **Test installed apps** is a [separate experiment](windows/installed_apps.md)
+   after Windows first-run setup. It requires manual sign-in and opens
+   both consoles. A saved disk records allocation only. If installation
+   failed, keep the state for diagnosis. The launcher refuses to redeploy
+   into an existing directory.
+
+## Optional Mac
+
+The image contains restore media. A compatible Apple silicon Mac owns
+the Mac VM. Prepare the [host](macos/host/README.md) and its
+[one-use offer](macos/installer_link/README.md) on that Mac. With the
+same IPSW selected in the builder, use **Boot with Mac preview**. Enter
+the already verified SSH alias and one-use ID. Confirm the restore locally
+on the Mac after SetupWiz is watching. Only approved restore events and
+images flow to SetupWiz. Closing the preview does not shut down the Mac.
+The [installed Mac app feed](macos/transport/README.md) is separate and
+view-only.
+
+## Configure a private Windows kit
+
+Keep the source layout with `media` under the kit root. Provide the
+pinned `OsWiz.iso` desktop, `firmware` directory, `Advanced\Deployment`
+driver set and `STAGE.EXE` guest helper, and `Advanced\OsWiz-Tools.iso`
+for the app experiment. Never run the deployment helper on the host.
+
+Set `QEMU` to the verified WHPX-capable executable. Set `TEMP` and `TMP`
+to a short private local path for the console sockets. Use the existing
+WSL build prerequisites and `OSWIZ_NATIVE_PACK=1`. Supply trusted digests
+in `OSWIZ_BASE_SHA256`, `OSWIZ_HELPER_SHA256` and `OSWIZ_TOOLS_SHA256`.
+Set `OSWIZ_VM_LIBRARY` to an absolute, new local directory under a
+trusted existing parent. The tool creates a private directory with
+restricted permissions. Use the same settings for each launch.
+
+```powershell
+python -B media/builder.py
+python -B media/vm_library.py --list
+python -B media/vm_library.py --register $existingIso --iso-sha256 $trustedHash
+python -B media/vm_library.py --boot $trustedHash
+python -B media/vm_library.py --apps $trustedHash
+```
+
+Run each command as needed. For a trusted local pipe add `--mac` to
+`--boot` for restore monitoring or to `--apps` for the separate window
+protocol. The picker uses a dedicated pipe for a one-use restore session.
+It never stores the SSH alias or session ID in a build record.
+
+Records contain only a local ISO path and the image and payload digests.
+Each VM directory is derived from the full ISO digest. The launcher obtains
+the helper, firmware, tools, and command paths from the kit. It checks
+the disk and firmware identities again on resume. A missing original ISO
+is acceptable after enrollment. Registration errors leave the published
+ISO intact. Register it with its trusted digest after fixing the reported
+problem.
+
+The launcher currently depends on the Windows host, WHPX and the kit.
+Booting the ISO alone on a laptop does not provide orchestration for the
+companion VMs. Keep media, VM state and captured frames out of Git.

@@ -166,7 +166,9 @@ class Preview:
                         self.feed.waiting = False
             if self.stage != step:
                 self.stage = step
-                self.video.report(3, self.labels[step])
+                # The last checkpoint is the first display from the installed disk.
+                self.video.report(3, self.labels[step],
+                                  install=(list(self.labels).index(step) + 1, len(self.labels) + 1))
             if now >= self.sample and not self.waiting and step != "READY":
                 self.sample = now + 2
                 setup_diagnostic.screenshot(vm, self.frame)

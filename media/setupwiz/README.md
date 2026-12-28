@@ -5,6 +5,10 @@ runs inside the booted Linux guest. Keep the two programs separate. On this
 lab's Windows host, the only interactive window required at boot is the
 OsWiz QEMU display.
 
+The [Windows media kit and VM library](../VM-LIBRARY.md) can launch a
+verified build directly from **Test in VM**. Start with **Boot installer
+in VM**. After allocating a saved disk, the same build offers **Resume VM**.
+
 ## Build the guest UI
 
 On Ubuntu x86-64, use the same Rust toolchain as ShellWiz and the pinned
@@ -116,13 +120,21 @@ At most one image awaits an `F` acknowledgment. `X` ends the session and `H`
 requests powerdown of a saved VM. Only `--control` permits interactive input.
 The host validates fixed keyboard and pointer events and converts them to
 QMP requests. New DVD sessions receive F9 during the initial boot prompt.
-The progress bar counts verified boot stages, not Windows file copy progress.
+The normal progress bar counts verified boot stages. During automatic
+deployment, step 3 can include an optional `install` pair of positive
+integers giving the current stage and total (at most 64). SetupWiz then
+shows the completed stages and the name of the active one. The final
+checkpoint is the first acknowledged display from the installed disk.
+The preview stays read-only and hides power controls until this point.
+Windows first-run setup may take several more minutes.
 
 With `--mac-feed`, supply a trusted local binary pipe on standard input.
 The [Mac sender](../macos/host/README.md) emits an opt-in feed on descriptor
 3 during restore. The host checks event types, bounds and PNG dimensions
 before sending `M` events and `A` frames to the guest. The feed is view-only.
-No transport between computers or remote account setup is provided here.
+The [Mac installer link](../macos/installer_link/README.md) carries this feed
+from an operator-approved session on an Apple silicon Mac. SSH access
+and verified host keys must already be configured.
 
 ## Evidence runs
 

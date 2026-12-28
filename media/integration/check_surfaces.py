@@ -145,6 +145,16 @@ def event(d, root, window, peer, ident, op):
     assert peer.recv(8, socket.MSG_WAITALL) == EVENT.pack(ident, op, a, b)
 
 
+def pixel(d, window, x, y):
+    image = function("XGetImage", P, P, U, I, I, c.c_uint, c.c_uint, U, I)(
+        d, window, x, y, 1, 1, 0xffffff, 2)  # ZPixmap
+    assert image
+    try:
+        return function("XGetPixel", U, P, I, I)(image, 0, 0) & 0xffffff
+    finally:
+        function("XDestroyImage", I, P)(image)
+
+
 def check(binary, path, d):
     root = function("XDefaultRootWindow", U, P)(d)
     with viewer(binary, path) as (proc, link):
@@ -162,14 +172,27 @@ def check(binary, path, d):
         for i in (2, 1):
             event(d, root, windows[i], link, i, 1)
             event(d, root, windows[i], link, i, 2)
+            # Mark the server-side window without changing the viewer's backing
+            # image or generating Expose. Full-window blits erase this marker.
+            marker = 0x13579b
+            function("XSetWindowBackground", I, P, U, U)(d, windows[i], marker)
+            clear = function("XClearArea", I, P, U, I, I, c.c_uint, c.c_uint, I)
+            clear(d, windows[i], 317, 174, 3, 2, 0)
+            assert pixel(d, windows[i], 317, 174) == marker
             patch = HEADER.pack(b"WZA1", i, 320, 176, 0x202)
             link.sendall(patch + EVENT.pack(318, 174, 2, 2) + bytes([i]) * 16)
             for y in (174, 175):
                 start = (y * 320 + 318) * 4
                 images[i][start:start+8] = bytes([i]) * 8
             frame(i)
+            assert pixel(d, windows[i], 317, 174) == marker
+            assert pixel(d, windows[i], 318, 174) == i * 0x010101
+            assert pixel(d, windows[i], 319, 175) == i * 0x010101
+            clear(d, windows[i], 319, 175, 1, 1, 0)
+            assert pixel(d, windows[i], 319, 175) == marker
             link.sendall(patch + bytes(8))
             frame(i)
+            assert pixel(d, windows[i], 319, 175) == marker
             event(d, root, windows[i], link, i, 3)
             link.sendall(HEADER.pack(b"WZA1", i, 0, 0, 0x302))
             report(proc, f"KWL_SURFACE_CLOSED id={i}")

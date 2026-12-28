@@ -1,0 +1,292 @@
+"""Private, per-build VM selection for the Windows OsWiz media kit."""
+import argparse
+from dataclasses import asdict, dataclass
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from disc import Disc, unique
+from refresh import layout, settings, MAC, WINDOWS
+from windows import setup_state
+
+KIT = Path(__file__).resolve().parents[1]
+MAX_RECORD = 16 << 10
+
+
+def digest(value):
+    if not isinstance(value, str) or not re.fullmatch("[a-fA-F0-9]{64}", value):
+        raise ValueError("Expected a complete SHA-256 digest")
+    return value.lower()
+
+
+def local(path):
+    if (not path.name or not path.is_absolute() or ".." in path.parts or not str(path).isprintable()
+            or (os.name == "nt" and (not re.fullmatch("[A-Za-z]:", path.drive)
+                or any(p.endswith((" ", ".")) or ":" in p for p in path.parts[1:])
+                or setup_state.kernel.GetDriveTypeW(path.anchor) != 3))):
+        raise ValueError("Choose an absolute path on a fixed local drive")
+    return path
+
+
+def library(path, *, create=False):
+    """Use a private, preselected parent. Keep VM state outside the ISO folder."""
+    root = local(path)
+    for parent in reversed(root.parents):
+        setup_state._check(parent, directory=True, parent=True)
+    if create and not os.path.lexists(root):
+        setup_state._mkdir(root)
+    setup_state._check(root, directory=True)
+    return root
+
+
+@dataclass(frozen=True)
+class Build:
+    image: str
+    iso: str
+    dvd: str
+    ipsw: str | None
+
+    def __post_init__(self):
+        if not isinstance(self.image, str) or local(Path(self.image)).suffix.lower() != ".iso":
+            raise ValueError("Expected a local ISO path")
+        for value in (self.iso, self.dvd):
+            if digest(value) != value:
+                raise ValueError("Noncanonical digest")
+        if self.ipsw is not None and digest(self.ipsw) != self.ipsw:
+            raise ValueError("Invalid restore digest")
+
+    def state(self, root):
+        return root / ("VM-" + self.iso)
+
+    def saved(self, root):
+        state = self.state(root)
+        if not os.path.lexists(state):
+            return False
+        setup_state._check(state, directory=True)
+        if not (state / "state.json").is_file():
+            raise ValueError("Incomplete VM directory. The launcher will not overwrite it.")
+        return True
+
+    def label(self):
+        return f"{Path(self.image).name}    {self.iso[:12]}    " + (
+            "Tiny11 + macOS restore" if self.ipsw else "Tiny11")
+
+
+def read(root, key):
+    record = library(root) / (digest(key) + ".json")
+    size = record.lstat().st_size
+    if not 0 < size <= MAX_RECORD:
+        raise ValueError("Unexpected build record size")
+    setup_state._check(record, size)
+    with record.open("rb") as source:
+        data = json.loads(source.read(MAX_RECORD + 1), object_pairs_hook=unique)
+    if not isinstance(data, dict) or set(data) != {"image", "iso", "dvd", "ipsw"}:
+        raise ValueError("Invalid build record")
+    build = Build(**data)
+    if build.iso != digest(key):
+        raise ValueError("Unexpected ISO identity")
+    return build
+
+
+def entries(root):
+    if not os.path.lexists(local(root)):
+        return []
+    records = [path for path in library(root).iterdir() if re.fullmatch("[0-9a-f]{64}[.]json", path.name)]
+    return [read(root, path.stem) for path in sorted(records, key=lambda p: p.lstat().st_mtime_ns, reverse=True)]
+
+
+def record_product(root, image, expected, *, verified_manifest=None):
+    """Register a freshly verified native pack result or check a trusted external pin."""
+    expected = digest(expected)
+    image = local(image.absolute())
+    with Disc(image) as cd:
+        if verified_manifest is None:
+            if cd.verify_image(lambda k: print("Verifying", k, flush=True)) != expected:
+                raise ValueError("Combined image SHA-256 mismatch")
+        elif cd.meta != verified_manifest:
+            raise ValueError("Published image differs from the verified build")
+        layout(cd.meta, False)
+        settings(cd)
+        if cd.meta["profile"] != "ShellWiz" or cd.meta.get("windows") != {
+                "boot": "separate-guest", "index": 1, "locale": "en-US", "slim": False, "profile": "tiny11"}:
+            raise ValueError("Automatic deployment requires the reviewed English Tiny11 profile")
+        dvd = cd.section(WINDOWS[0])[1]
+        ipsw = cd.section(MAC)[1] if MAC in cd.meta["files"] else None
+        cd.unchanged()
+    build = Build(str(image), expected, dvd, ipsw)
+    target = library(root, create=True) / (build.iso + ".json")
+    payload = (json.dumps(asdict(build), sort_keys=True) + "\n").encode()
+    if len(payload) > MAX_RECORD:
+        raise ValueError("Build path is too long")
+    if os.path.lexists(target):
+        if read(root, expected) != build:
+            raise ValueError("This ISO is already registered at another location")
+    else:
+        setup_state._write(target, payload)
+    return read(root, build.iso)
+
+
+def kit_pin(name):
+    key = "OSWIZ_" + name + "_SHA256"
+    try:
+        return digest(os.environ.get(key))
+    except ValueError as exc:
+        raise ValueError("Configure the trusted kit digest in " + key) from exc
+
+
+def command(root, key, *, apps=False, mac=False):
+    """No executable, state directory, command or extra argument comes from the record."""
+    build = read(root, key)
+    saved = build.saved(root)
+    if apps and not saved:
+        raise ValueError("Install Windows and finish first-run setup before testing apps")
+    windows = KIT / "media/windows"
+    advanced = KIT / "Advanced"
+    tool = "installed_apps.py" if apps else "whpx.py"
+    args = [sys.executable, "-B", "-u", str(windows / tool),
+            "--dvd-sha256", build.dvd, "--ovmf", str(KIT / "firmware"),
+            "--state", str(build.state(root))]
+    if not apps:
+        args += ["--setupwiz", "--control"]
+    if mac:
+        if not build.ipsw:
+            raise ValueError("The chosen build has no Mac restore image")
+        args += ["--mac-apps" if apps else "--mac-feed"]
+    if saved:
+        args += ["--iso", str(KIT / "OsWiz.iso"), "--iso-sha256", kit_pin("BASE"),
+                 "--install-sha256", build.iso]
+        if apps:
+            args += ["--tools", str(advanced / "OsWiz-Tools.iso"), "--tools-sha256", kit_pin("TOOLS")]
+        else:
+            args += ["--resume", "--disk-only"]
+    else:
+        path = Path(build.image)
+        for parent in reversed(path.parents):
+            setup_state._check(parent, directory=True, parent=True)
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("The original combined ISO is unavailable")
+        driver = advanced / "Deployment"
+        args += ["--iso", build.image, "--iso-sha256", build.iso, "--deploy-new",
+                 "--helper", str(driver / "STAGE.EXE"), "--helper-sha256", kit_pin("HELPER"),
+                 "--driver", str(driver)]
+    return args
+
+
+def picker(parent, root, preferred=None):
+    import tkinter as tk
+    from tkinter import messagebox, simpledialog, ttk
+    builds = entries(root)
+    if not builds:
+        messagebox.showinfo("OsWiz VMs", "Build an English Tiny11 ISO first. No VM has been started.", parent=parent)
+        return
+    window = tk.Toplevel(parent)
+    window.title("Test an OsWiz build")
+    window.transient(parent)
+    box = ttk.Frame(window, padding=22)
+    box.pack(fill="both", expand=True)
+    box.columnconfigure(0, weight=1)
+    ttk.Label(box, text="Choose a build", font=("TkDefaultFont", 16, "bold")).grid(sticky="w")
+    menu = ttk.Combobox(box, values=[b.label() for b in builds], state="readonly", width=72)
+    menu.grid(sticky="ew", pady=(14, 4))
+    menu.current(next((n for n, b in enumerate(builds) if preferred and Path(b.image) == preferred), 0))
+    details = tk.StringVar()
+    ttk.Label(box, textvariable=details, wraplength=560, justify="left").grid(sticky="w", pady=12)
+    buttons = ttk.Frame(box)
+    buttons.grid(sticky="e")
+    def start(apps=False, mac=False):
+        build = builds[menu.current()]
+        try:
+            cmd = command(root, build.iso, apps=apps, mac=mac)
+            if mac:
+                from macos.installer_link.installer_receive import start_viewer
+                alias = simpledialog.askstring("Mac restore preview",
+                    "Enter the previously verified SSH alias of the Apple silicon Mac.", parent=window)
+                if not alias:
+                    return
+                session = simpledialog.askstring("Connect and boot",
+                    "Enter the private one-use installer ID. OK connects to the Mac and starts OsWiz.",
+                    show="*", parent=window)
+                if not session:
+                    return
+                vm = start_viewer(cmd, alias, session)
+            else:
+                vm = subprocess.Popen(cmd)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            messagebox.showerror("Could not start the VM", str(exc), parent=window)
+            return
+        menu.state(["disabled"])
+        boot.state(["disabled"])
+        link.state(["disabled"])
+        apps_button.state(["disabled"])
+        details.set("The launcher is checking the image. Keep the terminal open. Setup runs in the VM.")
+        def poll():
+            if vm.poll() is None:
+                window.after(750, poll)
+                return
+            menu.state(["!disabled", "readonly"])
+            select()
+            if vm.returncode:
+                messagebox.showerror("VM ended", "Check the launcher terminal for details.", parent=window)
+        poll()
+    link = ttk.Button(buttons, text="Boot with Mac preview…", command=lambda: start(mac=True))
+    link.pack(side="left")
+    apps_button = ttk.Button(buttons, text="Test installed apps", command=lambda: start(True))
+    apps_button.pack(side="left", padx=8)
+    boot = ttk.Button(buttons, command=start)
+    boot.pack(side="left")
+    def select(_event=None):
+        build = builds[menu.current()]
+        try:
+            saved = build.saved(root)
+        except (ValueError, OSError) as exc:
+            details.set(str(exc))
+            boot.state(["disabled"])
+            link.state(["disabled"])
+            apps_button.state(["disabled"])
+            return
+        boot.configure(text="Resume VM" if saved else "Boot installer in VM")
+        boot.state(["!disabled"])
+        link.state(["!disabled" if build.ipsw else "disabled"])
+        apps_button.state(["!disabled" if saved else "disabled"])
+        mode = ("Resume the saved disk. Use the app test only after Windows first-run setup. It opens both VM consoles."
+                if saved else "Review settings inside SetupWiz. Only an explicit install creates a new 64 GiB sparse VM disk.")
+        if build.ipsw:
+            mode += " The Mac restore image needs a separate Apple silicon host."
+        details.set(f"{build.image}\n\n{mode}\n\nVM folder   {build.state(root)}")
+    menu.bind("<<ComboboxSelected>>", select)
+    select()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--library", type=Path, default=os.environ.get("OSWIZ_VM_LIBRARY"))
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--register", type=Path)
+    mode.add_argument("--list", action="store_true")
+    mode.add_argument("--boot", metavar="BUILD_SHA256")
+    mode.add_argument("--apps", metavar="BUILD_SHA256")
+    parser.add_argument("--iso-sha256")
+    parser.add_argument("--mac", action="store_true", help="Read the separate, explicitly started Mac pipe")
+    args = parser.parse_args()
+    try:
+        if not args.library or bool(args.register) != (args.iso_sha256 is not None):
+            raise ValueError("Select --library and provide --iso-sha256 only with --register")
+        if args.mac and not (args.boot or args.apps):
+            raise ValueError("Mac input requires an explicit VM launch")
+        if args.register:
+            print(record_product(args.library, args.register, args.iso_sha256).iso)
+        elif args.list:
+            for item in entries(args.library):
+                print(item.iso, "saved" if item.saved(args.library) else "new", item.image)
+        else:
+            cmd = command(args.library, args.boot or args.apps, apps=bool(args.apps), mac=args.mac)
+            sys.exit(subprocess.call(cmd))
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()

@@ -52,9 +52,15 @@ class Monitor:
             raise ValueError("Frame too large")
         self.stream.sendall(struct.pack("<cI", kind, len(payload)) + payload)
 
-    def report(self, step, message):
+    def report(self, step, message, *, install=None):
         self.stage = message
-        self.send(b"S", json.dumps({"step": step, "message": message}).encode())
+        data = {"step": step, "message": message}
+        if install is not None:
+            current, total = install
+            if step != 3 or not 1 <= current <= total <= 64:
+                raise ValueError("Invalid deployment checkpoint")
+            data["install"] = [current, total]
+        self.send(b"S", json.dumps(data).encode())
 
     def configure(self, command, folder, opts, *, state=None, resume=False):
         if opts.get("profile") != "tiny11" or (not self.profile and not resume):

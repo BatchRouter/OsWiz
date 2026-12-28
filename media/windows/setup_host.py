@@ -177,7 +177,11 @@ def serve(args, desktop, desktop_timer, folder, serial, qemu, dvd, offset, lengt
                     timer.cancel()
                 if state:
                     stack.callback(disconnect_saved, windows.vm)
-                monitor.report(3, "Hardware-accelerated Windows VM running")
+                if preview:
+                    total = len(preview.labels) + 1
+                    monitor.report(3, "Starting Windows from the new disk", install=(total, total))
+                else:
+                    monitor.report(3, "Hardware-accelerated Windows VM running")
                 watch(args, monitor, desktop, windows, folder, feed, state is not None,
                       deployment=preview)
         except Exception as exc:
@@ -280,7 +284,9 @@ def watch(args, monitor, desktop, windows, folder, feed, saved, *, first_boot=Fa
                     if args.check_profile:
                         tab_sent = True
                         print("Verified guest navigation request (Tab only).", flush=True)
-                    capture_at = time.monotonic() + 0.1
+                    # A stream of keys or wheel events must not keep pushing
+                    # the next capture into the future.
+                    capture_at = min(capture_at, time.monotonic() + 0.1)
                 else:
                     raise ValueError("Unexpected console response")
         now = time.monotonic()

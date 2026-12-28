@@ -54,12 +54,14 @@ class MacFeed:
         threading.Thread(target=self.consume, args=(private,), daemon=True).start()
 
     def consume(self, stream):
+        seen = False
         try:
             with stream:
                 while item := read_record(stream):
                     kind, data = item
                     with self.guard:
                         if kind == b"M":
+                            seen = True
                             self.status = PREFIX + json.dumps(data).encode() + b"\n"
                             self.installing = data["stage"] == "installing"
                             if not self.installing:
@@ -67,7 +69,7 @@ class MacFeed:
                         elif self.installing:
                             # Backpressure is independent of the Windows frame channel.
                             self.frame = data
-            self.close()
+            self.close(force=not seen)
         except (OSError, ValueError, TypeError, RecursionError):
             self.close(force=True)
 
