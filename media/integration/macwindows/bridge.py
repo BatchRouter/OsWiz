@@ -126,6 +126,8 @@ def wait_for(session, marker, seconds):
 
 
 def validate_buttons(fd):
+    if os.name != "posix":
+        raise ValueError("The optional local button pipe requires a POSIX host")
     import fcntl
     if not stat.S_ISFIFO(os.fstat(fd).st_mode) or fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE != os.O_WRONLY:
         raise ValueError("Buttons require a dedicated write-only pipe on fd 3")

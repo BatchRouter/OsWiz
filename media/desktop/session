@@ -139,7 +139,10 @@ if [ -n "${consoles:-}" ] &&
         sleep .1
         attempt=$((attempt + 1))
     done
-    if [ -S "$socket" ] && [ "$windows_apps" = 1 ]; then
+    if [ "$mac_apps" = 1 ] && [ "$windows_apps" = 0 ] && [ ! -S "$socket" ] &&
+        [ ! -f /run/wiz/surfaces.apps ]; then
+        echo KWL_MAC_ONLY
+    elif [ -S "$socket" ] && [ "$windows_apps" = 1 ]; then
         /usr/local/bin/wiz-surfaces "$socket" >/dev/console 2>&1 &
         echo KWL_SURFACE_STARTED
     elif [ -x /usr/local/bin/setupwiz ]; then

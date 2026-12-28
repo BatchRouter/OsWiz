@@ -22,8 +22,17 @@ Guest changes are discarded after each preview. The lab disk stays under
 If preparation stops before `state.json` exists, the launcher refuses to
 overwrite that directory.
 
+Choose **Windows + Mac apps…** to view selected Mac windows in the same
+ShellWiz session. The Windows preview still runs offline and discards all
+changes. The PC receives the separate [one-use Mac feed](macos/transport/README.md)
+and passes only window pixels and geometry to Linux. Wait for the
+viewer-ready message in the terminal before sharing on the Mac.
+Choose **View Mac apps…** on the media builder itself to open a diskless
+desktop with no Windows build or installation.
+
 The CLI command below authorizes preparation and launch without a second
-prompt. It takes no Mac or temporary options.
+prompt. Append `--mac` only with a dedicated WZM1 binary pipe on stdin.
+The preview rejects full console input and always uses a temporary disk.
 
 ```powershell
 python -B media/vm_library.py --preview-apps $trustedHash
@@ -42,9 +51,12 @@ session changes but still exposes the saved profiles to that guest.
 2. Optionally select a trusted Mac Virtualization restore IPSW with its
    expected SHA-256. Select **Require both installers** to reject a missing
    input. Choose a new ISO file on a fixed local drive.
-3. Choose **Create ISO**. The Windows packer uses WSL for the optical
-   layout. It fills the extents, checks each payload and the whole image,
-   publishes a new file, then registers it. The picker can also reopen
+3. Choose **Create ISO**. With `OSWIZ_NATIVE_PACK=1` and
+   `OSWIZ_OPTICAL_LAYOUT=python`, the Windows Tiny11 packer uses pycdlib
+   (tested with 1.22.0) to write the bootable CD without WSL. It checks the
+   GRUB boot image and its address in the boot catalog after assembly.
+   The default optical layout still uses xorriso in WSL. Both paths check each payload and the whole image,
+   publish a new file, then register it. The picker can also reopen
    earlier builds after the builder restarts. A completed build never
    starts a VM on its own.
 4. Choose **Test in VM**. Confirm the image name and VM directory in the

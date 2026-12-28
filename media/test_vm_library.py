@@ -142,11 +142,31 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(launch.call_count, 2)
             launch.assert_called_with(lib.preview_command(self.root, self.key))
 
-    def test_preview_cli_is_standalone(self):
+    def test_mac_only_viewer_needs_no_windows_build(self):
+        self.assertEqual(lib.mac_only_command(), [
+            sys.executable, "-B", "-u", str(lib.KIT / "media/windows/mac_apps.py"),
+            "--iso", str(lib.KIT / "OsWiz.iso"), "--iso-sha256", "b"*64,
+            "--mac-apps", "--inside-oswiz"])
+        tk, parent, button = Mock(), Mock(), Mock()
+        with patch.dict(sys.modules, tkinter=tk), patch.object(lib, "connect_mac") as connect:
+            connect.return_value = None
+            lib.view_mac_only(parent, button)
+            connect.assert_called_once_with(parent, lib.mac_only_command(), apps=True)
+            button.state.assert_not_called()
+            connect.return_value = vm = Mock()
+            vm.poll.side_effect = [None, 0]
+            vm.returncode = 0
+            lib.view_mac_only(parent, button)
+            button.state.assert_called_once_with(["disabled"])
+            parent.after.call_args.args[1]()
+            button.state.assert_called_with(["!disabled"])
+            tk.messagebox.showerror.assert_not_called()
+
+    def test_preview_cli_allows_only_a_window_feed(self):
         self.register()
         argv = ["vm_library.py", "--library", str(self.root), "--preview-apps", self.key]
         with patch.object(lib.subprocess, "call", return_value=0) as call, patch("sys.stderr"):
-            for extra in (["--mac"], ["--mac-console"], ["--temporary"], ["--iso-sha256", self.key],
+            for extra in (["--mac-console"], ["--temporary"], ["--iso-sha256", self.key],
                           ["--boot", self.key], ["--apps", self.key], ["--list"], ["--register", str(self.path)]):
                 with self.subTest(extra=extra), patch.object(sys, "argv", argv + extra):
                     with self.assertRaises(SystemExit) as error:
@@ -157,6 +177,14 @@ class LibraryTests(unittest.TestCase):
                 lib.main()
             self.assertEqual(result.exception.code, 0)
             call.assert_called_once_with(lib.preview_command(self.root, self.key))
+            with patch.object(sys, "argv", argv + ["--mac"]), self.assertRaises(SystemExit) as result:
+                lib.main()
+            self.assertEqual(result.exception.code, 0)
+            cmd = lib.preview_command(self.root, self.key, mac=True)
+            call.assert_called_with(cmd)
+            self.assertIn("--mac-apps", cmd)
+            self.assertIn("--inside-oswiz", cmd)
+            self.assertNotIn("--mac-console", cmd)
 
     def test_saved_disk_and_tools_do_not_require_installer(self):
         item = self.register()

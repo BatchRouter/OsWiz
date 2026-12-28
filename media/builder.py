@@ -166,6 +166,13 @@ def window(args):
         ttk.Button(panel, text="Test in VM…", command=choose).grid(row=15, column=2, sticky="e", pady=(14, 0))
         ttk.Label(panel, text="Verified Tiny11 builds can start in SetupWiz or resume a saved VM.",
                   wraplength=480).grid(row=15, column=0, columnspan=2, sticky="w", pady=(14, 0))
+        def mac_only():
+            import vm_library
+            vm_library.view_mac_only(root, view)
+        view = ttk.Button(panel, text="View Mac apps…", command=mac_only)
+        view.grid(row=16, column=2, sticky="e", pady=(8, 0))
+        ttk.Label(panel, text="View shared windows from a Mac in ShellWiz without starting Windows.",
+                  wraplength=480).grid(row=16, column=0, columnspan=2, sticky="w", pady=(8, 0))
     def start():
         try:
             for key, var in entries.items():

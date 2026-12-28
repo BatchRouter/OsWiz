@@ -71,6 +71,21 @@ Replace `mac-lab` with the preconfigured alias. Set `SESSION` to the
 printed ID. Run from the receiving computer's OsWiz checkout root.
 Keep standard error out of these binary pipes.
 
+### Windows without a saved installation
+
+In the Windows media builder choose **View Mac apps…** for a diskless
+ShellWiz desktop. See the [standalone receiver](../../windows/mac_apps.md)
+for the equivalent binary pipeline. To include a disposable Windows
+session, choose **Test in VM**, select a registered Tiny11 image and
+choose **Windows + Mac apps…**. The first launch requires a separate
+[Windows lab disk](../../VM-LIBRARY.md#preview-windows-apps).
+
+Enter the verified SSH alias and one-use ID from the offer. Wait for
+`Mac feed connected` plus either `WZM1 viewer ready` or `Mac app viewer ready`
+before approving the share. Keep the PC terminal open. Neither VM needs
+a network adapter. Close the diskless desktop when done, or shut down the
+temporary Windows session from its Windows apps panel.
+
 ### Windows with installed Windows apps
 
 In the Windows media kit choose **Test in VM** and a saved build. Enable

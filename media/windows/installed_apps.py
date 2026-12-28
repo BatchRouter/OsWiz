@@ -96,6 +96,8 @@ def mac_view(desktop, folder, source, *, console=False):
     errors = []
     with channel as peer:
         peer.settimeout(120)
+        if not console:
+            print("Mac app viewer ready. Approve window sharing on the Mac.", flush=True)
 
         def display():
             try:
@@ -255,7 +257,13 @@ def serve_embedded(desktop, windows, folder, *, preview=False):
                 for peer in (surfaces, provider):
                     with suppress(OSError):
                         peer.shutdown(socket.SHUT_RDWR)
-                    # Winsock shutdown alone may leave a pending recv blocked.
+                # The WZL1 greeting can arrive immediately before shutdown.
+                # Let the relay finish registering both descriptors with its
+                # selector before invalidating either one. Winsock can still
+                # need a close to unblock a pending recv.
+                if worker.ident is not None:
+                    worker.join(.5)
+                for peer in (surfaces, provider):
                     with suppress(OSError):
                         peer.close()
                 if resumed:
@@ -287,7 +295,7 @@ def run(args, *, preview=False):
         raise ValueError("Use a Windows WHPX host")
     console = getattr(args, "mac_console", False)
     mac_enabled = args.mac_apps or console
-    if preview and (not args.temporary or not args.inside_oswiz or mac_enabled or
+    if preview and (not args.temporary or not args.inside_oswiz or console or
                     not args.tools or not args.tools_sha256 or not args.install_sha256):
         raise ValueError("Preview requires a temporary, offline OsWiz session with pinned media")
     if mac_enabled:

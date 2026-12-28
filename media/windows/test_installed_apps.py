@@ -476,13 +476,34 @@ class InstalledAppsTests(unittest.TestCase):
 
     def test_preview_requires_private_temporary_session(self):
         args = self.preview_session()
-        for key, value in (("mac_console", True), ("mac_apps", True), ("temporary", False),
+        for key, value in (("mac_console", True), ("temporary", False),
                            ("inside_oswiz", False), ("tools", None), ("tools_sha256", None),
                            ("install_sha256", None)):
             with self.subTest(key), patch.object(args, key, value), self.assertRaisesRegex(ValueError, "Preview"):
                 apps.run(args, preview=True)
         self.process.assert_not_called()
         self.session.assert_not_called()
+
+    def test_preview_mac_windows_use_only_the_desktop_viewer(self):
+        args = self.preview_session()
+        args.mac_apps = True
+        with patch.object(apps, "check_mac_pipe", side_effect=ValueError("WZM1")) as check:
+            with self.assertRaisesRegex(ValueError, "WZM1"):
+                apps.run(args, preview=True)
+            self.process.assert_not_called()
+            check.side_effect = None
+            with patch.object(apps, "mac_source") as source, patch.object(apps, "mac_view") as view:
+                apps.run(args, preview=True)
+            source.assert_called_once_with(True, console=False)
+            view.assert_called_once_with(self.desktop, self.embedded.call_args.args[2], source.return_value,
+                                         console=False)
+        desktop, guest = (call.args[0] for call in self.process.call_args_list)
+        for name in ("windows.sock", "macos.sock", "surfaces.sock"):
+            self.assertIn(name, " ".join(desktop))
+            self.assertNotIn(name, " ".join(guest))
+        for cmd in (desktop, guest):
+            self.assertEqual(cmd[cmd.index("-nic")+1], "none")
+        self.assertIn(self.state.drive("disk") + ",snapshot=on", guest)
 
     def test_preview_attaches_only_pinned_private_copy(self):
         args = self.preview_session()
@@ -539,6 +560,29 @@ class InstalledAppsTests(unittest.TestCase):
             apps.run(args, preview=True)
         self.process.assert_called_once()
         self.embedded.assert_not_called()
+
+    def test_preview_relay_can_finish_while_handles_are_open(self):
+        console, renderer, provider = self.embedded_peers()
+        observed = []
+        stopping = threading.Event()
+        shutdown = socket.socket.shutdown
+
+        def notify(peer, how):
+            shutdown(peer, how)
+            stopping.set()
+
+        def finish(linux, win):
+            # The relay can still be entering its selector after the
+            # shutdown notification wakes it up.
+            self.assertTrue(stopping.wait(2))
+            observed.extend([linux.fileno(), win.fileno()])
+
+        with console, renderer, provider, patch.object(apps, "open_panel"), \
+                patch.object(apps, "exchange", side_effect=finish), \
+                patch.object(socket.socket, "shutdown", notify), patch.object(apps.setup_host, "watch"):
+            apps.serve_embedded(self.desktop, self.guest, self.folder, preview=True)
+        self.assertEqual(len(observed), 2)
+        self.assertNotIn(-1, observed)
 
     def test_preview_console_auto_link_and_shutdown(self):
         console, renderer, provider = self.embedded_peers()

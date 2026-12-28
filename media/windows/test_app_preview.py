@@ -31,7 +31,8 @@ class PreviewTests(unittest.TestCase):
         with patch.object(preview.sys, "stderr", io.StringIO()):
             for bad in (self.argv[1:], self.argv[:-2], self.argv + self.install[:-2],
                         self.argv + self.install[1:], self.argv + ["--prepare"],
-                        self.argv + ["--mac-console"], self.argv + ["--command", "calc"]):
+                        self.argv + ["--mac-console"], self.argv + ["--command", "calc"],
+                        self.argv + ["--mac-apps"], self.argv + ["--inside-oswiz"]):
                 with self.subTest(bad), self.assertRaises(SystemExit):
                     preview.arguments(bad)
         args = preview.arguments(self.argv + self.install)
@@ -41,6 +42,20 @@ class PreviewTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.disc.assert_not_called()
         self.launch.assert_not_called()
+
+    def test_mac_pipe_required_before_preparing_a_preview(self):
+        flags = ["--mac-apps", "--inside-oswiz"]
+        with patch.object(preview.installed_apps, "check_mac_pipe", side_effect=ValueError("WZM1")) as check:
+            with self.assertRaisesRegex(ValueError, "WZM1"):
+                preview.run(preview.arguments(self.argv + self.install + flags))
+            check.assert_called_once_with(False)
+            self.tools.assert_not_called()
+            self.launch.assert_not_called()
+            check.side_effect = None
+            preview.run(preview.arguments(self.argv + flags))
+        session, = self.launch.call_args.args
+        self.assertTrue(session.mac_apps and session.temporary and session.inside_oswiz)
+        self.assertFalse(session.mac_console)
 
     def test_resume_never_redeploys(self):
         args = preview.arguments(self.argv)

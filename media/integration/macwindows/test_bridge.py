@@ -20,6 +20,11 @@ def close(seq=2):
 
 
 class BridgeTests(unittest.TestCase):
+    def test_windows_viewer_rejects_button_pipe(self):
+        with patch.object(bridge.os, "name", "nt"), self.assertRaisesRegex(ValueError, "POSIX"):
+            bridge.validate_buttons(3)
+
+    @unittest.skipUnless(os.name == "posix", "Local write-only button pipe requires POSIX")
     def test_scoped_buttons(self):
         read, write = os.pipe()
         self.addCleanup(os.close, read)

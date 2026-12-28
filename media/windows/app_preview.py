@@ -18,6 +18,10 @@ def arguments(argv=None):
                         help="Boot a temporary offline Windows Audit Mode session as Administrator")
     parser.add_argument("--prepare", action="store_true",
                         help="First create a separate blank virtual disk and deploy Tiny11 to it")
+    parser.add_argument("--mac-apps", action="store_true",
+                        help="View approved WZM1 app windows from a dedicated binary pipe")
+    parser.add_argument("--inside-oswiz", action="store_true",
+                        help="Route the optional Mac feed to ShellWiz alongside the Windows apps")
     for option in ("state", "iso", "tools", "ovmf"):
         parser.add_argument("--" + option, type=Path, required=True)
     for option in ("iso", "tools", "install", "dvd"):
@@ -26,6 +30,8 @@ def arguments(argv=None):
         parser.add_argument("--" + option, type=Path)
     parser.add_argument("--helper-sha256")
     args = parser.parse_args(argv)
+    if args.mac_apps != args.inside_oswiz:
+        parser.error("Mac app viewing requires both --mac-apps and --inside-oswiz")
     inputs = (args.source, args.helper, args.driver, args.helper_sha256)
     if args.prepare and not all(inputs):
         parser.error("Preparation requires a source ISO, deployment helper, its digest and driver")
@@ -56,6 +62,8 @@ def prepare(args):
 def run(args):
     if not args.preview:
         raise ValueError("Choose --preview to use the offline test environment")
+    if args.mac_apps:
+        installed_apps.check_mac_pipe(False)
     if args.prepare:
         prepare(args)
     print("Preview only. Windows will start in Audit Mode as Administrator in an offline VM.\n"
@@ -64,7 +72,7 @@ def run(args):
         iso=args.iso, iso_sha256=args.iso_sha256, install_sha256=args.install_sha256,
         state=args.state, dvd_sha256=args.dvd_sha256, ovmf=args.ovmf,
         tools=args.tools, tools_sha256=args.tools_sha256, display="gtk",
-        temporary=True, inside_oswiz=True, mac_apps=False, mac_console=False)
+        temporary=True, inside_oswiz=True, mac_apps=args.mac_apps, mac_console=False)
     installed_apps.run(session, preview=True)
 
 

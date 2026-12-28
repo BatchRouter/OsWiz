@@ -5,6 +5,11 @@ use the VM library's **Preview Windows apps** action. It runs only with
 a dedicated Audit Mode state and a private copy of its pinned tools CD.
 The normal installed VM launcher below cannot open that state.
 
+**Windows + Mac apps…** adds an approved, view-only
+[Mac window feed](../macos/transport/README.md) to the same temporary
+session. The [diskless Mac viewer](mac_apps.md) also works independently.
+Both launchers keep the Mac window feed separate from Windows input.
+
 In both modes **Windows apps** lives on the ShellWiz desktop. The app
 list opens without a nested Windows desktop. In a normal session choose
 **Windows controls** for sign-in, then F12 to return. The panel minimizes

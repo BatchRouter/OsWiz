@@ -152,7 +152,7 @@ def preview_source(build):
     return build.image
 
 
-def preview_command(root, key):
+def preview_command(root, key, *, mac=False):
     build = read(root, key)
     state = root / ("Preview-" + build.iso)
     advanced = KIT / "Advanced"
@@ -161,6 +161,8 @@ def preview_command(root, key):
             "--iso-sha256", kit_pin("BASE"), "--install-sha256", build.iso,
             "--dvd-sha256", build.dvd, "--ovmf", str(KIT / "firmware"),
             "--tools", str(advanced / "OsWiz-Tools.iso"), "--tools-sha256", kit_pin("TOOLS")]
+    if mac:
+        args += ["--mac-apps", "--inside-oswiz"]
     if os.path.lexists(state):
         setup_state._check(state, directory=True)
         marker = state / "state.json"
@@ -222,9 +224,53 @@ def command(root, key, *, apps=False, mac=False, mac_console=False, temporary=Fa
     return args
 
 
+def mac_only_command():
+    return [sys.executable, "-B", "-u", str(KIT / "media/windows/mac_apps.py"),
+            "--iso", str(KIT / "OsWiz.iso"), "--iso-sha256", kit_pin("BASE"),
+            "--mac-apps", "--inside-oswiz"]
+
+
+def connect_mac(window, cmd, *, apps):
+    from tkinter import simpledialog
+    if apps:
+        from macos.transport.receive import start_viewer
+        title, kind = "View selected Mac windows", "window sharing"
+    else:
+        from macos.installer_link.installer_receive import start_viewer
+        title, kind = "Mac restore preview", "installer"
+    alias = simpledialog.askstring(title, "Enter the previously verified SSH alias of the Mac.", parent=window)
+    if not alias:
+        return None
+    session = simpledialog.askstring("Connect and boot",
+        f"Enter the private one-use {kind} ID. OK connects to the Mac and starts OsWiz.",
+        show="*", parent=window)
+    return start_viewer(cmd, alias, session) if session else None
+
+
+def view_mac_only(parent, button):
+    from tkinter import messagebox
+    try:
+        vm = connect_mac(parent, mac_only_command(), apps=True)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        messagebox.showerror("Could not start the Mac viewer", str(exc), parent=parent)
+        return
+    if vm is None:
+        return
+    button.state(["disabled"])
+
+    def poll():
+        if vm.poll() is None:
+            parent.after(750, poll)
+            return
+        button.state(["!disabled"])
+        if vm.returncode:
+            messagebox.showerror("Mac viewer ended", "Check the launcher terminal for details.", parent=parent)
+    poll()
+
+
 def picker(parent, root, preferred=None):
     import tkinter as tk
-    from tkinter import messagebox, simpledialog, ttk
+    from tkinter import messagebox, ttk
     builds = entries(root)
     if not builds:
         messagebox.showinfo("OsWiz VMs", "Build an English Tiny11 ISO first. No VM has been started.", parent=parent)
@@ -243,7 +289,10 @@ def picker(parent, root, preferred=None):
     preview_row.grid(sticky="w", pady=(10, 0))
     preview_button = ttk.Button(preview_row, text="Preview Windows apps", command=lambda: start(preview=True))
     preview_button.pack(side="left")
-    ttk.Label(preview_row, text="Offline, disposable session on a separate lab disk").pack(side="left", padx=8)
+    preview_both = ttk.Button(preview_row, text="Windows + Mac apps…", command=lambda: start(preview=True, mac=True))
+    preview_both.pack(side="left", padx=8)
+    ttk.Label(box, text="Both previews discard Windows changes. Shared Mac windows are view only.").grid(
+        sticky="w", pady=(6, 0))
     ttk.Separator(box).grid(sticky="ew", pady=(12, 0))
     details = tk.StringVar()
     ttk.Label(box, textvariable=details, wraplength=560, justify="left").grid(sticky="w", pady=12)
@@ -261,29 +310,16 @@ def picker(parent, root, preferred=None):
         build = builds[menu.current()]
         try:
             if preview:
-                cmd = preview_command(root, build.iso)
+                cmd = preview_command(root, build.iso, mac=mac)
                 if "--prepare" in cmd and not messagebox.askyesno(
                         "Preview Windows apps", PREVIEW_NOTICE, parent=window, default="no"):
                     return
             else:
                 cmd = command(root, build.iso, apps=apps, mac=mac, temporary=apps and temporary.get())
             if mac:
-                if apps:
-                    from macos.transport.receive import start_viewer
-                    title, kind = "View selected Mac windows", "window sharing"
-                else:
-                    from macos.installer_link.installer_receive import start_viewer
-                    title, kind = "Mac restore preview", "installer"
-                alias = simpledialog.askstring(title,
-                    "Enter the previously verified SSH alias of the Mac.", parent=window)
-                if not alias:
+                vm = connect_mac(window, cmd, apps=apps or preview)
+                if vm is None:
                     return
-                session = simpledialog.askstring("Connect and boot",
-                    f"Enter the private one-use {kind} ID. OK connects to the Mac and starts OsWiz.",
-                    show="*", parent=window)
-                if not session:
-                    return
-                vm = start_viewer(cmd, alias, session)
             else:
                 vm = subprocess.Popen(cmd)
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -292,6 +328,7 @@ def picker(parent, root, preferred=None):
         menu.state(["disabled"])
         boot.state(["disabled"])
         preview_button.state(["disabled"])
+        preview_both.state(["disabled"])
         link.state(["disabled"])
         apps_button.state(["disabled"])
         include.state(["disabled"])
@@ -317,6 +354,7 @@ def picker(parent, root, preferred=None):
     def select(_event=None):
         build = builds[menu.current()]
         preview_button.state(["!disabled"])
+        preview_both.state(["!disabled"])
         try:
             saved = build.saved(root)
         except (ValueError, OSError) as exc:
@@ -358,7 +396,7 @@ def main():
     parser.add_argument("--temporary", action="store_true", help="Discard Windows changes after --apps")
     parser.add_argument("--iso-sha256")
     feed = parser.add_mutually_exclusive_group()
-    feed.add_argument("--mac", action="store_true", help="Read a restore preview with --boot or selected Mac windows with --apps")
+    feed.add_argument("--mac", action="store_true", help="Read a restore preview with --boot or selected Mac windows with --apps or --preview-apps")
     feed.add_argument("--mac-console", action="store_true", help="Read a view-only QEMU P6 display pipe with --apps")
     args = parser.parse_args()
     try:
@@ -368,7 +406,7 @@ def main():
             raise ValueError("Mac console input requires --apps")
         if args.temporary and not args.apps:
             raise ValueError("Temporary overlays require --apps")
-        if args.mac and not (args.boot or args.apps):
+        if args.mac and not (args.boot or args.apps or args.preview_apps):
             raise ValueError("Mac input requires an explicit VM launch")
         if args.register:
             print(record_product(args.library, args.register, args.iso_sha256).iso)
@@ -376,7 +414,7 @@ def main():
             for item in entries(args.library):
                 print(item.iso, "saved" if item.saved(args.library) else "new", item.image)
         elif args.preview_apps is not None:
-            sys.exit(subprocess.call(preview_command(args.library, args.preview_apps)))
+            sys.exit(subprocess.call(preview_command(args.library, args.preview_apps, mac=args.mac)))
         else:
             cmd = command(args.library, args.boot or args.apps, apps=bool(args.apps),
                           mac=args.mac, mac_console=args.mac_console, temporary=args.temporary)
