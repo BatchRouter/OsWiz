@@ -106,12 +106,12 @@ struct Capture {
         return try publisher.update(id, frame: frame, rows: rows, stride: CVPixelBufferGetBytesPerRow(image))
     }
 
-    private static func authorize(_ choice: Selection) throws {
+    private static func authorize(_ choice: Selection) throws -> Bool {
         var info = stat()
         if choice.buttons && !AXIsProcessTrusted() {
             throw WindowError("Button mode needs guest Accessibility permission.")
         }
-        if choice.link == nil {
+        if choice.needsButtonPipe {
             guard fstat(STDIN_FILENO, &info) == 0, info.st_mode & S_IFMT == S_IFIFO,
                   fcntl(STDIN_FILENO, F_GETFL) & O_ACCMODE == O_RDONLY else {
                 throw WindowError("Button mode needs a private input pipe.")
@@ -121,19 +121,23 @@ struct Capture {
         application.setActivationPolicy(.accessory)
         application.activate()
         let alert = NSAlert()
-        let recipient = choice.link == nil ? "the pipe sender" : "the Mac host and its pipe reader"
+        let recipient = choice.link == nil ? "the pipe reader" : "the Mac host and its pipe reader"
         alert.messageText = "Share selected windows of \(choice.bundle) with \(recipient)?"
         alert.informativeText = """
         Process \(choice.pid), windows \(choice.windows), up to \(choice.samples) rounds.
         The reader can save visible content. Control-C ends this session.
         """
+        if choice.link == nil && !choice.buttons {
+            alert.informativeText += "\nWait for the intended viewer to be ready before sharing."
+        }
         if choice.buttons {
             alert.informativeText += "\nThe reader can press buttons and change data for up to two minutes. Bring the chosen window to the front after allowing."
         }
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: choice.buttons ? "Allow Buttons" : "Share Windows")
-        guard alert.runModal() == .alertSecondButtonReturn else { throw WindowError("Cancelled.") }
+        let approved = alert.runModal() == .alertSecondButtonReturn
         application.hide(nil)
+        return approved
     }
 
     private static func readButton(_ pending: inout Data, from fd: Int32) throws -> ButtonRequest? {
@@ -206,7 +210,7 @@ struct Capture {
             }
             _ = try bounds(window)
         }
-        if choice.buttons || choice.link != nil { try authorize(choice) }
+        try choice.approveIfNeeded { try authorize($0) }
         let connection = try choice.link?.connectHost()
         defer { try? connection?.close() }
         let destination = connection ?? FileHandle.standardOutput

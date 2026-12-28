@@ -53,13 +53,15 @@ in that account as described above. Run this in the graphical session.
 
 ```sh
 set -o pipefail
-"$bin/oswiz-windows" capture org.oswiz.WindowSample "$pid" "$ids" 300 |
+"$bin/oswiz-windows" share org.oswiz.WindowSample "$pid" "$ids" 300 |
   python3 -IB media/macos/transport/handoff.py offer
 ```
 
-Wait for the receiver before approving the selected windows in macOS.
-The same limits apply to the offered binary stream. There is no input
-path to the guest. The current Intel build has passed source parsing,
+Leave the **Share Windows** dialog open. Copy the session ID from the
+terminal and start the receiver in step 2. Wait for both readiness
+messages there before approving. The prompt does not detect viewer
+readiness. Plain `capture` starts immediately and skips this prompt.
+There is no input path to the guest. The current Intel build has passed source parsing,
 and the pipe has been tested with synthetic pixels. Native compilation,
 macOS approval and actual app capture remain unverified.
 
@@ -107,6 +109,14 @@ python3 -B media/macos/transport/receive.py mac-lab "$SESSION" |
 Wait for both `Mac feed connected` and `WZM1 viewer ready`.
 
 ## 3. Select and approve in the macOS guest
+
+For the direct path, check the bundle, PID and window IDs in the open
+dialog, then choose **Share Windows** or **Cancel**. Cancellation sends
+no window frames. Skip the VirtIO command below. Start a fresh offer
+for each new session.
+
+For a guest booted with `--app-windows` on an Apple silicon host, follow
+the VirtIO steps below.
 
 Use [the guest-only preparation and list command](../windows/README.md#manual-test-on-a-mac-guest)
 to identify the on-screen process and window IDs. Substitute only IDs

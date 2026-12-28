@@ -4,8 +4,11 @@ Run this provider **inside the companion macOS guest**. The guest
 needs macOS 14.2+. The build targets the native Intel or Apple silicon
 architecture. The Intel build uses an explicit pipe inside macOS.
 The host VM launcher and VirtIO link still require Apple silicon.
-The existing VNC route still displays an entire desktop. Ordinary `capture`
-is read-only. The opt-in button mode below accepts a narrow set of requests.
+The existing VNC route still displays an entire desktop. Local `capture`
+starts immediately after permission and selection checks. For a
+[direct viewer over SSH](../transport/README.md#direct-path-from-a-mac-running-the-provider),
+use `share` to require confirmation before the first capture. Both
+commands are view-only. The opt-in button mode below accepts a narrow set of requests.
 There is no clipboard, file recorder, listener or IP client. Binary
 frames go to a caller-supplied pipe or socket, or directly to the
 physical Mac through an explicitly enabled VirtIO socket.

@@ -52,6 +52,22 @@ private func fixture() throws -> Data {
 struct Tests {
     static func main() throws {
         let args = ["capture", "org.example.Test", "123", "92,93", "2"]
+        for mode in ["capture", "share", "capture-buttons", "vsock", "vsock-buttons"] {
+            let choice = try Selection([mode] + args.dropFirst())
+            try equal(choice.needsButtonPipe, mode == "capture-buttons")
+            var prompts = 0
+            try choice.approveIfNeeded { _ in prompts += 1; return true }
+            try equal(prompts, mode == "capture" ? 0 : 1)
+            if mode != "capture" {
+                try reject { try choice.approveIfNeeded { _ in false } }
+                try reject { try choice.approveIfNeeded { _ in throw WindowError("Unavailable.") } }
+            }
+        }
+        let shared = try Selection(["share"] + args.dropFirst())
+        try equal(shared.buttons, false)
+        try equal(shared.link, nil)
+        try reject { try Selection(["share-buttons"] + args.dropFirst()) }
+        print("PASS view-only pipe sharing, cancellation, local capture and button pipe policy")
         try equal(try Selection(args).link, nil)
         try equal(try Selection(["vsock"] + args.dropFirst()).link, .view)
         let linked = try Selection(["vsock-buttons"] + args.dropFirst())

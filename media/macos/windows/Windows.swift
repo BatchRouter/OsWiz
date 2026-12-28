@@ -6,8 +6,10 @@ struct WindowError: LocalizedError {
 }
 
 struct Selection {
+    private let requiresApproval: Bool
     let buttons: Bool
     let link: WindowLink?
+    var needsButtonPipe: Bool { buttons && link == nil }
     let bundle: String
     let pid: UInt32
     let windows: [UInt32]
@@ -23,10 +25,10 @@ struct Selection {
     }
 
     init(_ args: [String]) throws {
-        guard args.count == 5, ["capture", "capture-buttons", "vsock", "vsock-buttons"].contains(args[0]), Self.validBundle(args[1]),
+        guard args.count == 5, ["capture", "share", "capture-buttons", "vsock", "vsock-buttons"].contains(args[0]), Self.validBundle(args[1]),
               let process = Int32(args[2]), process > 0, String(process) == args[2],
               let count = Int(args[4]), (1...300).contains(count), String(count) == args[4] else {
-            throw WindowError("Usage: oswiz-windows list BUNDLE_ID | capture|capture-buttons|vsock|vsock-buttons BUNDLE_ID PID WINDOW_IDS SAMPLES")
+            throw WindowError("Usage: oswiz-windows list BUNDLE_ID | capture|share|capture-buttons|vsock|vsock-buttons BUNDLE_ID PID WINDOW_IDS SAMPLES")
         }
         let ids = args[3].split(separator: ",", omittingEmptySubsequences: false)
         guard (1...4).contains(ids.count) else { throw WindowError("Select one to four windows.") }
@@ -36,10 +38,17 @@ struct Selection {
         }
         guard Set(windows).count == windows.count else { throw WindowError("Duplicate window ID.") }
         bundle = args[1]
+        requiresApproval = args[0] != "capture"
         buttons = args[0].hasSuffix("-buttons")
         link = args[0].hasPrefix("vsock") ? (buttons ? .buttons : .view) : nil
         pid = UInt32(process)
         samples = count
+    }
+
+    func approveIfNeeded(_ prompt: (Selection) throws -> Bool) throws {
+        if requiresApproval {
+            guard try prompt(self) else { throw WindowError("Cancelled.") }
+        }
     }
 }
 
