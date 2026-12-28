@@ -4,7 +4,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
+
+from make import validate_tiny11
 
 HERE = Path(__file__).resolve().parent
 WSL = ["wsl.exe", "-d", os.environ.get("OSWIZ_WSL", "Ubuntu-24.04"), "--exec"]
@@ -24,6 +25,7 @@ def digest(text):
 
 
 def command(args):
+    tiny11 = validate_tiny11(args, args.windows)
     chosen = [(args.base_iso, args.base_sha256, "--base-iso", "--base-sha256")]
     for pair in ((args.windows, args.windows_sha256, "--windows-iso", "--windows-sha256"),
                  (args.macos, args.macos_sha256, "--macos-image", "--macos-sha256")):
@@ -36,7 +38,7 @@ def command(args):
         chosen.append((args.source, args.source_sha256, "--source", "--source-sha256"))
     elif getattr(args, "source", None) or getattr(args, "source_sha256", None):
         raise ValueError("Select --refresh to use an existing combined image")
-    elif len(chosen) == 1 or (args.require_all and len(chosen) != 3):
+    elif (len(chosen) == 1 and not tiny11) or (args.require_all and len(chosen) + int(tiny11) != 3):
         raise ValueError("Select both installers" if args.require_all else "Select at least one installer")
     out = args.output
     if not out or out.suffix.lower() != ".iso" or not out.parent.is_dir() or out.exists() or out.is_symlink():
@@ -49,13 +51,20 @@ def command(args):
         digest(sha)
     cmd = WSL.copy() if os.name == "nt" else []
     tools = os.environ.get("OSWIZ_BUILD_TOOLS")
+    modules = os.environ.get("OSWIZ_BUILD_MODULES") if tiny11 else None
+    if tools or modules:
+        cmd.append("env")
     if tools:
-        cmd.extend(["env", f"PATH={tools}/usr/bin:/usr/bin:/bin",
+        cmd.extend([f"PATH={tools}/usr/bin:/usr/bin:/bin",
                     f"LD_LIBRARY_PATH={tools}/usr/lib/x86_64-linux-gnu:{tools}/lib/x86_64-linux-gnu",
                     f"GRUB_DIR={tools}/usr/lib/grub/i386-pc"])
+    if modules:
+        cmd.append(f"PYTHONPATH={modules}")
     script = "refresh.py" if refreshing else "make.py"
     cmd.extend(["python3", "-B", "-u", translate(HERE / script), "--output", translate(out)])
-    if not refreshing:
+    if tiny11:
+        cmd.extend(["--tiny11-iso", translate(args.tiny11_iso), "--tiny11-report", translate(args.tiny11_report)])
+    elif not refreshing:
         cmd.extend(["--image-index", str(args.image_index), "--locale", args.locale])
     for file, sha, flag, hash_flag in chosen:
         cmd.extend([flag, translate(file), hash_flag, digest(sha)])
@@ -69,14 +78,14 @@ def window(args):
     import tkinter as tk
     from tkinter import filedialog, ttk, messagebox
     root = tk.Tk()
-    root.title("OsWiz • Refresh desktop" if args.refresh else "OsWiz • Create installation media")
+    root.title("OsWiz Media Builder")
     root.minsize(735, 470)
     panel = ttk.Frame(root, padding=22)
     panel.pack(fill="both", expand=True)
     panel.columnconfigure(1, weight=1)
     title = "Update an existing OsWiz ISO" if args.refresh else "Create a private OsWiz ISO"
-    subtitle = ("Keep your installers and Windows settings. Save the new desktop in a separate ISO."
-                if args.refresh else "KernelWiz boots first. Linux runs ShellWiz. Choose one or both installers.")
+    subtitle = ("Keep the existing installers or replace Windows with a verified Tiny11 DVD."
+                if args.refresh else "Add your images and save one ISO. Boot that ISO in the OsWiz VM to start setup.")
     ttk.Label(panel, text=title, font=("TkDefaultFont", 17, "bold")).grid(
         row=0, column=0, columnspan=3, sticky="w")
     ttk.Label(panel, text=subtitle).grid(
@@ -104,36 +113,38 @@ def window(args):
     if args.refresh:
         field(2, "Existing OsWiz ISO", "source", "iso")
         field(3, "Full ISO SHA-256", "source_sha256")
-        note = ("Use the digest of the complete original OsWiz disc. The desktop base is checked separately. "
-                "The original disc stays unchanged. Allow enough space for another full image.")
+        note = ("Use the hash of the full original disc. Leave both Tiny11 fields blank to keep Windows "
+                "unchanged. To add or replace Windows, select the regular Tiny11 DVD and its matching report.")
     else:
-        field(2, "Windows ISO", "windows", "iso")
+        field(2, "Standard Windows ISO", "windows", "iso")
         field(3, "Windows SHA-256", "windows_sha256")
         field(4, "macOS restore IPSW", "macos", "ipsw")
         field(5, "macOS SHA-256", "macos_sha256")
         options = ttk.Frame(panel)
-        options.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(14, 8))
+        options.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(14, 8))
         for label, key in (("Windows edition index", "image_index"), ("Setup language", "locale")):
             entries[key] = tk.StringVar(value=str(getattr(args, key)))
             ttk.Label(options, text=label).pack(side="left")
             ttk.Entry(options, textvariable=entries[key], width=9).pack(side="left", padx=(7, 18))
         ttk.Checkbutton(panel, text="Require both installers", variable=require).grid(
-            row=8, column=0, columnspan=3, sticky="w")
+            row=10, column=0, columnspan=3, sticky="w")
         ttk.Checkbutton(panel, text="Skip optional Windows consumer app cleanup at first setup", variable=stock).grid(
-            row=9, column=0, columnspan=3, sticky="w")
-        note = ("Use trusted hashes. The IPSW needs a compatible Mac to install. "
-                "Creating the ISO never runs Setup.")
-    field(6, "New output ISO", "output", "iso")
-    ttk.Label(panel, text=note, wraplength=670).grid(row=10, column=0, columnspan=3, sticky="w", pady=14)
-    status = tk.StringVar(value="Ready")
-    ttk.Label(panel, textvariable=status, wraplength=490).grid(row=11, column=0, columnspan=2, sticky="w")
+            row=11, column=0, columnspan=3, sticky="w")
+        note = ("For regular Tiny11, select its DVD and matching report. Leave the standard Windows fields "
+                "blank and setup options at their defaults. The IPSW requires a compatible Mac.")
+    field(6, "Tiny11 DVD (optional)", "tiny11_iso", "iso")
+    field(7, "Tiny11 Builder report", "tiny11_report", "json")
+    field(8, "New output ISO", "output", "iso")
+    ttk.Label(panel, text=note, wraplength=670).grid(row=12, column=0, columnspan=3, sticky="w", pady=14)
+    status = tk.StringVar(value="This tool only creates a file. It won’t install anything on this PC.")
+    ttk.Label(panel, textvariable=status, wraplength=490).grid(row=13, column=0, columnspan=2, sticky="w")
     bar = ttk.Progressbar(panel, mode="indeterminate")
-    bar.grid(row=12, column=0, columnspan=3, sticky="ew", pady=(12, 0))
+    bar.grid(row=14, column=0, columnspan=3, sticky="ew", pady=(12, 0))
     def start():
         try:
             for key, var in entries.items():
                 text = var.get().strip()
-                if key in ("windows", "macos", "source", "output"):
+                if key in ("windows", "macos", "source", "output", "tiny11_iso", "tiny11_report"):
                     setattr(args, key, Path(text) if text else None)
                 else:
                     setattr(args, key, text)
@@ -156,7 +167,7 @@ def window(args):
             status.set(f"Saved {args.output}" if proc.returncode == 0 else "Build failed. See the terminal output.")
         poll()
     button = ttk.Button(panel, text="Create ISO", command=start)
-    button.grid(row=11, column=2, sticky="e")
+    button.grid(row=13, column=2, sticky="e")
     root.mainloop()
 
 
@@ -164,10 +175,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-iso", type=Path, default=HERE.parent / "OsWiz.iso")
     parser.add_argument("--base-sha256", default=os.environ.get("OSWIZ_BASE_SHA256"))
-    parser.add_argument("--refresh", action="store_true", help="Replace the desktop and retain embedded installers")
+    parser.add_argument("--refresh", action="store_true",
+                        help="Update the desktop and optionally replace Windows with Tiny11")
     for name in ("windows", "macos", "source"):
         parser.add_argument("--" + name, type=Path)
         parser.add_argument("--" + name + "-sha256")
+    parser.add_argument("--tiny11-iso", type=Path, help="Local regular Tiny11 Builder DVD instead of --windows")
+    parser.add_argument("--tiny11-report", type=Path, help="Matching Tiny11 Builder job report.json")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--stock", action="store_true")
     parser.add_argument("--require-all", action="store_true")
@@ -177,7 +191,7 @@ def main():
     try:
         if (args.source or args.source_sha256) and not args.refresh:
             raise ValueError("Select --refresh to use an existing combined image")
-        if not args.output and not (args.windows or args.macos):
+        if not args.output and not (args.windows or args.macos or args.tiny11_iso or args.tiny11_report):
             digest(args.base_sha256)
             window(args)
         else:

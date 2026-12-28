@@ -70,6 +70,14 @@ class DiscTest(unittest.TestCase):
         self.iso.write_bytes(image)
 
     def test_two_channels_and_read_only_media(self):
+        apps = boot.machine("qemu", self.iso, self.root / "windows", False, self.root / "macos",
+                            windows_apps=True, mac_apps=True)
+        self.assertIn("addr=0xc,", " ".join(apps))
+        self.assertIn("addr=0xd,", " ".join(apps))
+        self.assertNotIn("addr=0xa,", " ".join(apps))
+        self.assertNotIn("addr=0xb,", " ".join(apps))
+        with self.assertRaises(ValueError):
+            boot.run(self.iso, app_stream=True)
         cmd = boot.machine("qemu", self.iso, self.root / "windows", False, self.root / "macos")
         self.assertEqual(cmd.count("-chardev"), 2)
         self.assertEqual(cmd.count("-drive"), 1)

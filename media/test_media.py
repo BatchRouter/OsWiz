@@ -1,5 +1,8 @@
 """Exercise file, profile and boot-order guards without external installers."""
 import hashlib
+import json
+from argparse import Namespace
+from unittest.mock import patch
 from pathlib import Path
 import tempfile
 import unittest
@@ -21,7 +24,6 @@ class MediaTests(unittest.TestCase):
         self.initrd.write_bytes(b"\x1f\x8b\x08" + bytes(140))
 
     def test_base_profile_and_firmware_must_match(self):
-        from unittest.mock import patch
         import uefi
         first, data = make.module(self.first, self.bz, self.initrd, False)
         path = self.root / "guest"
@@ -68,6 +70,58 @@ class MediaTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             make.attach(self.first, self.root / "companion", "a" * 64)
         self.assertEqual(make.digest(self.first), hashlib.sha256(self.first.read_bytes()).hexdigest())
+
+    def tiny11_inputs(self):
+        dvd = self.root / "Tiny 11.iso"
+        dvd.write_bytes(b"fixture")
+        report = self.root / "report.json"
+        report.write_text("{}")
+        return Namespace(kernelwiz=self.first, linux=self.bz, initrd=self.initrd, smoke=False,
+                         base_iso=None, base_sha256=None, output=self.root / "new.iso", grub_dir=None,
+                         tiny11_iso=dvd, tiny11_report=report, windows_iso=None, windows_sha256=None,
+                         macos_image=None, macos_sha256=None, locale="en-US", image_index=1,
+                         stock=False, require_all=False)
+
+    def test_tiny11_uses_verified_dvd_without_extra_answer_or_report(self):
+        args = self.tiny11_inputs()
+        args.macos_image = self.root / "restore.ipsw"
+        args.macos_image.write_bytes(b"restore")
+        args.macos_sha256 = make.digest(args.macos_image)
+        args.require_all = True
+        digest = make.digest(args.tiny11_iso)
+
+        def pack(cmd, check):
+            root = cmd[-1]
+            meta = json.loads((root / "manifest.json").read_text())
+            self.assertEqual(meta["windows"], dict(boot="separate-guest", index=1, locale="fr-FR",
+                                                   slim=False, profile="tiny11"))
+            self.assertEqual(meta["files"]["windows/setup.iso"]["sha256"], digest)
+            self.assertEqual(meta["files"]["macos/restore.ipsw"]["sha256"], args.macos_sha256)
+            self.assertEqual(list((root / "windows").iterdir()), [root / "windows/setup.iso"])
+            self.assertFalse(list(root.rglob("report.json")))
+            cmd[-2].write_bytes(b"synthetic disc")
+
+        with patch("make.bootloader"), patch("make.inspect", return_value={}), \
+                patch("windows.slim.tiny11.verify", return_value=dict(iso_sha256=digest, locale="fr-FR",
+                                                                      warnings=[])) as verify, \
+                patch("make.subprocess.run", side_effect=pack):
+            make.build(args)
+        verify.assert_called_once()
+        self.assertEqual(verify.call_args.args[0].name, "setup.iso")
+        self.assertEqual(verify.call_args.args[1], args.tiny11_report)
+        self.assertEqual(args.output.read_bytes(), b"synthetic disc")
+
+    def test_tiny11_no_fallback_on_missing_or_invalid_report(self):
+        args = self.tiny11_inputs()
+        for key, value in (("tiny11_report", None), ("tiny11_iso", None), ("windows_iso", args.tiny11_iso),
+                           ("stock", True), ("locale", "fr-FR"), ("require_all", True)):
+            with self.subTest(key), patch.object(args, key, value), self.assertRaises(ValueError):
+                make.build(args)
+        with patch("make.bootloader"), patch("make.subprocess.run") as pack:
+            with self.assertRaisesRegex(ValueError, "report.json"):
+                make.build(args)
+            pack.assert_not_called()
+        self.assertFalse(args.output.exists())
 
     def test_optical_only(self):
         cmd = boot.machine("qemu", self.bz)

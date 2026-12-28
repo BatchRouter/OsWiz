@@ -62,6 +62,56 @@ class BuilderTests(unittest.TestCase):
             with self.subTest(key), patch.object(args, key, value), self.assertRaises(ValueError):
                 builder.command(args)
 
+    def select_tiny11(self):
+        args = self.args
+        args.tiny11_iso = args.windows
+        args.tiny11_report = args.windows.with_name("job report.json")
+        args.tiny11_report.touch()
+        args.windows = args.windows_sha256 = None
+        return args
+
+    def test_tiny11_create_and_refresh(self):
+        args = self.select_tiny11()
+        for refresh in (False, True):
+            args.refresh = refresh
+            if refresh:
+                args.source = args.output.with_name("Old CD.iso")
+                args.source.touch()
+                args.source_sha256 = "f" * 64
+                args.macos = args.macos_sha256 = None
+                args.require_all = False
+            with self.subTest(refresh=refresh), patch.object(builder, "translate", side_effect=str):
+                argv = builder.command(args)
+                self.assertIn(str(builder.HERE / ("refresh.py" if refresh else "make.py")), argv)
+                self.assertEqual("--require-all" in argv, not refresh)
+                for flag in ("--windows-iso", "--windows-sha256", "--image-index", "--locale", "--stock"):
+                    self.assertNotIn(flag, argv)
+                for flag, path in (("--tiny11-iso", args.tiny11_iso), ("--tiny11-report", args.tiny11_report)):
+                    self.assertEqual(argv[argv.index(flag) + 1], str(path))
+
+    def test_tiny11_private_dependencies(self):
+        args = self.select_tiny11()
+        with patch.dict(os.environ, OSWIZ_BUILD_MODULES="/private/python modules", OSWIZ_BUILD_TOOLS="/tools"), \
+                patch.object(builder, "translate", side_effect=str):
+            argv = builder.command(args)
+        self.assertEqual(argv.count("env"), 1)
+        self.assertIn("PYTHONPATH=/private/python modules", argv)
+
+    def test_tiny11_rejects_mixed_incomplete_or_missing_inputs(self):
+        args = self.select_tiny11()
+        for key, value in (("tiny11_iso", None), ("tiny11_report", None), ("tiny11_report", args.output),
+                           ("tiny11_iso", args.output.parent), ("windows", args.base_iso),
+                           ("windows_sha256", "d" * 64), ("stock", True), ("image_index", 2),
+                           ("locale", "sv-SE")):
+            with self.subTest(key), patch.object(args, key, value), self.assertRaisesRegex(ValueError, "[Tt]iny11"):
+                builder.command(args)
+        args.macos = args.macos_sha256 = None
+        with self.assertRaisesRegex(ValueError, "both"):
+            builder.command(args)
+        args.require_all = False
+        with patch.object(builder, "translate", side_effect=str):
+            self.assertIn("--tiny11-iso", builder.command(args))
+
     def test_guardrails(self):
         for key, value in (("base_sha256", None), ("windows_sha256", "wrong"),
                            ("macos", None), ("output", self.args.windows),

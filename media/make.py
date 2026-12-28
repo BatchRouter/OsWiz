@@ -84,9 +84,7 @@ def base_probe(kernel, guest):
     return probe
 
 
-def attach(src, out, expected, inspector=None):
-    if not expected or not re.fullmatch("[0-9a-fA-F]{64}", expected):
-        raise ValueError("Supply the expected SHA-256 for each optional OS image")
+def stage(src, out):
     if regular(src).stat().st_size == 0:
         raise ValueError("Empty companion image")
     # Keep one private staging tree. Hard-link large, immutable local inputs
@@ -97,10 +95,32 @@ def attach(src, out, expected, inspector=None):
         shutil.copyfile(src, out)
     before = out.stat()
     print(f"Checking {out.name} ({before.st_size:,} bytes)…", flush=True)
+    return before
+
+
+def attach(src, out, expected, inspector=None):
+    if not expected or not re.fullmatch("[0-9a-fA-F]{64}", expected):
+        raise ValueError("Supply the expected SHA-256 for each optional OS image")
+    before = stage(src, out)
     metadata = inspector(out, expected) if inspector else None
     if not inspector and digest(out) != expected.lower():
         raise ValueError("Companion SHA-256 mismatch")
     return (before, expected.lower()), metadata
+
+
+def validate_tiny11(args, windows):
+    dvd = getattr(args, "tiny11_iso", None)
+    report = getattr(args, "tiny11_report", None)
+    if (dvd is None) != (report is None):
+        raise ValueError("Supply both --tiny11-iso and --tiny11-report")
+    if dvd is None:
+        return False
+    if windows or args.windows_sha256 or args.stock or str(args.image_index) != "1" or args.locale != "en-US":
+        raise ValueError("Tiny11 replaces the standard Windows ISO, hash and setup options")
+    for path in (dvd, report):
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Tiny11 requires a regular local ISO and report")
+    return True
 
 
 def bootloader(root, work, grub):
@@ -125,8 +145,9 @@ def build(args):
     iso = args.output.absolute()
     if iso.exists() or iso.is_symlink() or iso.suffix.lower() != ".iso":
         raise ValueError("Use a new output file with .iso extension")
-    if args.require_all and not (args.windows_iso and args.macos_image):
-        raise ValueError("Both original OS images required by --require-all")
+    tiny11 = validate_tiny11(args, args.windows_iso)
+    if args.require_all and not ((args.windows_iso or tiny11) and args.macos_image):
+        raise ValueError("Both OS images required by --require-all")
     if bool(args.windows_iso) != bool(args.windows_sha256) or bool(args.macos_image) != bool(args.macos_sha256):
         raise ValueError("Pair each optional image with its SHA-256")
     with tempfile.TemporaryDirectory(dir=iso.parent) as tmp:
@@ -166,7 +187,20 @@ def build(args):
         if probe:
             meta["profile"] = "ShellWiz-UEFI-" + (reader or "probe")
         checked = {}
-        if args.windows_iso:
+        if tiny11:
+            from windows.slim.tiny11 import verify
+            dvd = root / "windows/setup.iso"
+            dvd.parent.mkdir()
+            before = stage(args.tiny11_iso, dvd)
+            verified = verify(dvd, args.tiny11_report)
+            checked[dvd] = before, verified["iso_sha256"]
+            print("Tiny11 DVD SHA-256", verified["iso_sha256"], flush=True)
+            for warning in verified["warnings"]:
+                print("Builder warning", warning, flush=True)
+            # Tiny11 owns its answer file and exports a single edition.
+            meta["windows"] = {"boot": "separate-guest", "index": 1, "locale": verified["locale"],
+                               "slim": False, "profile": "tiny11"}
+        elif args.windows_iso:
             folder = root / "windows"
             folder.mkdir()
             dvd = folder / "setup.iso"
@@ -223,6 +257,8 @@ def main():
     parser.add_argument("--smoke", action="store_true", help="Use the tiny uncompressed test guest")
     parser.add_argument("--reader", choices=("load", "start"), help="Experimental diskless UEFI lab")
     parser.add_argument("--uefi-probe", type=Path, help="Local pinned firmware folder for the two-slot desktop lab")
+    parser.add_argument("--tiny11-iso", type=Path, help="Local regular Tiny11 Builder DVD instead of --windows-iso")
+    parser.add_argument("--tiny11-report", type=Path, help="Matching Tiny11 Builder job report.json")
     parser.add_argument("--windows-iso", type=Path)
     parser.add_argument("--windows-sha256")
     parser.add_argument("--image-index", type=int, default=1)

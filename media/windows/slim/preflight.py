@@ -61,7 +61,9 @@ def edition(stream, length, index):
             or not re.fullmatch("[a-z]{2}-[A-Z]{2}", language)
             or language not in [x.text for x in image.findall("WINDOWS/LANGUAGES/LANGUAGE")]):
         raise ValueError("Select an x64 Windows 11 client with a supported default locale")
-    return {"edition": name, "build": build, "locale": language, "index": index,
+    return {"edition": name, "display_name": image.findtext("DISPLAYNAME", ""),
+            "edition_id": image.findtext("WINDOWS/EDITIONID", ""),
+            "build": build, "locale": language, "index": index,
             "image_count": count, "wim_bytes": length}
 
 

@@ -32,6 +32,25 @@ class Tiny11Test(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 tiny11.report_info({**self.report, key: value}, 2048)
 
+    def test_dism_display_name_requires_the_same_edition_id(self):
+        image = self.report["Image"]
+        image.update(Name="Windows 11 Enterprise LTSC Evaluation", Edition="EnterpriseSEval")
+        result = dict(edition="Windows 11 Enterprise LTSC 2024 Evaluation", display_name=image["Name"],
+                      edition_id="EnterpriseSEval", build=26100, image_count=1, install_file="/sources/install.esd")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(preflight, "inspect", return_value=result):
+            iso, report = Path(tmp) / "disc.iso", Path(tmp) / "report.json"
+            iso.write_bytes(bytes(2048))
+            report.write_text(json.dumps(self.report))
+            try:
+                import pycdlib
+            except ImportError:
+                self.skipTest("optional pycdlib not installed")
+            self.assertEqual(tiny11.verify(iso, report)["edition_id"], image["Edition"])
+            image["Edition"] = "EnterpriseSNEval"
+            report.write_text(json.dumps(self.report))
+            with self.assertRaisesRegex(ValueError, "disagree"):
+                tiny11.verify(iso, report)
+
     def test_udf_answer_and_image_identity(self):
         try:
             import pycdlib

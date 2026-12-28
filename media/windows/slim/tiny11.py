@@ -59,8 +59,15 @@ def verify(iso, report_path):
         result = preflight.inspect(iso, digest, 1, root_answer_sha256=ANSWER)
     except (PyCdlibException, preflight.ET.ParseError) as exc:
         raise ValueError("Unsupported Tiny11 optical layout or image metadata") from exc
+    # DISM can return DISPLAYNAME instead of NAME (e.g. LTSC 2024 Eval).
+    # Bind this alternate spelling to the same edition ID on both sides.
+    edition_id = result.get("edition_id")
+    match = result["edition"] == image["Name"]
+    if edition_id and image.get("Edition"):
+        match = (edition_id == image["Edition"] and
+                 (match or (image["Name"] and image["Name"] == result.get("display_name"))))
     if (result["image_count"] != 1 or result["install_file"].casefold() != "/sources/install.esd"
-            or result["edition"] != image["Name"]
+            or not match or image.get("Index", 1) != 1
             or result["build"] != int(image["Version"].split(".")[2])):
         raise ValueError("Tiny11 report and single exported Windows image disagree")
     return {**result, "profile": "tiny11", "bytes": report["OutputBytes"],

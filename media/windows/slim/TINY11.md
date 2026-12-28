@@ -14,6 +14,13 @@ The [regular preset](https://github.com/ntdevlabs/tiny11builder/blob/winui-v0.2.
 
 ## Import and check
 
+The graphical tool also accepts a Tiny11 ISO and a matching report. For
+a new combined CD, leave the standard Windows fields blank and select the
+IPSW and its independent digest. In refresh mode, use an existing combined
+CD and its digest instead. On a Windows host using a private WSL toolchain,
+`OSWIZ_BUILD_MODULES` can point to the Linux directory containing pycdlib.
+Neither build mode removes more apps from the Tiny11 export.
+
 Run these commands in the Linux authoring environment with Python 3.11+, `pycdlib` and `xorriso`. Start from a trusted combined OsWiz CD and a trusted desktop-only base. Use independent SHA-256 pins for both. The new path must be unused and on a volume supporting hard links.
 
 ```sh
