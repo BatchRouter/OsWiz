@@ -33,9 +33,13 @@ def relay(mode, *, unsafe=False):
                 os.close(fd)
 
 
-def key(pid=23, wid=101, seq=1, width=2):
+def key_header(pid=23, wid=101, seq=1, width=2):
     return struct.pack("<4sIIIiiHHHHHHI", b"WZM1", pid, wid, seq, -5, 0,
-                       width, 1, 0, 0, width, 1, 1) + b"bgra" * width
+                       width, 1, 0, 0, width, 1, 1)
+
+
+def key():
+    return key_header() + b"bgra" * 2
 
 
 def receive(fd, count):
@@ -82,11 +86,17 @@ def check():
             assert child.wait(4) == 0
     with relay("view", unsafe=True) as (child, *_):
         assert child.wait(4) == 1
-    for bad in [key()[:-1], key(width=2049), key(seq=2), b"WZB1" + key()[4:], close]:
+    # A truncated frame needs EOF. Invalid headers must fail before the
+    # relay reads any pixels, even if the sender leaves its socket open.
+    # Sending a rejected 2049-pixel body can stall a small macOS socket.
+    for bad, eof in [(key()[:-1], True), (key_header(width=2049), False),
+                     (key_header(seq=2), False), (b"WZB1" + key_header()[4:], False),
+                     (close, False)]:
         with relay("view") as (child, guest, frames, _):
             assert guest.recv(4, socket.MSG_WAITALL) == b"WZM1"
             guest.sendall(bad)
-            guest.shutdown(socket.SHUT_WR)
+            if eof:
+                guest.shutdown(socket.SHUT_WR)
             assert child.wait(4) == 1
             assert not select.select([frames], [], [], 0)[0]
     for greeting in [b"WZM1", b"WZB1", b"no"]:
