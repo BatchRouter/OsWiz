@@ -18,7 +18,11 @@ Windows Audit Mode signs in automatically as the built-in Administrator
 only in a temporary guest with no network. Use synthetic data only. The
 preview uses no personal profiles and leaves existing installations alone.
 Guest changes are discarded after each preview. The lab disk stays under
-`Preview-<full ISO SHA-256>` in the private library for later launches.
+`Preview-<full ISO SHA-256>-<full tools SHA-256>` in the private library.
+An older `Preview-<full ISO SHA-256>` disk can still launch with its
+original tools CD. Changing tools requires a new lab disk because the
+Windows first-boot profile checks the enrolled tools before starting them.
+The launcher leaves earlier previews and saved installations in place.
 If preparation stops before `state.json` exists, the launcher refuses to
 overwrite that directory.
 

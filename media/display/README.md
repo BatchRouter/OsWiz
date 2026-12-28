@@ -53,7 +53,13 @@ the actual guest link binary on the host.
 2. In an explicitly selected [offline preview](../VM-LIBRARY.md),
    queue Notepad, type disposable text, open FileWiz, switch back to
    Notepad, then type again. Test maximize, restore, close and shutdown.
-   Maximize currently scales the last guest frame without reflow.
+   With matching WZL2 tools, wait for `KWL_SURFACE_RESIZED` after
+   maximizing and restoring Notepad. Check that a click past the original
+   right edge moves the caret. On classic Notepad with word wrap off,
+   long lines extend outside the restored view. Maximize again to check
+   the full text. While Windows redraws, the viewer clips the previous
+   image at its original font size. Older tools and fixed-size controls
+   continue to use scaled frames.
 3. For an independent [Mac window session](../windows/mac_apps.md), check
    the guest log for `KWL_MAC_ONLY` with no `KWL_SETUP_LAUNCHED`.
    Use only synthetic frames when capturing test evidence.

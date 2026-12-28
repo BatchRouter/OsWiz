@@ -323,15 +323,15 @@ fn send(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> io::Result<usize> {
     Ok(result)
 }
 
-fn size_edit(hwnd: Handle) -> io::Result<()> {
+fn size_edit(hwnd: Handle, size: apps::Size) -> io::Result<()> {
     let mut client = [0; 4];
     let mut outer = [0; 4];
     unsafe {
         if GetClientRect(hwnd, &mut client) == 0 || GetWindowRect(hwnd, &mut outer) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let width = i32::from(W) + outer[2] - outer[0] - client[2];
-        let height = i32::from(H) + outer[3] - outer[1] - client[3];
+        let width = i32::from(size.width) + outer[2] - outer[0] - client[2];
+        let height = i32::from(size.height) + outer[3] - outer[1] - client[3];
         // NOMOVE | NOZORDER | NOACTIVATE. Only resize the owned EDIT.
         if SetWindowPos(hwnd, 0, 0, 0, width, height, 0x16) == 0 {
             return Err(io::Error::last_os_error());
@@ -373,6 +373,7 @@ struct Editor {
     edit: Handle,
     winpe: bool,
     paired: bool,
+    launcher_size: Option<apps::Size>,
 }
 
 impl Editor {
@@ -418,15 +419,16 @@ impl Editor {
                 return Err(io::Error::other("expected a resizable private Notepad"));
             }
         }
-        size_edit(edit)?;
+        size_edit(edit, apps::FIXED)?;
         Ok(Self {
             process,
             edit,
             winpe,
             paired: slot.is_some(),
+            launcher_size: None,
         })
     }
-    fn capture(&self, event: Option<apps::Input>) -> io::Result<Vec<u8>> {
+    fn guarded<T>(&self, action: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
         let process = &self.process;
         let edit = self.edit;
         if unsafe { WaitForSingleObject(process.process, 0) } != 258 || !owns(edit, process.pid) {
@@ -446,6 +448,37 @@ impl Editor {
                 }
             });
             let _guard = done;
+            action()
+        })
+    }
+
+    fn resize(&mut self, requested: apps::Size) -> io::Result<Option<Vec<u8>>> {
+        let old = self
+            .launcher_size
+            .ok_or_else(|| io::Error::other("fixed editor"))?;
+        let pixels = self.guarded(|| {
+            if self.winpe || find_edit(self.process.pid) != Some(self.edit) {
+                return Err(io::Error::other("lost launcher editor"));
+            }
+            resize_editor(self.edit, self.process.pid, old, requested)
+        })?;
+        if pixels.is_some() {
+            self.launcher_size = Some(requested);
+        }
+        Ok(pixels)
+    }
+
+    fn capture(&self, event: Option<apps::Input>) -> io::Result<Vec<u8>> {
+        self.guarded(|| {
+            let process = &self.process;
+            let edit = self.edit;
+            if let Some(size) = self.launcher_size {
+                if find_edit(process.pid) != Some(edit) ||
+                    matches!(event, Some(apps::Input::Click(x,y)) if x >= size.width || y >= size.height) {
+                    return Err(io::Error::other("invalid launcher editor target"));
+                }
+                check_client(edit, size)?;
+            }
             match event {
                 Some(apps::Input::Key(ch)) => {
                     message(edit, 0x0102, ch.into())?;
@@ -463,7 +496,7 @@ impl Editor {
             if self.winpe {
                 render_dib(true, |dc| paint_pe(edit, dc, process.pid, self.paired))
             } else {
-                print_editor(edit, process.pid)
+                print_editor(edit, process.pid, self.launcher_size)
             }
         })
     }
@@ -556,9 +589,93 @@ extern "system" {
     ) -> i32;
 }
 
+fn check_client(edit: Handle, size: apps::Size) -> io::Result<()> {
+    let mut rect = [0; 4];
+    if unsafe { GetClientRect(edit, &mut rect) } == 0
+        || rect != [0, 0, i32::from(size.width), i32::from(size.height)]
+    {
+        return Err(io::Error::other("unexpected EDIT dimensions"));
+    }
+    Ok(())
+}
+
+fn resize_editor(
+    edit: Handle,
+    pid: u32,
+    old: apps::Size,
+    requested: apps::Size,
+) -> io::Result<Option<Vec<u8>>> {
+    apps::Size::editor(requested.width, requested.height)?;
+    let parent = unsafe { GetParent(edit) };
+    let validate = || {
+        if !owns(parent, pid)
+            || !owns(edit, pid)
+            || unsafe {
+                GetParent(edit) != parent || IsIconic(parent) != 0 || IsWindowVisible(edit) == 0
+            }
+        {
+            return Err(io::Error::other("lost private editor"));
+        }
+        Ok(())
+    };
+    let snapshot = || {
+        validate()?;
+        let mut frame = [0; 4];
+        let mut child = [0; 4];
+        if unsafe { GetWindowRect(parent, &mut frame) == 0 || GetWindowRect(edit, &mut child) == 0 }
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((
+            frame,
+            child,
+            message(edit, 0x00ce, 0)?,
+            send(edit, 0x00b0, 0, 0)?,
+        )) // first visible line and selection
+    };
+    check_client(edit, old)?;
+    let before = snapshot()?;
+    let apply = |w, h, size| {
+        validate()?;
+        // Reserve room for menu, scrollbars and status bar. NOSENDCHANGING
+        // avoids default top-level tracking limits on small guest displays.
+        // No move, activation or z-order changes. PrintWindow is offscreen.
+        if unsafe { SetWindowPos(parent, 0, 0, 0, w, h, 0x416) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        validate()?;
+        size_edit(edit, size)?;
+        check_client(edit, size)
+    };
+    let attempt = || {
+        if requested != old {
+            apply(
+                i32::from(requested.width) + 128,
+                i32::from(requested.height) + 128,
+                requested,
+            )?;
+        }
+        print_editor(edit, pid, Some(requested))
+    };
+    match attempt() {
+        Ok(pixels) => Ok(Some(pixels)),
+        Err(_) => {
+            let [x, y, r, b] = before.0;
+            apply(r - x, b - y, old)?;
+            if snapshot()? != before {
+                return Err(io::Error::other("could not restore editor"));
+            }
+            // The launcher additionally compares the entire old frame before
+            // reporting a recoverable refusal.
+            Ok(None)
+        }
+    }
+}
+
 // Print the new Notepad's client only, on its private desktop. No screen
 // pixels are read. Only the checked EDIT rectangle leaves the provider.
-fn print_editor(edit: Handle, pid: u32) -> io::Result<Vec<u8>> {
+fn print_editor(edit: Handle, pid: u32, launcher_size: Option<apps::Size>) -> io::Result<Vec<u8>> {
+    let area = launcher_size.unwrap_or(apps::FIXED);
     let parent = unsafe { GetParent(edit) };
     let geometry = || {
         let mut origin = [0; 2];
@@ -576,15 +693,28 @@ fn print_editor(edit: Handle, pid: u32) -> io::Result<Vec<u8>> {
                     || ClientToScreen(parent, &mut origin) == 0
                     || ClientToScreen(edit, &mut child) == 0
             }
-            || bounds[2] < i32::from(W)
-            || bounds[3] < i32::from(H)
+            || bounds[2] < i32::from(area.width)
+            || bounds[3] < i32::from(area.height)
         {
             return Err(io::Error::other("private Notepad client unavailable"));
         }
-        let size = apps::Size::checked(rect[2], rect[3])?;
+        let size = if launcher_size.is_some() {
+            check_client(edit, area)?;
+            // Only the private parent DIB needs room for non-editor chrome.
+            if !(1..=1280).contains(&rect[2]) || !(1..=768).contains(&rect[3]) {
+                return Err(io::Error::other("oversized launcher parent"));
+            }
+            apps::Size {
+                width: rect[2] as u16,
+                height: rect[3] as u16,
+            }
+        } else {
+            apps::Size::checked(rect[2], rect[3])?
+        };
         let x = child[0].saturating_sub(origin[0]);
         let y = child[1].saturating_sub(origin[1]);
-        if !(0..=rect[2] - i32::from(W)).contains(&x) || !(0..=rect[3] - i32::from(H)).contains(&y)
+        if !(0..=rect[2] - i32::from(area.width)).contains(&x)
+            || !(0..=rect[3] - i32::from(area.height)).contains(&y)
         {
             return Err(io::Error::other("Notepad client outside parent"));
         }
@@ -597,10 +727,10 @@ fn print_editor(edit: Handle, pid: u32) -> io::Result<Vec<u8>> {
         }
         Ok(())
     })?;
-    let mut result = Vec::with_capacity(SIZE);
-    for row in y..y + usize::from(H) {
+    let mut result = Vec::with_capacity(area.bytes());
+    for row in y..y + usize::from(area.height) {
         let start = 4 * (row * usize::from(size.width) + x);
-        result.extend_from_slice(&bitmap[start..start + 4 * usize::from(W)]);
+        result.extend_from_slice(&bitmap[start..start + 4 * usize::from(area.width)]);
     }
     Ok(result)
 }
@@ -729,16 +859,109 @@ mod tests {
                 )
             });
             assert!(owns(edit.0, pid));
-            assert!(print_editor(edit.0, pid).is_err()); // clipped client
+            assert!(print_editor(edit.0, pid, None).is_err()); // clipped client
             assert_ne!(
                 unsafe { SetWindowPos(parent.0, 0, 0, 0, 640, 420, 0x16) },
                 0
             );
-            assert!(print_editor(edit.0, 0).is_err());
-            let blank = print_editor(edit.0, pid)?;
+            assert!(print_editor(edit.0, 0, None).is_err());
+            let blank = print_editor(edit.0, pid, None)?;
             assert_eq!(blank.len(), SIZE);
             message(edit.0, 0x0102, 65)?;
-            assert!(print_editor(edit.0, pid)? != blank);
+            assert!(print_editor(edit.0, pid, None)? != blank);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn clipped_resize_restores_private_child() {
+        private_desktop(|_| {
+            let parent = Window::new("STATIC", 0x10000000)?;
+            let pid = std::process::id();
+            assert_ne!(
+                unsafe { SetWindowPos(parent.0, 0, 0, 0, 640, 420, 0x16) },
+                0
+            );
+            // At x=200 the original crop fits 640, but the enlarged editor
+            // exceeds its requested parent margin and must be rolled back.
+            let edit = Window(unsafe {
+                CreateWindowExW(
+                    0,
+                    wide("EDIT").as_ptr(),
+                    wide("Before").as_ptr(),
+                    0x50001044,
+                    200,
+                    14,
+                    W.into(),
+                    H.into(),
+                    parent.0,
+                    0,
+                    0,
+                    null_mut(),
+                )
+            });
+            let before = print_editor(edit.0, pid, Some(apps::FIXED))?;
+            let requested = apps::Size::editor(1152, 620)?;
+            assert!(resize_editor(edit.0, pid, apps::FIXED, requested)?.is_none());
+            assert!(print_editor(edit.0, pid, Some(apps::FIXED))? == before);
+            message(edit.0, 0x0102, 65)?;
+            assert!(print_editor(edit.0, pid, Some(apps::FIXED))? != before);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn private_child_reflows_and_prints_past_original_edges() {
+        private_desktop(|_| {
+            let parent = Window::new("STATIC", 0x10000000)?;
+            let pid = std::process::id();
+            assert_ne!(
+                unsafe { SetWindowPos(parent.0, 0, GetSystemMetrics(0) - 100, 0, 640, 420, 0x14) },
+                0
+            );
+            let edit = Window(unsafe {
+                CreateWindowExW(
+                    0,
+                    wide("EDIT").as_ptr(),
+                    null(),
+                    0x50001044,
+                    12,
+                    14,
+                    W.into(),
+                    H.into(),
+                    parent.0,
+                    0,
+                    0,
+                    null_mut(),
+                )
+            });
+            let large = apps::Size::editor(1152, 640)?;
+            assert!(resize_editor(edit.0, 0, apps::FIXED, large).is_err());
+            let text = wide(&"MMMM ".repeat(18));
+            edit.send(EM_REPLACESEL, 0, text.as_ptr() as isize);
+            let lines = edit.send(0xba, 0, 0); // EM_GETLINECOUNT
+            assert!(lines > 1);
+            let pixels = resize_editor(edit.0, pid, apps::FIXED, large)?.unwrap();
+            assert_eq!(pixels.len(), large.bytes());
+            assert!(edit.send(0xba, 0, 0) < lines);
+            let stride = usize::from(large.width) * 4;
+            assert!(pixels
+                .chunks_exact(stride)
+                .any(|row| row[usize::from(W) * 4..]
+                    .chunks_exact(4)
+                    .any(|p| p[..3] != pixels[..3])));
+            let extra = wide(&"\r\nMore".repeat(18));
+            edit.send(EM_REPLACESEL, 0, extra.as_ptr() as isize);
+            let next = print_editor(edit.0, pid, Some(large))?;
+            let below = usize::from(H) * stride;
+            assert!(next[below..] != pixels[below..]);
+            let length = message(edit.0, 0xe, 0)?;
+            let small = resize_editor(edit.0, pid, large, apps::FIXED)?.unwrap();
+            assert_eq!(small.len(), SIZE);
+            assert_eq!(message(edit.0, 0xe, 0)?, length);
+            assert!(print_editor(edit.0, pid, Some(large)).is_err());
             Ok(())
         })
         .unwrap();
@@ -752,7 +975,7 @@ mod tests {
             let edit = Window::new("EDIT", 0x10000000 | 0x0004 | 0x0040 | 0x1000)?;
             assert!(owns(edit.0, std::process::id()));
             assert!(!owns(edit.0, 0));
-            size_edit(edit.0)?;
+            size_edit(edit.0, apps::FIXED)?;
             let capture = || {
                 render_dib(true, |dc| {
                     assert_ne!(

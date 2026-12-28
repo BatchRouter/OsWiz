@@ -1,4 +1,4 @@
-//! Fixed WZA1 selections and opt-in WZL1 launcher slots.
+//! Fixed WZA1 selections and opt-in WZL2 launcher slots.
 //! There is no remote application name, command, file or window handle.
 use super::*;
 
@@ -29,6 +29,13 @@ impl Size {
             height: height as u16,
         })
     }
+    pub fn editor(width: u16, height: u16) -> io::Result<Self> {
+        if !(W..=1152).contains(&width) || !(H..=640).contains(&height) {
+            return Err(bad());
+        }
+        Ok(Self { width, height })
+    }
+
     pub fn bytes(self) -> usize {
         usize::from(self.width) * usize::from(self.height) * 4
     }
@@ -136,6 +143,7 @@ pub(super) fn stream_sized<T>(
 struct Slot<T> {
     client: T,
     size: Size,
+    resizable: bool,
     title: [u8; 48],
     pixels: Vec<u8>,
 }
@@ -161,6 +169,7 @@ impl<T> Slot<T> {
             client,
             size,
             title,
+            resizable: false,
             pixels,
         })
     }
@@ -211,11 +220,12 @@ pub(super) fn launcher<T>(
     mut output: impl Write,
     mut open: impl FnMut(u16, u16) -> io::Result<(String, Size, T)>,
     mut render: impl FnMut(&mut T, Option<Input>) -> io::Result<Vec<u8>>,
+    mut resize: impl FnMut(&mut T, Size) -> io::Result<Option<Vec<u8>>>,
 ) -> io::Result<()> {
     const COUNT: u16 = 4;
-    let mut active = [const { None }; COUNT as usize];
-    output.write_all(b"WZL1")?;
-    words(&mut output, [0, 3, 0, 0])?;
+    let mut active: [Option<Slot<T>>; COUNT as usize] = [const { None }; COUNT as usize];
+    output.write_all(b"WZL2")?;
+    words(&mut output, [0, 3, 1, 0])?;
     output.flush()?;
     loop {
         let mut packet = [0; 8];
@@ -228,6 +238,24 @@ pub(super) fn launcher<T>(
         let slot = active
             .get_mut(usize::from(id.wrapping_sub(1)))
             .ok_or_else(bad)?;
+        if op == 5 {
+            let current = slot.as_mut().filter(|s| s.resizable).ok_or_else(bad)?;
+            let requested = Size::editor(a, b)?;
+            match resize(&mut current.client, requested)? {
+                Some(pixels) if pixels.len() == requested.bytes() => {
+                    header(&mut output, id, COUNT, 5, requested)?;
+                    output.write_all(&pixels)?;
+                    current.size = requested;
+                    current.pixels = pixels;
+                }
+                None if render(&mut current.client, None)? == current.pixels => {
+                    header(&mut output, id, COUNT, 6, current.size)?;
+                }
+                _ => return Err(bad()),
+            }
+            output.flush()?;
+            continue;
+        }
         if op != 4 {
             update(slot, &mut output, id, COUNT, [op, a, b], &mut render)?;
             continue;
@@ -240,7 +268,8 @@ pub(super) fn launcher<T>(
         match open(id, a)
             .and_then(|(label, size, client)| Slot::start(&label, size, client, &mut render))
         {
-            Ok(app) => {
+            Ok(mut app) => {
+                app.resizable = a == 1;
                 app.keyframe(&mut output, id, COUNT)?;
                 *slot = Some(app);
             }
@@ -323,6 +352,7 @@ mod tests {
             [2, 3, 0, 1],
             [2, 1, 27, 0],
             [2, 4, 0, 0],
+            [2, 5, W, H],
         ] {
             let mut packets = Vec::new();
             words(&mut packets, [1, 3, 0, 0]).unwrap();
@@ -397,7 +427,7 @@ mod sized_tests {
 mod launcher_tests {
     use super::*;
 
-    const READY: &[u8] = b"WZL1\0\0\x03\0\0\0\0\0";
+    const READY: &[u8] = b"WZL2\0\0\x03\0\x01\0\0\0";
 
     fn packets(events: &[[u16; 4]]) -> Vec<u8> {
         events
@@ -405,6 +435,81 @@ mod launcher_tests {
             .flatten()
             .flat_map(|x| x.to_le_bytes())
             .collect()
+    }
+
+    #[test]
+    fn resize_replaces_the_delta_base_and_refusal_preserves_it() {
+        let input = packets(&[
+            [3, 4, 1, 0],
+            [3, 5, 1152, 640],
+            [3, 5, 800, 400],
+            [3, 2, 1151, 639],
+            [3, 1, 65, 0],
+            [3, 5, W, H],
+            [3, 3, 0, 0],
+        ]);
+        let mut out = Vec::new();
+        launcher(
+            &input[..],
+            &mut out,
+            |_, _| Ok(("Note".into(), FIXED, vec![0; SIZE])),
+            |pixels, event| {
+                let last = pixels.len() - 4;
+                match event {
+                    Some(Input::Click(1151, 639)) => pixels[last] = 9,
+                    Some(Input::Key(65)) => pixels[last] = 10,
+                    None => (),
+                    _ => unreachable!(),
+                }
+                Ok(pixels.clone())
+            },
+            |pixels, size| {
+                if size.width == 800 {
+                    return Ok(None);
+                }
+                *pixels = vec![7; size.bytes()];
+                Ok(Some(pixels.clone()))
+            },
+        )
+        .unwrap();
+        let mut rest = &out[12 + 60 + SIZE..];
+        let full = Size::editor(1152, 640).unwrap().bytes();
+        assert_eq!(&rest[..12], b"WZA1\x03\0\x80\x04\x80\x02\x04\x05");
+        assert!(rest[12..12 + full].iter().all(|&b| b == 7));
+        rest = &rest[12 + full..];
+        assert_eq!(&rest[..12], b"WZA1\x03\0\x80\x04\x80\x02\x04\x06");
+        rest = &rest[12..];
+        for byte in [9, 10] {
+            assert_eq!(&rest[..12], b"WZA1\x03\0\x80\x04\x80\x02\x04\x02");
+            assert_eq!(&rest[12..20], &packets(&[[1151, 639, 1, 1]]));
+            assert_eq!(&rest[20..24], &[byte, 7, 7, 7]);
+            rest = &rest[24..];
+        }
+        assert_eq!(&rest[..12], b"WZA1\x03\0\x40\x01\xb0\0\x04\x05");
+        assert_eq!(&rest[12 + SIZE..], b"WZA1\x03\0\0\0\0\0\x04\x03");
+    }
+
+    #[test]
+    fn invalid_resize_never_sends_a_success_or_false_rollback() {
+        for alias in [1, 2] {
+            for malformed in [true, false] {
+                let input = packets(&[[1, 4, alias, 0], [1, 5, 600, 300]]);
+                let mut out = Vec::new();
+                assert!(launcher(
+                    &input[..],
+                    &mut out,
+                    |_, _| Ok(("Example".into(), FIXED, 0)),
+                    |color, _| Ok(vec![*color; SIZE]),
+                    |color, _| {
+                        assert_eq!(alias, 1);
+                        *color = 1;
+                        Ok(malformed.then(Vec::new))
+                    }
+                )
+                .is_err());
+                assert_eq!(out.len(), 12 + 60 + SIZE);
+            }
+        }
     }
 
     #[test]
@@ -429,6 +534,7 @@ mod launcher_tests {
                 calls.push((*client, event));
                 Ok(vec![0; 4])
             },
+            |_, _| unreachable!(),
         )
         .unwrap();
         assert_eq!(
@@ -479,6 +585,7 @@ mod launcher_tests {
                 (4, None) => Ok(vec![]),
                 _ => panic!("unexpected capture"),
             },
+            |_, _| unreachable!(),
         )
         .unwrap();
         assert_eq!(&out[76..112], b"WZA1\x02\0\0\0\0\0\x04\x04".repeat(3));
@@ -499,6 +606,7 @@ mod launcher_tests {
                     assert_eq!(event, None);
                     Ok(vec![0; 4])
                 },
+                |_, _| unreachable!(),
             )?;
             Ok::<_, io::Error>(out)
         };
@@ -518,6 +626,11 @@ mod launcher_tests {
             [2, 3, 0, 0],
             [1, 2, 1, 0],
             [1, 3, 1, 0],
+            [2, 5, W, H],
+            [1, 5, W - 1, H],
+            [1, 5, W, H - 1],
+            [1, 5, 1153, H],
+            [1, 5, W, 641],
         ] {
             assert!(run(&packets(&[[1, 4, 1, 0], event])).is_err());
         }

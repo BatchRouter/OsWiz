@@ -73,6 +73,12 @@ def virtual_display(server, folder):
         finally:
             os.close(r)
             proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                # This display belongs to the test. Some Xvfb builds can
+                # stay in the event loop after the last client disconnects.
+                proc.kill()
 
 
 @contextmanager
@@ -123,7 +129,7 @@ def clients(d, root):
     return result
 
 
-def event(d, root, window, peer, ident, op, offset=(0, 0)):
+def event(d, root, window, peer, ident, op, offset=(0, 0), *, ignored=False):
     if op == 3:
         atom = function("XInternAtom", U, P, c.c_char_p, I)
         e = Close()
@@ -146,6 +152,9 @@ def event(d, root, window, peer, ident, op, offset=(0, 0)):
     c.memmove(buf, c.byref(e), c.sizeof(e))
     assert function("XSendEvent", I, P, U, I, U, P)(d, window, 0, mask, buf)
     function("XSync", I, P, I)(d, 0)
+    if ignored:
+        assert not select.select([peer], [], [], 0.1)[0]
+        return
     assert peer.recv(8, socket.MSG_WAITALL) == EVENT.pack(ident, op, a, b)
 
 
@@ -166,6 +175,8 @@ def check_launch(binary, path, d, decorated):
     greeting = HEADER.pack(b"WZL1", 0, 3, 0, 0)
     failed = HEADER.pack(b"WZA1", 1, 0, 0, 0x404)
     for bad in (HEADER.pack(b"WZL1", 0, 1, 0, 0), HEADER.pack(b"WZL1", 1, 3, 0, 0),
+                HEADER.pack(b"WZL2", 0, 3, 0, 0), HEADER.pack(b"WZL2", 0, 3, 1, 1),
+                HEADER.pack(b"WZL2", 0, 3, 2, 0), HEADER.pack(b"WZL1", 0, 3, 1, 0),
                 greeting + greeting, greeting + failed):
         with viewer(binary, path) as (proc, link):
             link.sendall(bad)
@@ -266,6 +277,110 @@ def check_launch(binary, path, d, decorated):
                 link.sendall(bad)
                 assert proc.wait(5) == 1
                 assert not address.exists()
+
+
+def check_resize(binary, path, d, decorated):
+    root = function("XDefaultRootWindow", U, P)(d)
+    move_resize = function("XMoveResizeWindow", I, P, U, I, I, c.c_uint, c.c_uint)
+    address = path.parent / "oswiz-launch.sock"
+    bar = 52 if decorated else 0
+    small = 360 if decorated else 320
+    margin = (small - 320) // 2
+    paper = bytes([0x45]) * (320 * 176 * 4)
+    dot = (320 * 9 + 12) * 4
+    paper = paper[:dot] + bytes([0x92]) * 4 + paper[dot+4:]
+    large = bytes([0x76]) * (1152 * 620 * 4)
+    original, expanded = checksum(paper), checksum(large)
+
+    def frame(x, y, w, h, digest=original):
+        report(proc, f"KWL_SURFACE_FRAME id=1 x={x} y={y+bar} width={w} height={h} checksum={digest}")
+
+    def open_app(choice):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
+            sender.sendto(str(choice).encode(), str(address))
+        assert link.recv(8, socket.MSG_WAITALL) == EVENT.pack(1, 4, choice, 0)
+        # Deliberately use the same title for both choices. Capability follows
+        # the launch request, even when a closed editor's slot is reused.
+        link.sendall(HEADER.pack(b"WZA1", 1, 320, 176, 0x104) + b"Test".ljust(48, b"\0") + paper)
+        frame(80 + margin, 80, 320, 176)
+        return clients(d, root)["Test (Windows)"]
+
+    def configure(w, h):
+        move_resize(d, window, 0, 0, w, h + bar)
+        function("XSync", I, P, I)(d, 0)
+
+    def request(w, h):
+        assert link.recv(8, socket.MSG_WAITALL) == EVENT.pack(1, 5, w, h)
+
+    def close_app():
+        event(d, root, window, link, 1, 3)
+        link.sendall(HEADER.pack(b"WZA1", 1, 0, 0, 0x304))
+        report(proc, "KWL_SURFACE_CLOSED id=1")
+
+    greeting = HEADER.pack(b"WZL2", 0, 3, 1, 0)
+    with viewer(binary, path) as (proc, link):
+        link.sendall(greeting)
+        report(proc, "KWL_LAUNCHER_READY")
+        window = open_app(1)
+        configure(1152, 620)
+        frame(0, 0, 320, 176)
+        request(1152, 620)
+        link.sendall(HEADER.pack(b"WZA1", 1, 1152, 620, 0x504) + large[:91])
+        event(d, root, window, link, 1, 2, (20, bar), ignored=True)
+        assert pixel(d, window, 20, bar) == 0x454545
+        assert pixel(d, window, 12, bar+9) == 0x929292
+        link.sendall(large[91:])
+        frame(0, 0, 1152, 620, expanded)
+        report(proc, "KWL_SURFACE_RESIZED id=1 width=1152 height=620")
+        assert pixel(d, window, 1151, bar+619) == 0x767676
+        event(d, root, window, link, 1, 2, (0, bar))
+        link.sendall(HEADER.pack(b"WZA1", 1, 1152, 620, 0x204) +
+                     EVENT.pack(1151, 619, 1, 1) + large[-4:])
+        frame(0, 0, 1152, 620, expanded)
+        configure(small, 176)
+        if decorated:
+            frame(margin, 0, 320, 176, expanded)
+        else:
+            frame(0, 0, 1152, 620, expanded)
+        request(320, 176)
+        link.sendall(HEADER.pack(b"WZA1", 1, 320, 176, 0x504) + paper)
+        frame(margin, 0, 320, 176)
+        report(proc, "KWL_SURFACE_RESIZED id=1 width=320 height=176")
+        assert clients(d, root)["Test (Windows)"] == window
+        for w, h in ((640, 352), (720, 396), (800, 440)):
+            configure(w, h)
+            frame(0, 0, 320, 176)
+            if w == 640:
+                request(w, h)
+        assert not select.select([link], [], [], 0.1)[0]
+        refusal = HEADER.pack(b"WZA1", 1, 320, 176, 0x604)
+        for i in range(2):
+            link.sendall(refusal)
+            report(proc, "KWL_SURFACE_RESIZE_REFUSED id=1 width=320 height=176")
+            if i == 0:
+                request(800, 440)
+        if decorated:
+            assert pixel(d, window, 799, bar+439) == 0x454545
+            assert pixel(d, window, 30, bar+23) == 0x929292
+        close_app()
+        window = open_app(2)
+        configure(640, 352)
+        frame(0, 0, 640 if decorated else 320, 352 if decorated else 176)
+        close_app()
+        link.shutdown(socket.SHUT_WR)
+        assert proc.wait(5) == 1
+
+    for bad in ((1, 640, 351, 0x504), (2, 640, 352, 0x504), (1, 640, 352, 0x604),
+                (1, 320, 176, 0x204), (1, 1153, 640, 0x504)):
+        with viewer(binary, path) as (proc, link):
+            link.sendall(greeting)
+            report(proc, "KWL_LAUNCHER_READY")
+            window = open_app(1)
+            configure(640, 352)
+            request(640, 352)
+            link.sendall(HEADER.pack(b"WZA1", *bad))
+            assert proc.wait(5) == 1
+    print("Verified WZL2 resize, restore, coalescing, refusal, fixed slot reuse and invalid replies.")
 
 
 def check_header(binary, path, d, root):
@@ -442,6 +557,7 @@ def check(binary, path, d, decorated):
             assert proc.wait(5) == 1
             assert b"KWL_SURFACE_ERROR" in proc.stderr.read()
     check_launch(binary, path, d, decorated)
+    check_resize(binary, path, d, decorated)
     if decorated:
         check_header(binary, path, d, root)
     print("Verified WZF1, WZN1, WZA1 and WZL1 through four windows, patches, input, close order and invalid streams.")

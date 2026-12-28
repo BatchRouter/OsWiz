@@ -90,7 +90,10 @@ setup protocol. These are separate channels within the same trusted lab.
    Its temporary editing area appears in a separate ShellWiz window.
    The session panel minimizes automatically after the first app appears.
    You can also press F12 to return to the panel and minimize it from
-   the ShellWiz header. Use only disposable test text.
+   the ShellWiz header. Use only disposable test text. With WZL2 tools,
+   maximize and restore resize the Notepad editing area in Windows.
+   Allow time for Windows to return a fresh frame after each change.
+   Character Map and older tools retain the original pixel dimensions.
 4. Close the projected window to discard the document. Restore **Windows
    apps** from the taskbar, click **Shut down Windows** and wait for the
    launcher to return. You can also use Windows' own Start menu. Closing
@@ -147,6 +150,31 @@ prints the private Notepad client and checks the editor crop instead.
 This exercise covers only those two classic programs and test input.
 Normal signed-in startup, full menus, file operations and other apps
 remain untested.
+
+### ShellWiz resize check
+
+The WZL2 run used a separate offline [preview disk](../VM-LIBRARY.md)
+on the same WHPX and TCG configuration. The tools started automatically.
+All keyboard and pointer input went to the Linux desktop. The Windows
+monitor was used only to start the guest and request ACPI shutdown.
+
+The ShellWiz maximize button changed Notepad's reported client from
+320 × 176 to 1152 × 620. Clicking at desktop position (452, 79) and
+typing inserted a word in the middle of the second line beyond the old
+right edge. The restored editor showed the beginning of that line. Word
+wrap was off. A second maximize showed the complete edit and the same
+frame checksum as before restore. The panel missed a shutdown click
+under load. An ACPI request shut down the guest cleanly. The lab disk
+and EFI variables retained their original sizes and modification times.
+
+The follow-up build clipped the previous pixels at their original size
+while waiting for the guest. The same click and insertion survived two
+maximize and restore cycles. Character Map opened alongside Notepad.
+The operator minimized the app panel, focused Character Map, closed both
+apps individually and reopened the panel from the taskbar. A short click
+on **Shut down Windows** triggered ACPI. Windows exited with status zero.
+This second run also left the base file sizes and timestamps unchanged.
+The emulated Linux desktop still had noticeable input and startup delays.
 
 ```powershell
 python -B -m unittest discover -s media/windows -p test_installed_apps.py

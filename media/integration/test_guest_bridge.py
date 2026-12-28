@@ -35,6 +35,21 @@ def app_start(linux, windows, sizes=((5, 3),)):
 
 @contextmanager
 def pair():
+    if sys.platform != "linux":
+        # Exercise the same exchange without the Linux filesystem checks.
+        with ThreadPoolExecutor(1) as pool, ExitStack() as stack:
+            linux, left, windows, right = [
+                stack.enter_context(peer) for _ in range(2) for peer in socket.socketpair()
+            ]
+            for peer in (linux, left, windows, right):
+                peer.settimeout(5)
+
+            def relay():
+                with left, right:
+                    wire.exchange(left, right)
+
+            yield linux, windows, pool.submit(relay)
+        return
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         paths = [Path(tmp) / name for name in ("linux", "windows")]
         listeners = []
@@ -53,17 +68,15 @@ def pair():
 
 
 @contextmanager
-def launcher():
+def launcher(hello=wire.HEADER.pack(b"WZL1", 0, 3, 0, 0)):
     with pair() as (linux, windows, result):
-        hello = wire.HEADER.pack(b"WZL1", 0, 3, 0, 0)
         windows.sendall(hello[:5])
         windows.sendall(hello[5:])
         if wire.exact(linux, len(hello)) != hello:
-            raise AssertionError("Wrong WZL1 announcement")
+            raise AssertionError("Wrong launcher announcement")
         yield linux, windows, result
 
 
-@unittest.skipUnless(sys.platform == "linux", "Linux QEMU sockets")
 class LauncherTests(unittest.TestCase):
     def test_launch_failure_retry_input_close_and_reuse(self):
         title = b"Demo".ljust(48, b"\0")
@@ -168,7 +181,127 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(linux.recv(1), b"")
 
 
-@unittest.skipUnless(sys.platform == "linux", "Linux QEMU sockets")
+class ResizeTests(unittest.TestCase):
+    hello = wire.HEADER.pack(b"WZL2", 0, 3, 1, 0)
+
+    def request(self, linux, windows, args):
+        event = wire.EVENT.pack(*args)
+        linux.sendall(event[:3])
+        linux.sendall(event[3:])
+        self.assertEqual(wire.exact(windows, 8), event)
+
+    def roundtrip(self, linux, windows, args, reply):
+        self.request(linux, windows, args)
+        windows.sendall(reply[:9])
+        windows.sendall(reply[9:])
+        self.assertEqual(wire.exact(linux, len(reply)), reply)
+
+    def launch(self, linux, windows, slot=1, choice=1):
+        packet = app_header(slot, 320, 176, 1, 4) + b"Test".ljust(48, b"\0") + bytes(320 * 176 * 4)
+        self.roundtrip(linux, windows, (slot, 4, choice, 0), packet)
+
+    def resize(self, linux, windows, width, height):
+        reply = app_header(1, width, height, 5, 4) + b"\x01\x02\x03\xff" * (width * height)
+        self.roundtrip(linux, windows, (1, 5, width, height), reply)
+
+    def test_maximize_refuse_restore_and_other_editor(self):
+        with launcher(self.hello) as (linux, windows, result):
+            self.launch(linux, windows)
+            self.launch(linux, windows, 4)
+            self.resize(linux, windows, 1152, 620)
+            self.roundtrip(linux, windows, (1, 5, 320, 176), app_header(1, 1152, 620, 6, 4))
+            for slot, w, h in ((1, 1152, 620), (4, 320, 176)):
+                patch = app_header(slot, w, h, 2, 4) + wire.EVENT.pack(w - 1, h - 1, 1, 1) + bytes(4)
+                self.roundtrip(linux, windows, (slot, 2, w - 1, h - 1), patch)
+            self.resize(linux, windows, 1152, 640)
+            self.resize(linux, windows, 320, 176)
+            self.roundtrip(linux, windows, (1, 1, 65, 0), app_header(1, 320, 176, 2, 4) + bytes(8))
+            linux.shutdown(socket.SHUT_WR)
+            result.result(5)
+
+    def test_invalid_hello(self):
+        for fields in ((1, 3, 1, 0), (0, 1, 1, 0), (0, 3, 0, 0), (0, 3, 3, 0), (0, 3, 1, 1)):
+            with self.subTest(fields), pair() as (linux, windows, result):
+                windows.sendall(wire.HEADER.pack(b"WZL2", *fields))
+                with self.assertRaises(ValueError):
+                    result.result(5)
+                self.assertEqual(linux.recv(1), b"")
+
+    def test_invalid_request(self):
+        for args in ((1, 5, 319, 176), (1, 5, 320, 175), (1, 5, 1153, 176), (1, 5, 320, 641),
+                     (1, 6, 320, 176), (2, 5, 320, 176), (3, 5, 320, 176), (4, 5, 320, 176)):
+            with self.subTest(args), launcher(self.hello) as (linux, windows, result):
+                self.launch(linux, windows)
+                self.roundtrip(linux, windows, (2, 4, 1, 0), app_header(2, 0, 0, 4, 4))
+                self.launch(linux, windows, 3)
+                self.roundtrip(linux, windows, (3, 3, 0, 0), app_header(3, 0, 0, 3, 4))
+                self.launch(linux, windows, 3, 2)
+                linux.sendall(wire.EVENT.pack(*args))
+                with self.assertRaises(ValueError):
+                    result.result(5)
+                self.assertEqual(windows.recv(1), b"")
+
+    def test_legacy_resize_rejected(self):
+        with launcher() as (linux, windows, result):
+            self.launch(linux, windows)
+            linux.sendall(wire.EVENT.pack(1, 5, 640, 480))
+            with self.assertRaises(ValueError):
+                result.result(5)
+            self.assertEqual(windows.recv(1), b"")
+
+    def test_invalid_launch_size(self):
+        for choice, width in ((1, 321), (2, 961)):
+            with self.subTest(choice), launcher(self.hello) as (linux, windows, result):
+                self.request(linux, windows, (1, 4, choice, 0))
+                windows.sendall(app_header(1, width, 176, 1, 4))
+                with self.assertRaises(ValueError):
+                    result.result(5)
+                self.assertEqual(linux.recv(1), b"")
+
+    def test_bad_reply_or_short_pixels(self):
+        for packet in (app_header(2, 640, 480, 5, 4), app_header(1, 640, 480, 5, 1),
+                       app_header(1, 640, 480, 5, 4, b"WZL2"), app_header(1, 640, 480, 2, 4),
+                       app_header(1, 640, 481, 5, 4), app_header(1, 640, 480, 6, 4),
+                       app_header(2, 320, 176, 6, 4), app_header(1, 640, 480, 5, 4) + b"abc"):
+            with self.subTest(packet), launcher(self.hello) as (linux, windows, result):
+                self.launch(linux, windows)
+                self.launch(linux, windows, 2)
+                self.request(linux, windows, (1, 5, 640, 480))
+                windows.sendall(packet)
+                windows.shutdown(socket.SHUT_WR)
+                with self.assertRaises(EOFError if len(packet) > 12 else ValueError):
+                    result.result(5)
+                self.assertEqual(linux.recv(1), b"")
+
+    def test_refusal_cannot_include_a_body(self):
+        with launcher(self.hello) as (linux, windows, result):
+            self.launch(linux, windows)
+            self.request(linux, windows, (1, 5, 640, 480))
+            refusal = app_header(1, 320, 176, 6, 4)
+            windows.sendall(refusal + b"x")
+            with self.assertRaises(EOFError):
+                result.result(5)
+            self.assertEqual(wire.exact(linux, len(refusal)), refusal)
+            self.assertEqual(linux.recv(1), b"")
+
+    def test_restored_bounds(self):
+        for packet in (None, app_header(1, 640, 480, 2, 4),
+                       app_header(1, 320, 176, 2, 4) + wire.EVENT.pack(320, 0, 1, 1)):
+            with self.subTest(packet), launcher(self.hello) as (linux, windows, result):
+                self.launch(linux, windows)
+                self.resize(linux, windows, 640, 480)
+                self.resize(linux, windows, 320, 176)
+                if packet is None:
+                    linux.sendall(wire.EVENT.pack(1, 2, 320, 0))
+                else:
+                    self.request(linux, windows, (1, 1, 65, 0))
+                    windows.sendall(packet)
+                with self.assertRaises(ValueError):
+                    result.result(5)
+                self.assertEqual(linux.recv(1), b"")
+                self.assertEqual(windows.recv(1), b"")
+
+
 class BridgeTests(unittest.TestCase):
     def test_multiple_apps_patch_no_change_and_independent_close(self):
         sizes = [(5, 3), (2, 4), (1, 1), (12, 8)]
@@ -225,7 +358,7 @@ class BridgeTests(unittest.TestCase):
 
     def test_invalid_app_events_and_stale_id(self):
         for args in ((1, 1, 65, 1), (1, 1, 127, 0), (1, 2, 5, 0), (1, 2, 0, 3),
-                     (1, 3, 0, 1), (1, 4, 0, 0), (2, 3, 0, 0), (0, 3, 0, 0)):
+                     (1, 3, 0, 1), (1, 4, 0, 0), (1, 5, 640, 480), (2, 3, 0, 0), (0, 3, 0, 0)):
             with self.subTest(args), pair() as (linux, windows, result):
                 app_start(linux, windows, [(5, 3), (4, 4)])
                 linux.sendall(wire.EVENT.pack(2, 3, 0, 0))
@@ -273,8 +406,12 @@ class BridgeTests(unittest.TestCase):
                     linux.sendall(wire.EVENT.pack(1, 1, 32, 0))
                     wire.exact(windows, 8)
                 windows.sendall(app_header(op=2) + wire.EVENT.pack(0, 0, 1, 1) + b"abc")
-                windows.shutdown(socket.SHUT_WR)
-                with self.assertRaises(EOFError):
+                if requested:
+                    windows.shutdown(socket.SHUT_WR)
+                # Unsolicited input must fail even while the sender is open.
+                # A half-close here could race the relay's reset on Windows.
+                reason = "interrupted" if requested else "Unexpected Windows data"
+                with self.assertRaisesRegex(EOFError, reason):
                     result.result(5)
                 self.assertEqual(linux.recv(1), b"")
 
@@ -362,6 +499,7 @@ class BridgeTests(unittest.TestCase):
                     result.result(5)
                 self.assertEqual(windows.recv(1), b"")
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux QEMU sockets")
     def test_reject_shared_directories_or_identical_sockets(self):
         with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as server:
             path = Path(tmp) / "endpoint"
@@ -372,7 +510,8 @@ class BridgeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "private"):
                 wire.bridge(path, path)
 
-    @unittest.skipUnless(os.environ.get("OSWIZ_WIN32_FIXTURE"), "Explicit trusted control fixture")
+    @unittest.skipUnless(sys.platform == "linux" and os.environ.get("OSWIZ_WIN32_FIXTURE"),
+                         "Linux QEMU sockets and explicit trusted control fixture")
     def test_windows_fixture_through_both_sockets(self):
         with pair() as (linux, windows, result):
             with native_windows.connected(windows, Path(os.environ["OSWIZ_WIN32_FIXTURE"])) as helper:

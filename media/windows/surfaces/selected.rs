@@ -408,10 +408,17 @@ pub(crate) fn launcher(
                     2 => (Selection::CharacterMap, "Character Map".to_owned()),
                     _ => return Err(usage()),
                 };
-                let (size, app) = App::open(desktop, selection, i32::from(id - 1))?;
+                let (size, mut app) = App::open(desktop, selection, i32::from(id - 1))?;
+                if let App::Note(editor) = &mut app {
+                    editor.launcher_size = Some(size);
+                }
                 Ok((label, size, app))
             },
             App::capture,
+            |app, size| match app {
+                App::Note(editor) => editor.resize(size),
+                App::Utility(..) => Err(usage()),
+            },
         )
     })
 }

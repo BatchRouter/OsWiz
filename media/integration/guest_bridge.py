@@ -1,4 +1,4 @@
-"""Relay WZF1, WZN1, WZA1 or WZL1 between two private QEMU chardev sockets on Linux."""
+"""Relay WZF1, WZN1, WZA1, WZL1 or WZL2 between private QEMU sockets on Linux."""
 import argparse
 from contextlib import ExitStack
 from pathlib import Path
@@ -15,6 +15,7 @@ EVENT = struct.Struct("<HHHH")
 WIDTH, HEIGHT = 320, 176
 LAUNCH_SLOTS = 4
 LAUNCH_HELLO = HEADER.pack(b"WZL1", 0, 3, 0, 0)
+RESIZE_HELLO = HEADER.pack(b"WZL2", 0, 3, 1, 0)
 
 
 def exact(peer, size, *, allow_eof=False):
@@ -44,10 +45,11 @@ def frame(windows, linux, ident, close=False, magic=None, header=None):
     return magic
 
 
-def keyframe(windows, linux, header, expected, count):
+def keyframe(windows, linux, header, expected, count, *, editor=False):
     magic, ident, width, height, flags = HEADER.unpack(header)
     if (magic != b"WZA1" or ident != expected or flags != (0x100 | count)
-            or not 1 <= width <= 960 or not 1 <= height <= 640):
+            or not 1 <= width <= 960 or not 1 <= height <= 640
+            or (editor and (width, height) != (WIDTH, HEIGHT))):
         raise ValueError("Invalid WZA1 initial window")
     label = exact(windows, 48)
     title = label.rstrip(b"\0")
@@ -88,16 +90,30 @@ def application_reply(windows, linux, ident, size, count, close):
     linux.sendall(header + rect + pixels)
 
 
+def resize_reply(windows, linux, ident, current, requested):
+    header = exact(windows, HEADER.size)
+    fields = HEADER.unpack(header)
+    if fields == (b"WZA1", ident, *current, 0x604):
+        linux.sendall(header)
+        return current
+    if fields != (b"WZA1", ident, *requested, 0x504):
+        raise ValueError("Invalid WZL2 resize reply")
+    pixels = exact(windows, requested[0] * requested[1] * 4)
+    linux.sendall(header + pixels)
+    return requested
+
+
 def exchange(linux, windows):
     # One request in flight. Backpressure stays in the socket queues, and no
     # bytes from the Linux guest reach Windows before the initial window set.
     header = exact(windows, HEADER.size)
     magic = bytes(header[:4])
-    launcher = magic == b"WZL1"
+    launcher = magic in (b"WZL1", b"WZL2")
+    resizable = set()
     apps = launcher or magic == b"WZA1"
     if launcher:
-        if header != LAUNCH_HELLO:
-            raise ValueError("Invalid WZL1 launcher announcement")
+        if header not in (LAUNCH_HELLO, RESIZE_HELLO):
+            raise ValueError(f"Invalid {magic.decode()} launcher announcement")
         linux.sendall(header)
         live = {}
     elif apps:
@@ -124,13 +140,14 @@ def exchange(linux, windows):
             ident, op, a, b = EVENT.unpack(event)
             if launcher and op == 4:
                 if not 1 <= ident <= count or ident in live or a not in (1, 2) or b:
-                    raise ValueError("Invalid WZL1 launch request")
+                    raise ValueError(f"Invalid {magic.decode()} launch request")
             elif ident not in live:
                 raise ValueError("Unknown or closed window")
             elif not (
                 ((apps or ident == 1) and op == 1 and (a in (8, 13) or 32 <= a <= 126) and b == 0)
                 or ((apps or ident == 2) and op == 2 and a < live[ident][0] and b < live[ident][1])
                 or (op == 3 and a == b == 0)
+                or (op == 5 and ident in resizable and WIDTH <= a <= 1152 and HEIGHT <= b <= 640)
             ):
                 raise ValueError("Invalid surface event")
             # A fragmented input event may have taken time to arrive.
@@ -142,12 +159,18 @@ def exchange(linux, windows):
                 if HEADER.unpack(header) == (b"WZA1", ident, 0, 0, 0x400 | count):
                     linux.sendall(header)
                 else:
-                    live[ident] = keyframe(windows, linux, header, ident, count)
+                    editor = magic == b"WZL2" and a == 1
+                    live[ident] = keyframe(windows, linux, header, ident, count, editor=editor)
+                    if editor:
+                        resizable.add(ident)
+            elif op == 5:
+                live[ident] = resize_reply(windows, linux, ident, live[ident], (a, b))
             elif apps:
                 application_reply(windows, linux, ident, live[ident], count, op == 3)
             else:
                 frame(windows, linux, ident, op == 3, magic)
             if op == 3:
+                resizable.discard(ident)
                 del live[ident]
         # Never wait for EOF from a persistent chardev. Reject an already
         # buffered payload on the last close, while allowing a clean EOF.

@@ -1,4 +1,4 @@
-// Native controls (WZF1), classic Notepad (WZN1), or up to four app clients (WZA1, WZL1).
+// Native controls (WZF1), classic Notepad (WZN1), or up to four app clients (WZA1, WZL1/2).
 #define _POSIX_C_SOURCE 200809L
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -17,7 +17,7 @@
 #endif
 
 enum { WIDTH = 320, HEIGHT = 176, HEADER = 12, LABEL = 48, RECT = 8,
-       MAX_WIDTH = 960, MAX_HEIGHT = 640, MAX_WINDOWS = 4, MAX_PENDING = 256 };
+       MAX_WIDTH = 960, MAX_RESIZE_WIDTH = 1152, MAX_HEIGHT = 640, MAX_WINDOWS = 4, MAX_PENDING = 256 };
 enum protocol { UNKNOWN, CONTROLS, NOTEPAD, APPS };
 struct surface {
     Window window;
@@ -26,16 +26,20 @@ struct surface {
     struct wiz_header bar;
 #endif
     int opening, mapped, closing, closed;
+    int resizable, resizing, resize_needed;
+    unsigned target_w, target_h;
+    unsigned long resize_serial;
     uint32_t checksum;
 };
 static struct surface windows[MAX_WINDOWS];
 static enum protocol mode;
 static unsigned count, initialized, closed;
 static int launcher = -1;
+static int resize_launcher;
 static struct sockaddr_un launch_addr = {.sun_family = AF_UNIX};
-// A launch, patch or close must match the oldest outstanding input, even when
+// A launch, patch, resize or close must match the oldest outstanding input, even when
 // the user switches windows before a previous response arrives.
-static struct request { unsigned id, op; } pending[MAX_PENDING];
+static struct request { unsigned id, op, a, b; } pending[MAX_PENDING];
 static unsigned first, queued;
 static Display *display;
 static Window root;
@@ -72,11 +76,25 @@ static void paint(struct surface *s, int report, int x, int y, unsigned w, unsig
     }
 }
 
+static XImage *new_image(int w, int h) {
+    int screen = DefaultScreen(display);
+    XImage *im = XCreateImage(display, DefaultVisual(display, screen),
+                             DefaultDepth(display, screen), ZPixmap, 0, NULL,
+                             w, h, 32, 0);
+    if (!im || im->bits_per_pixel != 32 || im->byte_order != LSBFirst ||
+        im->bytes_per_line != w * 4 || im->red_mask != 0xff0000 ||
+        im->green_mask != 0xff00 || im->blue_mask != 0xff ||
+        !(im->data = malloc((size_t)w * h * 4))) {
+        if (im) XDestroyImage(im);
+        return NULL;
+    }
+    return im;
+}
+
 static int create_window(struct surface *s, int w, int h, const unsigned char *label) {
     unsigned id = (unsigned)(s - windows) + 1;
     char app_title[96], app_name[32], app_class[32];
     int x = id == 1 ? 196 : 636, y = 252;
-    int screen = DefaultScreen(display);
     int edit = s == windows;
     XClassHint cls = { edit ? "oswiz-edit" : "oswiz-list",
                        edit ? "OsWizWinEdit" : "OsWizWinList" };
@@ -113,14 +131,17 @@ static int create_window(struct surface *s, int w, int h, const unsigned char *l
                          .min_width = w, .max_width = w,
                          .min_height = h, .max_height = h };
 #endif
-    s->image = XCreateImage(display, DefaultVisual(display, screen),
-                            DefaultDepth(display, screen), ZPixmap, 0, NULL,
-                            w, h, 32, 0);
-    if (!s->image || s->image->bits_per_pixel != 32 || s->image->byte_order != LSBFirst ||
-        s->image->bytes_per_line != w * 4 || s->image->red_mask != 0xff0000 ||
-        s->image->green_mask != 0xff00 || s->image->blue_mask != 0xff) return -1;
-    s->image->data = malloc((size_t)w * h * 4);
-    if (!s->image->data) return -1;
+    if (s->resizable) {
+        hints.min_height = outer_h;
+#ifndef OSWIZ_WIZ_HEADER
+        hints.max_width = MAX_RESIZE_WIDTH;
+        hints.max_height = MAX_HEIGHT;
+#endif
+        s->target_w = w;
+        s->target_h = h;
+    }
+    s->image = new_image(w, h);
+    if (!s->image) return -1;
     s->window = XCreateSimpleWindow(display, root, hints.x, hints.y, outer_w, outer_h, 0, 0, 0);
     XSetWMNormalHints(display, s->window, &hints);
     XSetClassHint(display, s->window, &cls);
@@ -193,7 +214,7 @@ static int start_launcher(void) {
 // Keep incomplete frames separate so Expose repaints the last good image.
 // Read exactly one bounded header, optional descriptor or pixel body per poll.
 static int receive_frame(int fd) {
-    static unsigned char frame[HEADER + LABEL + MAX_WIDTH * MAX_HEIGHT * 4];
+    static unsigned char frame[HEADER + LABEL + MAX_RESIZE_WIDTH * MAX_HEIGHT * 4];
     static size_t have, need = HEADER;
     ssize_t n = recv(fd, frame + have, need - have, 0);
     if (n < 0 && errno == EINTR) return 0;
@@ -202,8 +223,10 @@ static int receive_frame(int fd) {
     if (have < need) return 0;
     unsigned id = word(frame + 4), w = word(frame + 6), h = word(frame + 8);
     unsigned flags = word(frame + 10), op = flags >> 8;
-    if (!memcmp(frame, "WZL1", 4)) {
-        if (mode || id || w != 3 || h || flags) return -1;
+    if (!memcmp(frame, "WZL1", 4) || !memcmp(frame, "WZL2", 4)) {
+        unsigned resize = frame[3] == '2';
+        if (mode || id || w != 3 || h != resize || flags) return -1;
+        resize_launcher = resize;
         have = 0;
         return start_launcher();
     }
@@ -232,11 +255,34 @@ static int receive_frame(int fd) {
                 goto complete;
             }
             if (!w || !h || w > MAX_WIDTH || h > MAX_HEIGHT) return -1;
+            if (s->resizable && (w != WIDTH || h != HEIGHT)) return -1;
             offset += LABEL;
             if (have == HEADER) { need = offset; return 0; }
             if (!valid_label(frame + HEADER)) return -1;
+        } else if (op == 5 || op == 6) {
+            if (!s->resizable || !s->resizing || !s->image || !queued ||
+                pending[first].id != id || pending[first].op != 5) return -1;
+            if (op == 6) {
+                if (w != (unsigned)s->image->width || h != (unsigned)s->image->height) return -1;
+                s->resizing = 0;
+                if (s->target_w == pending[first].a && s->target_h == pending[first].b)
+                    s->resize_needed = 0;
+#ifdef OSWIZ_WIZ_HEADER
+                if (!s->resize_needed && s->bar.pending_width) {
+                    s->bar.pending_width = 0;
+                    wiz_layout(&s->bar, s->image, s->bar.width, s->bar.height);
+                    paint(s, 0, 0, 0, w, h);
+                    s->resize_serial = NextRequest(display) - 1;
+                }
+#endif
+                printf("KWL_SURFACE_RESIZE_REFUSED id=%u width=%u height=%u\n", id, w, h);
+                goto complete;
+            }
+            if (w != pending[first].a || h != pending[first].b ||
+                w < WIDTH || h < HEIGHT || w > MAX_RESIZE_WIDTH || h > MAX_HEIGHT) return -1;
         } else {
             if ((launcher < 0 && initialized != count) || !s->image || !queued || pending[first].id != id ||
+                pending[first].op == 5 ||
                 op != (pending[first].op == 3 ? 3u : 2u)) return -1;
             if (op == 3) {
                 if (w || h) return -1;
@@ -275,6 +321,18 @@ static int receive_frame(int fd) {
             if (create_window(s, (int)w, (int)h, frame + HEADER)) return -1;
             s->opening = 0;
             if (launcher < 0) ++initialized;
+        } else if (op == 5) {
+            XImage *next = new_image(w, h);
+            if (!next) return -1;
+            XDestroyImage(s->image);
+            s->image = next;
+            s->resizing = 0;
+#ifdef OSWIZ_WIZ_HEADER
+            // Recompute the viewport in the existing X window. Never request
+            // another X resize in response to a provider acknowledgement.
+            s->bar.pending_width = (w != s->target_w || h != s->target_h) ? (int)s->target_w : 0;
+            wiz_layout(&s->bar, next, s->bar.width, s->bar.height);
+#endif
         }
         for (unsigned row = 0; row < ph; ++row)
             memcpy(s->image->data + ((y + row) * w + x) * 4,
@@ -286,6 +344,12 @@ static int receive_frame(int fd) {
                 s->checksum = (s->checksum ^ pixels[i]) * 16777619u;
         }
         paint(s, 1, x, y, pw, ph);
+        if (op == 5) {
+            // Button presses can already be queued on the X connection when
+            // the last pixel arrives. Reject presses predating this repaint.
+            s->resize_serial = NextRequest(display) - 1;
+            printf("KWL_SURFACE_RESIZED id=%u width=%u height=%u\n", id, w, h);
+        }
     }
 complete:
     if (kind == APPS && (op != 1 || launcher >= 0)) {
@@ -300,7 +364,7 @@ complete:
 static int send_request(int fd, unsigned id, unsigned op, unsigned a, unsigned b) {
     if (mode == APPS) {
         if (queued == MAX_PENDING) return -1;
-        pending[(first + queued++) % MAX_PENDING] = (struct request){ id, op };
+        pending[(first + queued++) % MAX_PENDING] = (struct request){ id, op, a, b };
     }
     unsigned char msg[8] = { id, 0, op, 0, a, a >> 8, b, b >> 8 };
     for (size_t sent = 0; sent < sizeof msg;) {
@@ -321,7 +385,41 @@ static int handle_launch(int fd) {
         struct surface *s = &windows[i];
         if (s->opening || s->image) continue;
         s->opening = 1;
+        s->resizable = resize_launcher && msg[0] == '1';
         return send_request(fd, i + 1, 4, msg[0] - '0', 0);
+    }
+    return 0;
+}
+
+static void configure_editor(struct surface *s, int w, int h) {
+#ifdef OSWIZ_WIZ_HEADER
+    h -= WIZ_HEADER_HEIGHT;
+    // The initial narrow editor has a 20px margin on either side.
+    if (w == wiz_width(WIDTH) && h == HEIGHT) w = WIDTH;
+#endif
+    unsigned width = w < WIDTH ? WIDTH : w > MAX_RESIZE_WIDTH ? MAX_RESIZE_WIDTH : w;
+    unsigned height = h < HEIGHT ? HEIGHT : h > MAX_HEIGHT ? MAX_HEIGHT : h;
+    if (s->target_w == width && s->target_h == height) return;
+    s->target_w = width;
+    s->target_h = height;
+#ifdef OSWIZ_WIZ_HEADER
+    s->bar.pending_width = (width != (unsigned)s->image->width ||
+                            height != (unsigned)s->image->height) ? (int)width : 0;
+#endif
+    s->resize_needed = 1;
+}
+
+// Drain the X event burst first. While the provider renders a frame, keep
+// only the newest target per editor, including a restore to the old size.
+static int send_resizes(int fd) {
+    for (unsigned i = 0; i < count && queued < MAX_PENDING; ++i) {
+        struct surface *s = &windows[i];
+        if (!s->resize_needed || s->resizing || s->closing) continue;
+        s->resize_needed = 0;
+        if (s->target_w == (unsigned)s->image->width &&
+            s->target_h == (unsigned)s->image->height) continue;
+        s->resizing = 1;
+        if (send_request(fd, i + 1, 5, s->target_w, s->target_h)) return -1;
     }
     return 0;
 }
@@ -332,6 +430,8 @@ static int handle_event(int fd, XEvent *event) {
     if (id > count || !event->xany.window) return 0;
     struct surface *s = &windows[id - 1];
     if (s->closed) return 0;
+    if (s->resizable && event->type == ConfigureNotify)
+        configure_editor(s, event->xconfigure.width, event->xconfigure.height);
 #ifdef OSWIZ_WIZ_HEADER
     if (wiz_event(&s->bar, s->image, event)) return 0;
     if (event->type == ConfigureNotify) {
@@ -360,6 +460,7 @@ static int handle_event(int fd, XEvent *event) {
         if (a != 8 && a != 13 && (a < 32 || a > 126)) return 0;
         op = 1;
     } else if ((mode == APPS || id == 2) && event->type == ButtonPress && event->xbutton.button == Button1) {
+        if (s->resizing || s->resize_needed || event->xbutton.serial < s->resize_serial) return 0;
         a = event->xbutton.x;
         b = event->xbutton.y;
         if (a >= (unsigned)s->image->width || b >= (unsigned)s->image->height) return 0;
@@ -377,6 +478,7 @@ static int run(int fd) {
             XNextEvent(display, &event);
             if (handle_event(fd, &event)) return 1;
         }
+        if (resize_launcher && send_resizes(fd)) return 1;
         // Stop consuming X input when the reply queue fills. Poll the
         // provider for replies and discard excess launcher requests.
         fds[1].events = queued == MAX_PENDING ? 0 : POLLIN;

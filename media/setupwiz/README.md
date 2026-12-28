@@ -59,10 +59,13 @@ The Windows app panel uses DesignWiz's frameless viewport and ShellWiz
 header. Both app viewers use the same `Header::for_app(...).window()`
 as ShellWiz's [external window frames](https://github.com/BatchRouter/ShellWiz/blob/c4bd0e8e0871024adcb4edf2a2fa1612dd0b65bb/window-manager/src/frame.rs).
 The library paints just the header into a cached X11 image. Openbox
-continues to manage stacking, focus and movement. Maximize scales the
-existing guest pixels and maps clicks back into the original image.
-The guest's own controls and fonts stay intact. The Mac viewer's close
-button dismisses the local view only.
+continues to manage stacking, focus and movement. With the WZL2 tools CD,
+maximizing or restoring Notepad requests a new Windows editing area.
+The viewer keeps the current font size while Windows updates the layout.
+Classic Notepad retains its word-wrap setting. Character
+Map, Mac views and older Windows tools keep their original resolution.
+The viewer scales those frames to fit. The Mac viewer's close button
+dismisses the local view only.
 
 Omit the library only for legacy, system-decorated diagnostics. Pass
 `--wiz-header` to `media/integration/check_surfaces.py` when testing a

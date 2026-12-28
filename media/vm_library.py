@@ -152,15 +152,41 @@ def preview_source(build):
     return build.image
 
 
+def preview_state(root, build, tools):
+    """Keep automatic first-boot tools tied to the exact enrolled lab disk."""
+    state = root / f"Preview-{build.iso}-{tools}"
+    legacy = root / f"Preview-{build.iso}"
+    if os.path.lexists(state) or not os.path.lexists(legacy):
+        return state
+    # Older kits used the ISO alone. Select that disk only for a matching
+    # tools CD. setup_state.session still checks every pin and file identity
+    # under the state lock before the guest can start.
+    setup_state._check(legacy, directory=True)
+    marker = legacy / "state.json"
+    if not os.path.lexists(marker):
+        raise ValueError("Incomplete preview directory. The launcher will not overwrite it.")
+    size = marker.lstat().st_size
+    if not 0 < size <= MAX_RECORD:
+        raise ValueError("Unexpected legacy preview record size")
+    setup_state._check(marker, size)
+    with marker.open("rb") as stream:
+        record = json.loads(stream.read(MAX_RECORD + 1), object_pairs_hook=unique)
+    if not isinstance(record, dict) or record.get("iso_sha256") != build.iso:
+        raise ValueError("Unexpected legacy preview identity")
+    previous = digest(record.get("audit_preview_tools_sha256"))
+    return legacy if previous == tools else state
+
+
 def preview_command(root, key, *, mac=False):
     build = read(root, key)
-    state = root / ("Preview-" + build.iso)
+    tools = kit_pin("TOOLS")
+    state = preview_state(root, build, tools)
     advanced = KIT / "Advanced"
     args = [sys.executable, "-B", "-u", str(KIT / "media/windows/app_preview.py"),
             "--preview", "--state", str(state), "--iso", str(KIT / "OsWiz.iso"),
             "--iso-sha256", kit_pin("BASE"), "--install-sha256", build.iso,
             "--dvd-sha256", build.dvd, "--ovmf", str(KIT / "firmware"),
-            "--tools", str(advanced / "OsWiz-Tools.iso"), "--tools-sha256", kit_pin("TOOLS")]
+            "--tools", str(advanced / "OsWiz-Tools.iso"), "--tools-sha256", tools]
     if mac:
         args += ["--mac-apps", "--inside-oswiz"]
     if os.path.lexists(state):

@@ -11,10 +11,15 @@ no autorun, network service, command channel or remote app discovery.
 
 For on-demand launch from the Linux desktop, choose **L** in
 `SHOWAPPS.CMD` or run `OSWIZ.EXE --guest-launcher` on the read-only CD.
-This opts in to the [WZL1 protocol](../../integration/GUEST-SURFACES.md).
+This opts in to the [WZL2 protocol](../../integration/GUEST-SURFACES.md).
+Update the bridge and desktop first. Older desktops cannot run WZL2.
+Older WZL1 tools CDs still work on the updated desktop with fixed-size clients.
 The provider advertises Notepad and Character Map and waits for a request.
 Only fixed numeric identifiers cross the connection. Each new Notepad
 starts in its own process. There are four slots, reusable after close.
+Notepad starts at 320 × 176 pixels. The desktop can request an editor
+width of 320–1152 and height of 176–640 pixels. If Windows refuses, the
+viewer scales the previous image. Character Map stays fixed.
 The About dialog remains available only through explicit guest selection.
 The launch mode is for the in-OsWiz app session with the updated tools and
 desktop CD. Exiting the provider ends the connection for this boot.
@@ -66,13 +71,14 @@ The provider checks the fresh PID and window ownership before printing
 the client area or targeting a child. It never reads a desktop framebuffer.
 In an installed LTSC guest, printing Notepad's child EDIT directly failed.
 The provider now prints the private parent client into a bounded bitmap
-and sends only the 320 × 176 EDIT rectangle. It checks ownership and
+and sends only the EDIT rectangle. It checks ownership and
 geometry again before copying any rows. Windows PE retains its separate
 visible-client path.
 The connection sends a key frame per client, then a changed rectangle or
-an empty update after each event. No periodic refresh, clipboard bridge,
-file access UI, dragging or dynamic resize is supported. A client larger
-than 960 × 640, an unexpected size change, failed ownership check, print
+an empty update after each key or click. An accepted WZL2 resize sends a
+full replacement image. No periodic refresh, clipboard bridge, file access
+UI or dragging is supported. An initial client larger than 960 × 640,
+an unexpected size change, failed ownership check, print
 failure or invalid event stops the session. A private desktop and a named
 port do not provide a security boundary against a compromised VM.
 
@@ -91,5 +97,6 @@ rustc --edition 2021 -Dwarnings media/windows/surfaces/host.rs -o "$out\OSWIZ.EX
 
 These checks cover selection, content pins, input, window ownership,
 the child crop, synthetic clients and protocol updates. A separate
-[installed-guest run](../installed_apps.md) exercised the WZL1 launcher.
+[installed-guest check](../installed_apps.md) exercised the WZL1 launcher
+and a later WZL2 preview verified native resizing of classic Notepad.
 About Windows and the older fixed selections were outside that run.

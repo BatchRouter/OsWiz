@@ -25,6 +25,7 @@ struct wiz_header {
     char title[128];
     XImage *header, *scaled;
     int width, height, x, y, w, h;
+    int pending_width; // nonzero while a native editor redraw is in flight
     int focused, maximized, hover, pressed, px, py;
     Time click;
     int click_x, click_y, drag;
@@ -54,6 +55,10 @@ static inline XImage *wiz_image(struct wiz_header *b, int w, int h) {
 
 static inline void wiz_blit(struct wiz_header *b, XImage *im, int ox, int oy,
                             int x, int y, int w, int h) {
+    if (b->pending_width && im != b->header) {
+        if (x + w > b->w) w = b->w - x;
+        if (y + h > b->h) h = b->h - y;
+    }
     if (w > 0 && h > 0)
         XPutImage(b->d, b->window, DefaultGC(b->d, DefaultScreen(b->d)),
                   im, x, y, ox + x, oy + y, w, h);
@@ -87,7 +92,17 @@ static inline void wiz_layout(struct wiz_header *b, XImage *im, int width, int h
     b->x = (width - b->w) / 2;
     b->y = WIZ_HEADER_HEIGHT + (height - WIZ_HEADER_HEIGHT - b->h) / 2;
     if (b->scaled) XDestroyImage(b->scaled);
-    b->scaled = (b->w == im->width && b->h == im->height) ? NULL : wiz_image(b, b->w, b->h);
+    if (b->pending_width) {
+        // Keep glyphs at 1:1, aligned to the requested editor origin. Expose
+        // the paper background in newly uncovered space until Windows replies.
+        b->x = width > b->pending_width ? (width - b->pending_width) / 2 : 0;
+        b->y = WIZ_HEADER_HEIGHT;
+        b->w = im->width < b->pending_width ? im->width : b->pending_width;
+        b->h = im->height < height - b->y ? im->height : height - b->y;
+        b->scaled = NULL;
+    } else {
+        b->scaled = (b->w == im->width && b->h == im->height) ? NULL : wiz_image(b, b->w, b->h);
+    }
     XClearWindow(b->d, b->window);
     if (!b->header || b->header->width != width) {
         if (b->header) XDestroyImage(b->header);

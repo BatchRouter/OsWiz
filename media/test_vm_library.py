@@ -76,7 +76,7 @@ class LibraryTests(unittest.TestCase):
     def test_preview_prepares_independently_then_reuses_only_lab_state(self):
         item = self.register()
         lib.setup_state._mkdir(item.state(self.root))  # Even an incomplete install is unrelated.
-        state = self.root / ("Preview-" + self.key)
+        state = self.root / ("Preview-" + self.key + "-" + "d"*64)
         advanced = lib.KIT / "Advanced"
         driver = advanced / "Deployment"
         expected = [sys.executable, "-B", "-u", str(lib.KIT / "media/windows/app_preview.py"),
@@ -98,9 +98,46 @@ class LibraryTests(unittest.TestCase):
         with patch.dict(os.environ, OSWIZ_HELPER_SHA256=""):
             self.assertEqual(lib.preview_command(self.root, self.key), expected)
 
+    def test_legacy_preview_reuse_is_bound_to_the_tools_disc(self):
+        self.register()
+        legacy = self.root / ("Preview-" + self.key)
+        lib.setup_state._mkdir(legacy)
+        marker = legacy / "state.json"
+        with self.assertRaisesRegex(ValueError, "Incomplete preview"):
+            lib.preview_command(self.root, self.key)
+        data = json.dumps(dict(iso_sha256=self.key, audit_preview_tools_sha256="d"*64)).encode()
+        lib.setup_state._write(marker, data)
+        old = lib.preview_command(self.root, self.key)
+        self.assertIn(str(legacy), old)
+        self.assertNotIn("--prepare", old)
+        with patch.dict(os.environ, OSWIZ_TOOLS_SHA256="f"*64):
+            new = lib.preview_command(self.root, self.key)
+        self.assertIn("--prepare", new)
+        self.assertIn(str(legacy) + "-" + "f"*64, new)
+        self.assertEqual(marker.read_bytes(), data)
+        self.assertEqual(lib.preview_command(self.root, self.key), old)
+
+    def test_legacy_preview_refuses_unrelated_or_unpinned_records(self):
+        self.register()
+        legacy = self.root / ("Preview-" + self.key)
+        lib.setup_state._mkdir(legacy)
+        marker = legacy / "state.json"
+        for data in ({"iso_sha256": "a"*64, "audit_preview_tools_sha256": "d"*64},
+                     {"iso_sha256": self.key},
+                     {"iso_sha256": self.key, "audit_preview_tools_sha256": 42}):
+            with self.subTest(data=data):
+                raw = json.dumps(data).encode()
+                lib.setup_state._write(marker, raw)
+                try:
+                    with self.assertRaises(ValueError):
+                        lib.preview_command(self.root, self.key)
+                    self.assertEqual(marker.read_bytes(), raw)
+                finally:
+                    marker.unlink()
+
     def test_preview_rejects_reparse_points(self):
         self.register()
-        state = self.root / ("Preview-" + self.key)
+        state = self.root / ("Preview-" + self.key + "-" + "d"*64)
         marker = state / "state.json"
         original = Path.lstat
         def reparse(path):
@@ -134,7 +171,7 @@ class LibraryTests(unittest.TestCase):
             launch.return_value.poll.return_value = launch.return_value.returncode = 0
             preview()
             launch.assert_called_once_with(lib.preview_command(self.root, self.key))
-            state = self.root / ("Preview-" + self.key)
+            state = self.root / ("Preview-" + self.key + "-" + "d"*64)
             lib.setup_state._mkdir(state)
             lib.setup_state._write(state / "state.json", b"fixture")
             preview()

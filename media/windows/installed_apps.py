@@ -257,7 +257,7 @@ def serve_embedded(desktop, windows, folder, *, preview=False):
                 for peer in (surfaces, provider):
                     with suppress(OSError):
                         peer.shutdown(socket.SHUT_RDWR)
-                # The WZL1 greeting can arrive immediately before shutdown.
+                # The launcher greeting can arrive immediately before shutdown.
                 # Let the relay finish registering both descriptors with its
                 # selector before invalidating either one. Winsock can still
                 # need a close to unblock a pending recv.
