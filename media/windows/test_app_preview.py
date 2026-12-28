@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 import io
 from pathlib import Path
+import socket
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -33,7 +34,10 @@ class PreviewTests(unittest.TestCase):
                         self.argv + self.install[1:], self.argv + ["--prepare"],
                         self.argv + ["--mac-console"], self.argv + ["--command", "calc"],
                         self.argv + ["--mac-apps"], self.argv + ["--inside-oswiz"],
-                        self.argv + ["--mac-buttons"]):
+                        self.argv + ["--mac-buttons"], self.argv + ["--fast"],
+                        self.argv + ["--fast", "--on-demand", "--mac-apps", "--inside-oswiz"],
+                        self.argv + ["--prepare-warm"],
+                        self.argv + self.install + ["--fast", "--on-demand", "--prepare-warm"]):
                 with self.subTest(bad), self.assertRaises(SystemExit):
                     preview.arguments(bad)
         args = preview.arguments(self.argv + self.install)
@@ -43,6 +47,60 @@ class PreviewTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.disc.assert_not_called()
         self.launch.assert_not_called()
+
+    def idle(self, extra):
+        args = preview.arguments(self.argv + ["--on-demand"] + extra)
+        preview.run(args)
+        demand = self.launch.call_args.kwargs["demand"]
+        desktop = Mock()
+        desktop.vm.poll.return_value = None
+        desktop.transcript.return_value = ""
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        b.settimeout(1)
+        demand.greet(desktop, a)
+        self.assertEqual(b.recv(5), b"OWS1\x9c" if args.prepare else b"OWS1\x9d")
+        return demand, b
+
+    def test_start_requires_one_exact_request(self):
+        for invalid in (b'{"mode":"persistent"}\n', b'{"mode":"preview-apps","exe":"anything"}\n',
+                        b'{"mode":"preview-apps"}\nmore'):
+            demand, guest = self.idle(self.install)
+            guest.sendall(invalid)
+            with self.assertRaises(ValueError):
+                demand.start()
+        self.tools.assert_not_called()
+        self.disc.assert_not_called()
+
+    def test_clean_disconnect_and_no_early_disk(self):
+        demand, guest = self.idle(self.install)
+        guest.close()
+        self.assertFalse(demand.start())
+        self.tools.assert_not_called()
+        self.disc.assert_not_called()
+
+    def test_only_deploy_after_click_and_cannot_replay(self):
+        with patch.object(preview, "prepare") as prepare:
+            demand, guest = self.idle(self.install + ["--fast"])
+            prepare.assert_not_called()
+            guest.sendall(b'{"mode":"preview-apps"}\n')
+            self.assertTrue(demand.start())
+            prepare.assert_called_once_with(demand.args, progress=demand)
+            self.assertIn(b"WSL2", guest.recv(1024))
+            with self.assertRaises(RuntimeError):
+                demand.start()
+            demand.tick(None, 1, "APPLY")
+            guest.sendall(b"X")
+            self.assertFalse(demand.connected())
+
+    def test_existing_base_never_redeployed(self):
+        with patch.object(preview, "prepare") as prepare:
+            demand, guest = self.idle([])
+            guest.sendall(b'{"mode":"preview-apps"}\n')
+            self.assertTrue(demand.start())
+            self.assertIn(b"KernelWiz", guest.recv(1024))
+            prepare.assert_not_called()
 
     def test_mac_pipe_required_before_preparing_a_preview(self):
         flags = ["--mac-apps", "--inside-oswiz"]

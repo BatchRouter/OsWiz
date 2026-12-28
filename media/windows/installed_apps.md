@@ -5,6 +5,10 @@ use the VM library's **Preview Windows apps** action. It runs only with
 a dedicated Audit Mode state and a private copy of its pinned tools CD.
 The normal installed VM launcher below cannot open that state.
 
+The [performance preview](FAST.md) runs the ISO's ShellWiz and FileWiz on
+WSL2 with Direct3D 12. It can start the offline Windows guest from the app
+picker. The regular KernelWiz boot also supports Windows on demand.
+
 **Windows + Mac apps…** normally adds an approved, view-only
 [Mac window feed](../macos/transport/README.md) to the same temporary
 session. The [diskless Mac viewer](mac_apps.md) also works independently.

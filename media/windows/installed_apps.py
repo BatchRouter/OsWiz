@@ -1,6 +1,6 @@
 """Run an installed Windows lab VM and publish guest app windows to the OsWiz desktop."""
 import argparse
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 import hashlib
 import os
 from pathlib import Path
@@ -225,13 +225,17 @@ def open_panel(console, desktop, *, preview=False):
     return monitor
 
 
-def serve_embedded(desktop, windows, folder, *, preview=False):
+def serve_embedded(desktop, windows, folder, *, preview=False, active_panel=None, surface_channel=None):
     """Keep the saved Windows console usable independently of the app stream."""
     args = SimpleNamespace(control=not preview, resume=True, check_profile=False, evidence=None, inside_oswiz=True,
                            preview=preview)
-    with cable(folder / "windows.sock") as console:
-        monitor = open_panel(console, desktop, preview=preview)
-        with cable(folder / "surfaces.sock") as surfaces, cable(folder / "provider.sock") as provider:
+    if active_panel is not None and not preview:
+        raise ValueError("An existing panel requires a temporary app preview")
+    connection = cable(folder / "windows.sock") if active_panel is None else nullcontext()
+    with connection as console:
+        monitor = open_panel(console, desktop, preview=preview) if active_panel is None else active_panel
+        stream = nullcontext(surface_channel) if surface_channel is not None else cable(folder / "surfaces.sock")
+        with stream as surfaces, cable(folder / "provider.sock") as provider:
             stopping = threading.Event()
             failures = []
 
@@ -251,6 +255,9 @@ def serve_embedded(desktop, windows, folder, *, preview=False):
             worker = threading.Thread(target=relay, daemon=True)
             resumed = True
             try:
+                if active_panel is not None and not active_panel.connected():
+                    resumed = False
+                    return
                 try:
                     windows.request("cont")
                 except RuntimeError:
@@ -312,11 +319,16 @@ def authorized_buttons(args):
     return control.attach(sys.stdin.buffer)
 
 
-def run(args, *, preview=False, button_link=None):
+def run(args, *, preview=False, button_link=None, demand=None):
     if sys.platform != "win32":
         raise ValueError("Use a Windows WHPX host")
     console = getattr(args, "mac_console", False)
     mac_enabled = args.mac_apps or console
+    if demand is not None and not preview:
+        raise ValueError("Windows on demand requires the offline preview profile")
+    fast = getattr(args, "fast", False) is True
+    if fast and (demand is None or mac_enabled):
+        raise ValueError("The fast desktop requires Windows-only on-demand mode")
     if preview and (not args.temporary or not args.inside_oswiz or console or
                     not args.tools or not args.tools_sha256 or not args.install_sha256):
         raise ValueError("Preview requires a temporary, offline OsWiz session with pinned media")
@@ -353,41 +365,73 @@ def run(args, *, preview=False, button_link=None):
             copy = folder / "OSWIZTOOLS.iso"
             shutil.copyfile(tools, copy)
             tools = tools_image(copy, args.tools_sha256)
-        with setup_state.session(args.state, resume=True, variables=bytes(flash[:split]),
-                                 preview_tools_sha256=args.tools_sha256 if preview else None,
-                                 iso_sha256=enrollment,
-                                 dvd_sha256=args.dvd_sha256.lower(),
-                                 code_sha256=hashlib.sha256(code).hexdigest()) as state:
+        def lock():
+            return setup_state.session(args.state, resume=True, variables=bytes(flash[:split]),
+                                       preview_tools_sha256=args.tools_sha256 if preview else None,
+                                       iso_sha256=enrollment,
+                                       dvd_sha256=args.dvd_sha256.lower(),
+                                       code_sha256=hashlib.sha256(code).hexdigest())
+
+        with ExitStack() as session:
+            if demand is None:
+                state = session.enter_context(lock())
             inside = getattr(args, "inside_oswiz", False)
-            cmd = desktop_command(qemu, cd.path, args.display, mac_apps=mac_enabled, inside_oswiz=inside)
-            with whpx.process(cmd, folder, serial, "desktop") as (desktop, desktop_timer):
-                markers = ["KWL_CONSOLE_OPEN windows", "KWL_SURFACE_STARTED"]
-                if inside:
-                    markers.extend(["KWL_CONSOLE_OPEN surfaces", "KWL_SETUP_LAUNCHED"])
-                text = desktop.wait(lambda s: all(marker in s for marker in markers), 450)
-                whpx.boot.verify(text.splitlines())
+            if fast:
+                import fast_desktop
+                runtime = fast_desktop.process(cd.path, args.iso_sha256)
+            else:
+                cmd = desktop_command(qemu, cd.path, args.display, mac_apps=mac_enabled, inside_oswiz=inside)
+                runtime = whpx.process(cmd, folder, serial, "desktop")
+            with runtime as (desktop, desktop_timer):
+                if not fast:
+                    markers = ["KWL_CONSOLE_OPEN windows", "KWL_SURFACE_STARTED"]
+                    if inside:
+                        markers.extend(["KWL_CONSOLE_OPEN surfaces", "KWL_SETUP_LAUNCHED"])
+                    text = desktop.wait(lambda s: all(marker in s for marker in markers), 450)
+                    whpx.boot.verify(text.splitlines())
+                    desktop_timer.cancel()
                 cd.unchanged()
-                desktop_timer.cancel()
+                if demand is not None:
+                    # The guest waits only 30s for the initial greeting. Connect
+                    # before the Mac stream, and keep both alive beyond Windows.
+                    pipe = desktop.panel if fast else session.enter_context(cable(folder / "windows.sock"))
+                    demand.greet(desktop, pipe)
                 if tools:
                     tools_image(tools, args.tools_sha256)
                 temporary = getattr(args, "temporary", False)
                 if temporary:
                     print("Temporary app session. Windows disk and firmware changes will be discarded.", flush=True)
-                command = windows_command(qemu, state, tools, "none" if inside else args.display,
-                                          temporary_folder=folder if temporary else None)
                 if button_link is not None:
                     source, buttons = button_link
                 else:
                     source, buttons = mac_source(mac_enabled, console=console), None
                 with mac_view(desktop, folder, source, console=console, buttons=buttons):
-                    with whpx.process(command, folder, serial, "installed Windows") as (windows, timer):
-                        timer.cancel()
-                        if preview:
-                            serve_embedded(desktop, windows, folder, preview=True)
-                        elif inside:
-                            serve_embedded(desktop, windows, folder)
-                        else:
-                            serve(desktop, windows, folder)
+                    if demand is not None and not demand.start():
+                        return setup_host.wait_shell(desktop)
+                    with ExitStack() as guest:
+                        if demand is not None:
+                            cd.unchanged()
+                            tools_image(tools, args.tools_sha256)
+                            state = guest.enter_context(lock())
+                            if not demand.connected():
+                                return
+                        command = windows_command(qemu, state, tools, "none" if inside else args.display,
+                                                  temporary_folder=folder if temporary else None)
+                        options = {"interactive": True} if fast else {}
+                        with whpx.process(command, folder, serial, "installed Windows", **options) as (windows, timer):
+                            timer.cancel()
+                            if demand is not None:
+                                serve_embedded(desktop, windows, folder, preview=True, active_panel=demand,
+                                               surface_channel=desktop.surfaces if fast else None)
+                            elif preview:
+                                serve_embedded(desktop, windows, folder, preview=True)
+                            elif inside:
+                                serve_embedded(desktop, windows, folder)
+                            else:
+                                serve(desktop, windows, folder)
+                    if demand is not None:
+                        print("Windows stopped. ShellWiz remains available until you close OsWiz.", flush=True)
+                        setup_host.wait_shell(desktop)
 
 
 def main():

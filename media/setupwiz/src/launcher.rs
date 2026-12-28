@@ -1,11 +1,13 @@
 //! Only the two locally named app shortcuts can submit a request to wiz-surfaces.
 use std::io;
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixDatagram;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const RUNTIME: &str = "/run/wiz";
+const LIVE: &str = "oswiz-launch.sock";
+const WAKE: &str = "oswiz-wake.sock";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum App {
@@ -34,7 +36,11 @@ impl App {
     }
 
     fn send_to(self, folder: &Path) -> io::Result<()> {
-        let socket = endpoint(folder)?;
+        self.send_to_named(folder, LIVE)
+    }
+
+    fn send_to_named(self, folder: &Path, name: &str) -> io::Result<()> {
+        let socket = endpoint(folder, name)?;
         let channel = UnixDatagram::unbound()?;
         channel.set_nonblocking(true)?;
         let code = match self {
@@ -46,8 +52,8 @@ impl App {
     }
 }
 
-fn endpoint(folder: &Path) -> io::Result<std::path::PathBuf> {
-    let path = folder.join("oswiz-launch.sock");
+fn endpoint(folder: &Path, name: &str) -> io::Result<PathBuf> {
+    let path = folder.join(name);
     let dir = folder.symlink_metadata()?;
     let socket = path.symlink_metadata()?;
     if dir.is_dir()
@@ -63,7 +69,55 @@ fn endpoint(folder: &Path) -> io::Result<std::path::PathBuf> {
 }
 
 pub fn available() -> bool {
-    endpoint(Path::new(RUNTIME)).is_ok()
+    endpoint(Path::new(RUNTIME), LIVE).is_ok()
+}
+
+// ShellWiz search and the panel share a single pending app. A separate
+// endpoint avoids mistaking a waiting desktop for a live Windows provider.
+pub struct Wake {
+    socket: UnixDatagram,
+    path: PathBuf,
+}
+
+impl Wake {
+    pub fn listen() -> io::Result<Self> {
+        Self::bind(Path::new(RUNTIME))
+    }
+
+    fn bind(folder: &Path) -> io::Result<Self> {
+        let dir = folder.symlink_metadata()?;
+        if !dir.is_dir() || dir.mode() & 0o7777 != 0o700 {
+            return Err(io::Error::other("Expected a private launcher directory"));
+        }
+        let path = folder.join(WAKE);
+        let socket = UnixDatagram::bind(&path)?;
+        let service = Self { socket, path };
+        std::fs::set_permissions(&service.path, std::fs::Permissions::from_mode(0o600))?;
+        endpoint(folder, WAKE)?;
+        service.socket.set_nonblocking(true)?;
+        Ok(service)
+    }
+
+    pub fn pending(&self) -> Option<App> {
+        let mut last = None;
+        // Bound each poll. A two-byte buffer also rejects longer datagrams.
+        for _ in 0..16 {
+            let mut data = [0; 2];
+            match self.socket.recv(&mut data) {
+                Ok(1) if data[0] == b'1' => last = Some(App::Notepad),
+                Ok(1) if data[0] == b'2' => last = Some(App::Characters),
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
+        last
+    }
+}
+
+impl Drop for Wake {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 // Desktop entries use the same local-only request as the panel. Never attach a
@@ -81,7 +135,7 @@ pub fn shortcut() -> Option<i32> {
     else {
         return Some(2);
     };
-    if app.open().is_ok() {
+    if app.open().is_ok() || app.send_to_named(Path::new(RUNTIME), WAKE).is_ok() {
         return Some(0);
     }
     let _ = Command::new("/usr/bin/xmessage")
@@ -106,6 +160,30 @@ mod tests {
         for other in ["", "notepad.exe", "C:\\notepad", "notepad file", "cmd"] {
             assert_eq!(App::parse(other), None);
         }
+    }
+
+    #[test]
+    fn wake_aliases_never_look_like_a_live_provider() {
+        let folder = std::env::temp_dir().join(format!("oswiz-wake-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(Wake::bind(&folder).is_err());
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        let wake = Wake::bind(&folder).unwrap();
+        assert!(Wake::bind(&folder).is_err());
+        assert!(App::Notepad.send_to(&folder).is_err());
+        let peer = UnixDatagram::unbound().unwrap();
+        for bytes in [b"".as_slice(), b"1x", b"2command", b"3"] {
+            peer.send_to(bytes, folder.join(WAKE)).unwrap();
+        }
+        assert_eq!(wake.pending(), None);
+        App::Notepad.send_to_named(&folder, WAKE).unwrap();
+        App::Characters.send_to_named(&folder, WAKE).unwrap();
+        assert_eq!(wake.pending(), Some(App::Characters));
+        assert_eq!(wake.pending(), None);
+        drop(wake);
+        assert!(!folder.join(WAKE).exists());
+        fs::remove_dir(&folder).unwrap();
     }
 
     #[test]

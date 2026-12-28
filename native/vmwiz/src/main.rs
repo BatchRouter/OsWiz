@@ -3,7 +3,9 @@
 //! keyboard hooks or pointer warping. Input is local to the client area.
 mod rfb;
 use std::{
-    io::{self, Write},
+    fs::File,
+    io::{self, BufReader, Read, Write},
+    os::windows::io::{AsHandle, AsRawHandle},
     os::windows::process::CommandExt,
     process::{Command, Stdio},
     ptr::{null, null_mut},
@@ -17,6 +19,7 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
+        Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
@@ -240,7 +243,6 @@ fn run() -> io::Result<()> {
             ));
         }
     };
-    let shell = profile != "kernelwiz";
     let root = std::env::current_dir()?;
     if !root.join("scripts/viewer.py").is_file() {
         return Err(io::Error::other("Start VMWiz in the OsWiz checkout."));
@@ -253,8 +255,39 @@ fn run() -> io::Result<()> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
-    let mut reader = child.stdout.take().unwrap();
-    let mut writer = child.stdin.take().unwrap();
+    let result = view(
+        profile,
+        child.stdout.take().unwrap(),
+        child.stdin.take().unwrap(),
+    );
+    if result.is_ok() {
+        let _ = child.wait();
+    }
+    result
+}
+
+// Duplicate inherited pipes as unbuffered files before any stdio use. In
+// particular, the line buffering of stdout would delay binary input events.
+fn pipe(stream: impl AsHandle + AsRawHandle) -> io::Result<File> {
+    // SAFETY: GetFileType accepts any handle, including absent stdio handles.
+    if unsafe { GetFileType(stream.as_raw_handle()) } != FILE_TYPE_PIPE {
+        return Err(io::Error::other("Expected inherited display pipes"));
+    }
+    Ok(stream.as_handle().try_clone_to_owned()?.into())
+}
+
+fn fast_stdio() -> io::Result<()> {
+    let reader = BufReader::with_capacity(64 * 1024, pipe(io::stdin())?);
+    view("fast-stdio", reader, pipe(io::stdout())?)
+}
+
+fn view(
+    profile: &str,
+    mut reader: impl Read + Send + 'static,
+    mut writer: impl Write + Send + 'static,
+) -> io::Result<()> {
+    let shell = profile != "kernelwiz";
+    let fast = profile == "fast-stdio";
     let dims = rfb::handshake(&mut reader, &mut writer).map_err(|error| {
         if profile == "shellwiz-whp" {
             io::Error::other(format!(
@@ -298,7 +331,9 @@ fn run() -> io::Result<()> {
         if RegisterClassW(&wc) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let title = if profile == "kernelwiz-session" {
+        let title = if fast {
+            w!("OsWiz  |  ShellWiz  |  GPU preview")
+        } else if profile == "kernelwiz-session" {
             w!("OsWiz  |  ShellWiz session on KernelWiz  |  WHP  |  Softpipe  |  X11 via WSL 2")
         } else if profile == "kernelwiz-shell" {
             w!("OsWiz  |  ShellWiz preview on KernelWiz  |  WHP  |  Softpipe  |  X11 via WSL 2")
@@ -341,7 +376,13 @@ fn run() -> io::Result<()> {
         let id = hwnd as usize;
         thread::spawn(move || {
             for msg in rx {
-                if msg.is_empty() || writer.write_all(&msg).is_err() {
+                if msg.is_empty() {
+                    break;
+                }
+                if writer.write_all(&msg).is_err() {
+                    if fast {
+                        PostMessageW(id as HWND, WM_CLOSE, 0, 0);
+                    }
                     break;
                 }
             }
@@ -366,10 +407,17 @@ fn run() -> io::Result<()> {
         }
     }
     let _ = d.tx.send(Vec::new());
-    let _ = child.wait();
     Ok(())
 }
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--fast-stdio")) {
+        // Headless launcher owns diagnostics. EOF and rejected handshakes
+        // must never leave a modal dialog waiting for a click.
+        if std::env::args_os().len() != 2 || fast_stdio().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(e) = run() {
         let message: Vec<u16> = format!("Unable to open the guest display. {e}\0")
             .encode_utf16()

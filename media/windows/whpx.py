@@ -42,9 +42,14 @@ def setup(qemu, dvd, offset, length):
 
 
 @contextmanager
-def process(command, folder, serial, name):
+def process(command, folder, serial, name, *, interactive=False):
+    flags = 0
+    if interactive and os.name == "nt" and (os.cpu_count() or 1) >= 8:
+        # A four-vCPU test VM can otherwise starve behind parallel builds.
+        # Only the new child gets this priority, never an existing process.
+        flags = subprocess.ABOVE_NORMAL_PRIORITY_CLASS
     with subprocess.Popen([*command, "-qmp", "stdio"], cwd=folder, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE) as vm:
+                          stdout=subprocess.PIPE, creationflags=flags) as vm:
         watchdog = threading.Timer(650, vm.kill)
         watchdog.start()
         try:

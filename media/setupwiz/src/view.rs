@@ -339,8 +339,12 @@ impl Setup {
         use wiz_ui::{Button as Action, Header, Icon, Product, Row};
         let p = wiz_ui::palette(ui.ctx());
         let running = self.runner.is_some();
+        let idle = self.on_demand && self.linked.is_some();
         let live = running && self.texture.is_some();
         let linked = running && launcher::available();
+        if linked {
+            self.wake = None;
+        }
         if linked && let Some(app) = self.queued.take() {
             self.request_app(app);
         }
@@ -406,7 +410,16 @@ impl Setup {
                         p.muted,
                     ));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if running {
+                        if idle {
+                            if ui
+                                .add(Action::secondary(Icon::Back, "Use ShellWiz"))
+                                .clicked()
+                            {
+                                self.minimize(ui.ctx());
+                            }
+                        } else if running && self.on_demand && (self.preparing || self.number < 3) {
+                            ui.label(text("Keep OsWiz open", 13., p.muted));
+                        } else if running {
                             if ui
                                 .add(Action::secondary(Icon::Power, "Shut down Windows"))
                                 .clicked()
@@ -423,10 +436,16 @@ impl Setup {
             });
         CentralPanel::default().frame(Frame::new().fill(p.panel).inner_margin(22)).show_inside(ui, |ui| {
             ScrollArea::vertical().auto_shrink([false,false]).show(ui, |ui| {
-                let (heading, detail) = if !running {
+                let (heading, detail) = if idle && self.preparing {
+                    ("Set up Windows on first use", "Opening an app creates a separate 64 GiB sparse lab disk. This can take several minutes.")
+                } else if idle {
+                    ("Windows is off", "Open an app here or in ShellWiz search to start the offline preview.")
+                } else if !running {
                     ("Session ended", self.status.as_str())
                 } else if linked {
                     ("Connected to Windows", "Open an app here or find it in ShellWiz search.")
+                } else if self.on_demand && self.preparing {
+                    ("Preparing Windows", self.status.as_str())
                 } else if self.preview {
                     ("Starting Windows", "Choose an app to open automatically when Windows is ready.")
                 } else {
@@ -434,6 +453,11 @@ impl Setup {
                 };
                 ui.label(text(heading, 21., p.text).strong());
                 ui.label(text(detail, 14., p.muted));
+                if running && self.preparing && let Some((step, total)) = self.install {
+                    ui.add_space(5.);
+                    ui.add(ProgressBar::new(f32::from(step-1)/f32::from(total))
+                        .fill(p.accent).text(format!("Step {step} of {total}")).desired_height(19.));
+                }
                 ui.add_space(12.);
                 Frame::new().fill(p.bg).corner_radius(9).stroke(Stroke::new(1_f32, p.line)).inner_margin(8).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -442,15 +466,18 @@ impl Setup {
                         (launcher::App::Characters, Icon::Text, "Browse characters by font"),
                     ] {
                         let pending = self.queued == Some(app);
-                        let enabled = linked || (running && self.preview);
-                        let label = if pending { "Cancel" } else if linked { "Open" } else { "Open when ready" };
+                        let enabled = idle || linked || (running && self.preview);
+                        let label = if pending { "Cancel" } else if idle && self.preparing { "Set up and open" } else if idle || linked { "Open" } else { "Open when ready" };
                         let action = if pending { Icon::Close } else { Icon::Open };
                         let row = Row::new(app.name()).line(desc).icon(icon).chosen(pending);
                         let clicked = ui.push_id(app.name(), |ui| {
                             row.show_with(ui, |ui| ui.add_enabled(enabled, Action::secondary(action, label)).clicked()).inner
                         }).inner;
                         if clicked {
-                            if linked {
+                            if idle {
+                                self.queued = Some(app);
+                                self.begin(ui.ctx());
+                            } else if linked {
                                 self.request_app(app);
                             } else {
                                 self.queued = (!pending).then_some(app);
@@ -460,8 +487,9 @@ impl Setup {
                 });
                 ui.add_space(6.);
                 if let Some(app) = self.queued {
-                    ui.label(text(format!("{} will open when Windows is ready.", app.name()), 13., p.accent));
-                } else if running {
+                    let suffix = if self.preparing { " Cancel only clears the app request." } else { "" };
+                    ui.label(text(format!("{} will open when Windows is ready.{suffix}", app.name()), 13., p.accent));
+                } else if running && !self.preparing {
                     ui.label(text(&self.status, 13., p.muted));
                 }
                 if self.drawer {

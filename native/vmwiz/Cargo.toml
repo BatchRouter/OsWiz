@@ -8,4 +8,4 @@ description = "Native Windows window for the local OsWiz lab VM"
 [workspace]
 
 [dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation","Win32_System_LibraryLoader","Win32_UI_WindowsAndMessaging","Win32_UI_Input_KeyboardAndMouse","Win32_Graphics_Gdi"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation","Win32_Storage_FileSystem","Win32_System_LibraryLoader","Win32_UI_WindowsAndMessaging","Win32_UI_Input_KeyboardAndMouse","Win32_Graphics_Gdi"] }

@@ -38,6 +38,9 @@ enum Step {
 struct Setup {
     app_session: bool,
     preview: bool,
+    on_demand: bool,
+    preparing: bool,
+    wake: Option<launcher::Wake>,
     queued: Option<launcher::App>,
     step: Step,
     name: String,
@@ -92,7 +95,10 @@ impl Setup {
         self.install = None;
         self.step = Step::Run;
         self.stop_confirm = false;
-        let profile = if self.resume {
+        let profile = if self.on_demand {
+            eprintln!("KWL_WINDOWS_REQUEST");
+            json!({"mode":"preview-apps"})
+        } else if self.resume {
             json!({"mode":"resume"})
         } else if self.disk {
             json!({"mode":if self.persistent {"persistent"} else {"disposable"},"name":self.name.trim(),"locale":REGIONS[self.region].1,
@@ -125,6 +131,12 @@ impl Setup {
     }
 
     fn pump(&mut self, ctx: &Context) {
+        if let Some(app) = self.wake.as_ref().and_then(launcher::Wake::pending) {
+            self.queued = Some(app);
+            if self.linked.is_some() {
+                self.begin(ctx);
+            }
+        }
         if self.auto {
             self.auto = false;
             self.begin(ctx);
@@ -212,6 +224,9 @@ impl Setup {
                         self.number = step;
                         if let Some(checkpoint) = install {
                             self.install = Some(checkpoint);
+                        } else if self.on_demand && step >= 3 {
+                            self.preparing = false;
+                            self.install = None;
                         }
                     }
                     self.record(&message);
@@ -219,6 +234,7 @@ impl Setup {
                 }
                 Event::End(success) => {
                     self.controlling = false;
+                    self.wake = None;
                     if self.intel_preview {
                         self.mac_texture = None;
                     }
@@ -262,9 +278,11 @@ fn main() -> eframe::Result {
         None => (None, 0),
     };
     eprintln!("KWL_SETUP_START flags={flags}");
+    let on_demand = matches!(flags, 156 | 157);
+    let preview = on_demand || flags == 159;
     let app_session =
-        matches!(flags, 31 | 159) && std::path::Path::new("/run/wiz/surfaces.apps").is_file();
-    if flags == 159 && !app_session {
+        (flags == 31 || preview) && std::path::Path::new("/run/wiz/surfaces.apps").is_file();
+    if preview && !app_session {
         eprintln!("Preview requires the OsWiz application bridge");
         return Ok(());
     }
@@ -299,9 +317,19 @@ fn main() -> eframe::Result {
                 cc.egui_ctx.set_theme(Theme::Light);
                 cc.egui_ctx.set_visuals(Visuals::light());
             }
+            let wake = if on_demand {
+                let socket = launcher::Wake::listen()?;
+                eprintln!("KWL_WINDOWS_IDLE");
+                Some(socket)
+            } else {
+                None
+            };
             Ok(Box::new(Setup {
                 app_session,
-                preview: flags == 159,
+                preview,
+                on_demand,
+                preparing: flags == 156,
+                wake,
                 intel_preview: flags == 130,
                 linked,
                 disk: flags & (8 | 64) != 0,

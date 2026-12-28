@@ -474,6 +474,33 @@ class InstalledAppsTests(unittest.TestCase):
         self.embedded = self.enterContext(patch.object(apps, "serve_embedded"))
         return args
 
+    def test_on_demand_close_never_opens_disk_or_starts_windows(self):
+        args = self.preview_session()
+        demand = Mock()
+        demand.start.return_value = False
+        with patch.object(apps, "cable", return_value=nullcontext("panel")), \
+                patch.object(apps.setup_host, "wait_shell"):
+            apps.run(args, preview=True, demand=demand)
+        demand.greet.assert_called_once_with(self.desktop, "panel")
+        self.session.assert_not_called()
+        self.process.assert_called_once()
+
+    def test_fast_preview_without_kernel_or_duplicate_channel(self):
+        args = self.preview_session()
+        args.fast = True
+        demand = Mock()
+        self.process.side_effect = [nullcontext((self.guest, Mock()))]
+        with patch("fast_desktop.process", return_value=nullcontext((self.desktop, None))), \
+                patch.object(apps, "cable", side_effect=AssertionError("unexpected console")), \
+                patch.object(apps.setup_host, "wait_shell"):
+            apps.run(args, preview=True, demand=demand)
+        apps.whpx.boot.verify.assert_not_called()
+        demand.greet.assert_called_once_with(self.desktop, self.desktop.panel)
+        demand.start.assert_called_once()
+        self.process.assert_called_once()
+        self.assertIn(self.state.drive("disk") + ",snapshot=on", self.process.call_args.args[0])
+        self.assertIs(self.embedded.call_args.kwargs["surface_channel"], self.desktop.surfaces)
+
     def test_preview_requires_private_temporary_session(self):
         args = self.preview_session()
         for key, value in (("mac_console", True), ("temporary", False),

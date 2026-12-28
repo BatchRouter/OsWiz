@@ -79,7 +79,7 @@ fn read_event(stream: &mut impl Read) -> Option<Event> {
     }
 }
 
-// Only the guest-side console provided by KernelWiz can start this session.
+// The guest-side socket is provided by KernelWiz or the private WSL2 preview.
 // A standalone CD still opens the installer and can continue into ShellWiz.
 pub fn connect() -> Option<(UnixStream, u8)> {
     let mut pipe = UnixStream::connect("/run/wiz/windows.sock").ok()?;
@@ -88,7 +88,7 @@ pub fn connect() -> Option<(UnixStream, u8)> {
     let mut greeting = [0u8; 5];
     pipe.read_exact(&mut greeting).ok()?;
     // Extended profiles are exact values, never freely combinable capabilities.
-    if &greeting[..4] != b"OWS1" || !matches!(greeting[4], 0..=127 | 130 | 159) {
+    if &greeting[..4] != b"OWS1" || !matches!(greeting[4], 0..=127 | 130 | 156 | 157 | 159) {
         return None;
     }
     pipe.set_read_timeout(None).ok()?;

@@ -207,6 +207,45 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(launch.call_count, 2)
             launch.assert_called_with(lib.preview_command(self.root, self.key))
 
+    def test_on_demand_picker_requires_desktop_kit_and_confirms_before_launch(self):
+        self.register()
+        label = "ShellWiz · Windows on demand"
+        tk = Mock()
+        tk.ttk.Combobox.return_value.current.return_value = 0
+        confirm = tk.messagebox.askyesno
+        confirm.side_effect = [False, True]
+        with patch.dict(sys.modules, tkinter=tk), patch.object(lib.subprocess, "Popen") as launch, \
+                patch.dict(os.environ, OSWIZ_ON_DEMAND="0"):
+            lib.picker(Mock(), self.root)
+            self.assertFalse(any(c.kwargs.get("text") == label for c in tk.ttk.Button.call_args_list))
+            os.environ["OSWIZ_ON_DEMAND"] = "1"
+            lib.picker(Mock(), self.root)
+            desktop = next(c.kwargs["command"] for c in tk.ttk.Button.call_args_list
+                           if c.kwargs.get("text") == label)
+            desktop()
+            launch.assert_not_called()
+            self.assertEqual(confirm.call_args.kwargs["default"], "no")
+            self.assertIn("64 GiB", confirm.call_args.args[1])
+            self.assertIn("choose a Windows app", confirm.call_args.args[1])
+            launch.return_value.poll.side_effect = [None, 0, 0]
+            launch.return_value.returncode = 0
+            desktop()
+            desktop()
+            cmd = lib.preview_command(self.root, self.key, on_demand=True)
+            launch.assert_called_once_with(cmd)
+            self.assertIn("--prepare", cmd)
+            self.assertIn("--on-demand", cmd)
+            self.assertNotIn("--mac-apps", cmd)
+            tk.Toplevel.return_value.after.call_args.args[1]()
+            state = Path(cmd[cmd.index("--state") + 1])
+            lib.setup_state._mkdir(state)
+            lib.setup_state._write(state / "state.json", b"fixture")
+            desktop()
+            self.assertEqual(confirm.call_count, 2)
+            self.assertEqual(launch.call_count, 2)
+            self.assertNotIn("--prepare", launch.call_args.args[0])
+            self.assertIn("--on-demand", launch.call_args.args[0])
+
     def test_mac_only_viewer_needs_no_windows_build(self):
         self.assertEqual(lib.mac_only_command(), [
             sys.executable, "-B", "-u", str(lib.KIT / "media/windows/mac_apps.py"),
@@ -273,6 +312,44 @@ class LibraryTests(unittest.TestCase):
             self.assertIn("--mac-apps", cmd)
             self.assertIn("--inside-oswiz", cmd)
             self.assertNotIn("--mac-console", cmd)
+
+    def test_on_demand_cli_only_with_preview_and_optional_mac(self):
+        self.register()
+        argv = ["vm_library.py", "--library", str(self.root), "--on-demand"]
+        preview = ["--preview-apps", self.key]
+        with patch.object(lib.subprocess, "call", return_value=0) as call, patch("sys.stderr"), \
+                patch.dict(os.environ, OSWIZ_ON_DEMAND="0"):
+            for mode in ([], ["--list"], ["--apps", self.key], ["--boot", self.key],
+                         ["--register", str(self.path), "--iso-sha256", self.key],
+                         ["--test-intel", self.key], preview + ["--temporary"],
+                         preview + ["--mac-console"], preview + ["--with-windows"]):
+                with self.subTest(mode=mode), patch.object(sys, "argv", argv + mode):
+                    with self.assertRaises(SystemExit) as result:
+                        lib.main()
+                    self.assertEqual(result.exception.code, 2)
+            call.assert_not_called()
+            for extra in ([], ["--mac"]):
+                with patch.object(sys, "argv", argv + preview + extra), self.assertRaises(SystemExit) as result:
+                    lib.main()
+                self.assertEqual(result.exception.code, 0)
+                cmd = call.call_args.args[0].copy()
+                cmd.remove("--on-demand")
+                self.assertEqual(cmd, lib.preview_command(self.root, self.key, mac=bool(extra)))
+
+    def test_fast_and_warm_options_stay_in_the_lab(self):
+        self.register()
+        for kwargs in (dict(fast=True), dict(warm=True), dict(prepare_warm=True),
+                       dict(on_demand=True, fast=True, mac=True)):
+            with self.assertRaises(ValueError):
+                lib.preview_command(self.root, self.key, **kwargs)
+        options = dict(on_demand=True, fast=True)
+        cmd = lib.preview_command(self.root, self.key, **options)
+        self.assertIn("--fast", cmd)
+        self.assertIn("--prepare", cmd)
+        with self.assertRaises(ValueError):
+            lib.preview_command(self.root, self.key, warm=True, **options)
+        with self.assertRaises(ValueError):
+            lib.preview_command(self.root, self.key, prepare_warm=True, **options)
 
     def test_saved_disk_and_tools_do_not_require_installer(self):
         item = self.register()

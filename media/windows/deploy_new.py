@@ -342,10 +342,12 @@ def verify_profile(opts):
         raise ValueError("Expected reviewed English Tiny11 media with one image")
 
 
-def run(args, *, preview_tools_sha256=None):
+def run(args, *, preview_tools_sha256=None, progress=None):
     if sys.platform != "win32" or not args.deploy_new:
         raise ValueError("Select --deploy-new on a WHPX host")
     preview = preview_tools_sha256 is not None
+    if progress is not None and not preview:
+        raise ValueError("App progress requires the offline preview profile")
     if preview and args.check_boot:
         raise ValueError("The app preview must boot separately with the pinned tools CD")
     if os.path.lexists(args.state):
@@ -368,11 +370,18 @@ def run(args, *, preview_tools_sha256=None):
         token = stage_files(folder, args, data, flash[split:], preview=preview)
         proof.mkdir()
         cd.unchanged()
+        if progress is not None and not progress.connected():
+            raise ConnectionAbortedError("Desktop closed before preview creation")
         with setup_state.session(args.state, resume=False, variables=bytes(flash[:split]),
                                  iso_sha256=args.iso_sha256.lower(), dvd_sha256=args.dvd_sha256.lower(),
                                  code_sha256=hashlib.sha256(flash[split:]).hexdigest(),
                                  preview_tools_sha256=preview_tools_sha256) as state:
-            apply(str(Path(qemu).absolute()), cd.path, region, state, folder, token, proof=proof)
+            if progress is None:
+                apply(str(Path(qemu).absolute()), cd.path, region, state, folder, token, proof=proof)
+            else:
+                if not progress.connected():
+                    raise ConnectionAbortedError("Desktop closed before Windows deployment")
+                apply(str(Path(qemu).absolute()), cd.path, region, state, folder, token, preview=progress)
             cd.unchanged()
             if args.check_boot:
                 check_new_boot(cd, str(Path(qemu).absolute()), state, folder, proof)

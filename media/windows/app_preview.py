@@ -2,6 +2,7 @@
 import argparse
 import os
 from pathlib import Path
+import select
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 
 import deploy_new
 import installed_apps
+import setup_host
 import whpx
 
 
@@ -18,6 +20,12 @@ def arguments(argv=None):
                         help="Boot a temporary offline Windows Audit Mode session as Administrator")
     parser.add_argument("--prepare", action="store_true",
                         help="First create a separate blank virtual disk and deploy Tiny11 to it")
+    parser.add_argument("--on-demand", action="store_true",
+                        help="Start ShellWiz first. Prepare or boot Windows only when a Windows app is opened")
+    parser.add_argument("--fast", action="store_true",
+                        help="Use the WSL2 GPU desktop with --on-demand instead of booting KernelWiz")
+    parser.add_argument("--prepare-warm", action="store_true",
+                        help="Advance a new private copy to the first Windows Setup restart, then stop")
     parser.add_argument("--mac-apps", action="store_true",
                         help="View approved WZM1 app windows from a dedicated binary pipe")
     parser.add_argument("--mac-buttons", action="store_true",
@@ -32,6 +40,10 @@ def arguments(argv=None):
         parser.add_argument("--" + option, type=Path)
     parser.add_argument("--helper-sha256")
     args = parser.parse_args(argv)
+    if args.fast and (not args.on_demand or args.mac_apps):
+        parser.error("--fast requires --on-demand and supports Windows apps only")
+    if args.prepare_warm and (not args.fast or args.prepare):
+        parser.error("--prepare-warm requires --fast with an existing preview")
     if args.mac_apps != args.inside_oswiz or (args.mac_buttons and not args.mac_apps):
         parser.error("Mac app viewing requires both --mac-apps and --inside-oswiz")
     inputs = (args.source, args.helper, args.driver, args.helper_sha256)
@@ -42,7 +54,7 @@ def arguments(argv=None):
     return args
 
 
-def prepare(args):
+def prepare(args, *, progress=None):
     if not args.prepare or os.path.lexists(args.state):
         raise ValueError("Preparation requires a new preview directory")
     if not installed_apps.tools_image(args.tools, args.tools_sha256):
@@ -58,12 +70,88 @@ def prepare(args):
             ovmf=args.ovmf, driver=args.driver, helper=args.helper, helper_sha256=args.helper_sha256,
             evidence=Path(tmp) / "setup", owner="OsWiz Lab", locale="en-US", keyboard="en-US",
             timezone="UTC")
-        deploy_new.run(deployment, preview_tools_sha256=args.tools_sha256)
+        if progress is None:
+            deploy_new.run(deployment, preview_tools_sha256=args.tools_sha256)
+        else:
+            deploy_new.run(deployment, preview_tools_sha256=args.tools_sha256, progress=progress)
+
+
+class Demand(setup_host.Monitor):
+    """Wait for one guest request. Only the host chooses media, state and permissions."""
+
+    def __init__(self, args):
+        super().__init__(None, None)
+        self.args = args
+        self.desktop = self.checkpoint = None
+        self.closed = self.requested = False
+
+    def greet(self, desktop, pipe):
+        if self.desktop is not None:
+            raise RuntimeError("The on-demand session is already connected")
+        self.desktop, self.stream = desktop, pipe
+        pipe.sendall(b"OWS1\x9c" if self.args.prepare else b"OWS1\x9d")
+        print("ShellWiz is starting. Windows stays off until you open a Windows app.", flush=True)
+
+    def connected(self):
+        # Until the provider is running the guest has no controls or video
+        # acknowledgements to send. A cancellation or EOF is terminal.
+        if self.closed:
+            return False
+        try:
+            if (self.desktop.vm.poll() is not None or "KWL_SETUP_EXIT" in self.desktop.transcript()
+                    or select.select([self.stream], [], [], 0)[0]):
+                self.closed = True
+        except (ValueError, OSError):
+            self.closed = True
+        return not self.closed
+
+    def tick(self, vm, now, step):
+        # Never forward guest input into the deployment environment. Once
+        # writing has begun, allow the offline disk transaction to finish even
+        # if the user closed the desktop. No startup follows a disconnect.
+        if step == self.checkpoint or not self.connected():
+            return
+        labels = deploy_new.Preview.labels
+        self.checkpoint = step
+        try:
+            self.report(3, labels[step], install=(list(labels).index(step)+1, len(labels)+1))
+        except (OSError, ValueError):
+            self.closed = True
+
+    def start(self):
+        if self.requested or self.closed or self.desktop is None:
+            raise RuntimeError("Expected one request on a live on-demand session")
+        self.requested = True
+        line = setup_host.request(self.stream, self.desktop)
+        if line is None:
+            self.closed = True
+            return False
+        if line != b'{"mode":"preview-apps"}\n':
+            raise ValueError("Unexpected Windows app request")
+        if not self.connected():
+            return False
+        print("ShellWiz requested an offline Windows application.", flush=True)
+        self.report(1, "ShellWiz is running on WSL2" if self.args.fast else "KernelWiz and ShellWiz are running")
+        if self.args.prepare:
+            self.report(2, "Verifying the Tiny11 installation media")
+            try:
+                prepare(self.args, progress=self)
+            except ConnectionAbortedError:
+                if self.closed:
+                    return False
+                raise
+        if not self.connected():
+            return False
+        self.report(2, "Checking the offline preview disk")
+        return True
 
 
 def run(args):
     if not args.preview:
         raise ValueError("Choose --preview to use the offline test environment")
+    if args.prepare_warm:
+        import warm_preview
+        return warm_preview.prepare(args, args.state.with_name("Ready-" + args.state.name))
     if args.mac_buttons:
         # Reject a failed handshake before creating a new preview disk.
         with installed_apps.authorized_buttons(args) as link:
@@ -74,7 +162,7 @@ def run(args):
 
 
 def launch(args, *, button_link=None):
-    if args.prepare:
+    if args.prepare and not args.on_demand:
         prepare(args)
     print("Preview only. Windows will start in Audit Mode as Administrator in an offline VM.\n"
           "The Windows apps link automatically. All session changes are temporary.", flush=True)
@@ -82,8 +170,11 @@ def launch(args, *, button_link=None):
         iso=args.iso, iso_sha256=args.iso_sha256, install_sha256=args.install_sha256,
         state=args.state, dvd_sha256=args.dvd_sha256, ovmf=args.ovmf,
         tools=args.tools, tools_sha256=args.tools_sha256, display="gtk",
-        temporary=True, inside_oswiz=True, mac_apps=args.mac_apps, mac_console=False)
-    installed_apps.run(session, preview=True, button_link=button_link)
+        temporary=True, inside_oswiz=True, mac_apps=args.mac_apps, mac_console=False, fast=args.fast)
+    if args.on_demand:
+        installed_apps.run(session, preview=True, button_link=button_link, demand=Demand(args))
+    else:
+        installed_apps.run(session, preview=True, button_link=button_link)
 
 
 if __name__ == "__main__":

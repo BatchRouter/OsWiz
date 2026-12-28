@@ -20,6 +20,13 @@ PREVIEW_NOTICE = ("Create a separate sparse 64 GiB Windows lab disk from this Ti
                   "Windows Audit Mode signs in automatically as the built-in Administrator "
                   "only in a temporary guest with no network. No personal profiles are used. "
                   "Existing installations stay unchanged. The lab disk is kept for future previews.")
+ON_DEMAND_NOTICE = ("Allow a new offline Windows preview from this Tiny11 build?\n\n"
+                    "ShellWiz starts first. If you choose a Windows app in ShellWiz, the launcher "
+                    "will create a separate sparse 64 GiB lab disk and start Windows. "
+                    "This can take several minutes. Future sessions boot the prepared disk only "
+                    "when Linux requests a Windows app.\n\n"
+                    "Audit Mode signs in automatically as Administrator in a temporary guest "
+                    "without networking. The lab disk is kept. App session changes are discarded.")
 
 
 def digest(value):
@@ -200,16 +207,30 @@ def preview_state(root, build, tools):
     return legacy if previous == tools else state
 
 
-def preview_command(root, key, *, mac=False):
+def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=False, prepare_warm=False):
+    if fast and (not on_demand or mac):
+        raise ValueError("Choose on-demand Windows apps alone for the WSL2 GPU preview")
+    if (warm or prepare_warm) and (not fast or warm == prepare_warm):
+        raise ValueError("Choose one prepared-disk option with --fast")
     build = read(root, key)
     tools = kit_pin("TOOLS")
     state = preview_state(root, build, tools)
+    if warm:
+        state = state.with_name("Ready-" + state.name)
+    if (warm or prepare_warm) and not os.path.lexists(state):
+        raise ValueError("The chosen preview disk has not been prepared")
     advanced = KIT / "Advanced"
     args = [sys.executable, "-B", "-u", str(KIT / "media/windows/app_preview.py"),
             "--preview", "--state", str(state), "--iso", str(KIT / "OsWiz.iso"),
             "--iso-sha256", kit_pin("BASE"), "--install-sha256", build.iso,
             "--dvd-sha256", build.dvd, "--ovmf", str(KIT / "firmware"),
             "--tools", str(advanced / "OsWiz-Tools.iso"), "--tools-sha256", tools]
+    if on_demand:
+        args.append("--on-demand")
+    if fast:
+        args.append("--fast")
+    if prepare_warm:
+        args.append("--prepare-warm")
     if mac:
         args += ["--mac-apps", "--inside-oswiz"]
     if os.path.lexists(state):
@@ -362,6 +383,12 @@ def picker(parent, root, preferred=None):
     preview_button.pack(side="left")
     preview_both = ttk.Button(preview_row, text="Windows + Mac apps…", command=lambda: start(preview=True, mac=True))
     preview_both.pack(side="left", padx=8)
+    previews = [preview_button, preview_both]
+    if os.environ.get("OSWIZ_ON_DEMAND") == "1":
+        desktop = ttk.Button(preview_row, text="ShellWiz · Windows on demand",
+                             command=lambda: start(preview=True, on_demand=True))
+        desktop.pack(side="left")
+        previews.append(desktop)
     intel_row = ttk.Frame(box)
     intel_row.grid(sticky="w", pady=(8, 0))
     intel_actions = []
@@ -369,7 +396,7 @@ def picker(parent, root, preferred=None):
         action = ttk.Button(intel_row, text=label, command=lambda both=both: start(intel=True, both=both))
         action.pack(side="left", padx=(0, 8))
         intel_actions.append(action)
-    ttk.Label(box, text="Both previews discard Windows changes. Mac windows open view only by default.").grid(
+    ttk.Label(box, text="Previews discard Windows changes. Mac windows open view only by default.").grid(
         sticky="w", pady=(6, 0))
     mac_buttons = tk.BooleanVar(master=window, value=False)
     allow = ttk.Checkbutton(box, text="Request Mac button access for the next app connection",
@@ -388,7 +415,11 @@ def picker(parent, root, preferred=None):
     overlay.grid(sticky="w", pady=(0, 12))
     buttons = ttk.Frame(box)
     buttons.grid(sticky="e")
-    def start(apps=False, mac=False, preview=False, intel=False, both=False):
+    running = False
+    def start(apps=False, mac=False, preview=False, intel=False, both=False, on_demand=False):
+        nonlocal running
+        if running:
+            return
         build = builds[menu.current()]
         request = mac and (apps or preview) and mac_buttons.get()
         mac_buttons.set(False)
@@ -402,9 +433,10 @@ def picker(parent, root, preferred=None):
                         parent=window, default="no"):
                     return
             elif preview:
-                cmd = preview_command(root, build.iso, mac=mac)
+                cmd = preview_command(root, build.iso, mac=mac, on_demand=on_demand)
                 if "--prepare" in cmd and not messagebox.askyesno(
-                        "Preview Windows apps", PREVIEW_NOTICE, parent=window, default="no"):
+                        "Preview Windows apps", ON_DEMAND_NOTICE if on_demand else PREVIEW_NOTICE,
+                        parent=window, default="no"):
                     return
             else:
                 cmd = command(root, build.iso, apps=apps, mac=mac, temporary=apps and temporary.get())
@@ -417,11 +449,10 @@ def picker(parent, root, preferred=None):
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             messagebox.showerror("Could not start the VM", str(exc), parent=window)
             return
+        running = True
         menu.state(["disabled"])
         boot.state(["disabled"])
-        preview_button.state(["disabled"])
-        preview_both.state(["disabled"])
-        for item in intel_actions:
+        for item in previews + intel_actions:
             item.state(["disabled"])
         allow.state(["disabled"])
         link.state(["disabled"])
@@ -429,12 +460,16 @@ def picker(parent, root, preferred=None):
         include.state(["disabled"])
         overlay.state(["disabled"])
         details.set("Starting the diskless test. Close the OsWiz VM window to stop all test guests." if intel else
+                    "Starting ShellWiz. Choose a Windows app in Linux to start Windows. Keep the terminal open."
+                    if on_demand else
                     "Starting an offline Windows preview. Keep the terminal open. First launch can take several minutes."
                     if preview else "The launcher is checking the image. Keep the terminal open. Setup runs in the VM.")
         def poll():
+            nonlocal running
             if vm.poll() is None:
                 window.after(750, poll)
                 return
+            running = False
             menu.state(["!disabled", "readonly"])
             select()
             if vm.returncode:
@@ -448,11 +483,13 @@ def picker(parent, root, preferred=None):
     boot = ttk.Button(buttons, command=start)
     boot.pack(side="left")
     def select(_event=None):
+        if running:
+            return
         build = builds[menu.current()]
         mac_buttons.set(False)
         allow.state(["!disabled"])
-        preview_button.state(["!disabled"])
-        preview_both.state(["!disabled"])
+        for item in previews:
+            item.state(["!disabled"])
         if build.intel:
             intel_row.grid()
             for item in intel_actions:
@@ -501,7 +538,14 @@ def main():
     mode.add_argument("--preview-apps", metavar="BUILD_SHA256",
                       help="Prepare a separate sparse 64 GiB Tiny11 lab disk if needed and run an offline "
                            "temporary guest with automatic Audit Mode Administrator sign-in")
+    parser.add_argument("--on-demand", action="store_true",
+                        help="With --preview-apps, defer Windows preparation and boot until a Windows app is selected in ShellWiz")
     parser.add_argument("--temporary", action="store_true", help="Discard Windows changes after --apps")
+    parser.add_argument("--fast", action="store_true", help="Run ShellWiz on WSL2 with GPU rendering")
+    prepared = parser.add_mutually_exclusive_group()
+    prepared.add_argument("--warm", action="store_true", help="Use a preview copy at the first Setup restart")
+    prepared.add_argument("--prepare-warm", action="store_true",
+                          help="Copy a lab disk and run a private offline VM to the first Windows Setup restart")
     parser.add_argument("--iso-sha256")
     feed = parser.add_mutually_exclusive_group()
     feed.add_argument("--mac", action="store_true", help="Read a restore preview with --boot or selected Mac windows with --apps or --preview-apps")
@@ -510,6 +554,12 @@ def main():
     try:
         if not args.library or bool(args.register) != (args.iso_sha256 is not None):
             raise ValueError("Select --library and provide --iso-sha256 only with --register")
+        if args.on_demand and not args.preview_apps:
+            raise ValueError("--on-demand requires --preview-apps")
+        if args.fast and not args.on_demand:
+            raise ValueError("--fast requires --on-demand")
+        if (args.warm or args.prepare_warm) and not args.fast:
+            raise ValueError("Prepared-disk options require --fast")
         if args.mac_console and not args.apps:
             raise ValueError("Mac console input requires --apps")
         if args.temporary and not args.apps:
@@ -526,7 +576,9 @@ def main():
         elif args.test_intel is not None:
             sys.exit(subprocess.call(intel_command(args.library, args.test_intel, windows=args.with_windows)))
         elif args.preview_apps is not None:
-            sys.exit(subprocess.call(preview_command(args.library, args.preview_apps, mac=args.mac)))
+            sys.exit(subprocess.call(preview_command(args.library, args.preview_apps, mac=args.mac,
+                                                     on_demand=args.on_demand, fast=args.fast, warm=args.warm,
+                                                     prepare_warm=args.prepare_warm)))
         else:
             cmd = command(args.library, args.boot or args.apps, apps=bool(args.apps),
                           mac=args.mac, mac_console=args.mac_console, temporary=args.temporary)
