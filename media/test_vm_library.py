@@ -392,6 +392,31 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("--state")+1], str(ready))
             self.assertNotIn("--prepare", cmd)
 
+    def test_local_recovery_keeps_original_disk_identity_and_dvd(self):
+        build = self.register()
+        flags = dict(handoff=True, preload=True, intel_recovery="f"*64)
+        source = lib.Build(str(self.path), "f"*64, build.dvd, None, "e"*64)
+        record = self.root / (source.iso + ".intel.json")
+        lib.setup_state._write(record, json.dumps(vars(source)).encode())
+        with patch.dict(os.environ, OSWIZ_HANDOFF_SHA256="4"*64):
+            with self.assertRaisesRegex(ValueError, "prepared"):
+                lib.preview_command(self.root, self.key, **flags)
+            state = lib.preview_state(self.root, build, "d"*64)
+            lib.setup_state._mkdir(state)
+            lib.setup_state._write(state / "state.json", b"fixture")
+            cmd = lib.preview_command(self.root, self.key, **flags)
+            for key, pin in (("state", str(state)), ("install-sha256", self.key),
+                             ("recovery-sha256", source.iso), ("intel-sha256", source.intel),
+                             ("dvd-sha256", build.dvd), ("iso-sha256", "4"*64)):
+                self.assertEqual(cmd[cmd.index("--" + key)+1], pin)
+            for extra in (dict(mac=True), dict(handoff=False, fast=True), dict(intel_recovery=self.key)):
+                with self.assertRaises(ValueError):
+                    lib.preview_command(self.root, self.key, **(flags | extra))
+            different = lib.Build(str(self.path), source.iso, "1"*64, None, source.intel)
+            with patch.object(lib, "read", side_effect=[build, different]), self.assertRaisesRegex(
+                    ValueError, "same Tiny11"):
+                lib.preview_command(self.root, self.key, **flags)
+
     def test_fast_cli_optional_mac_and_prepared_disk(self):
         self.register()
         argv = ["vm_library.py", "--library", str(self.root), "--preview-apps", self.key, "--fast"]

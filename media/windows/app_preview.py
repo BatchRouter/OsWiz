@@ -44,7 +44,14 @@ def arguments(argv=None):
     for option in ("source", "helper", "driver"):
         parser.add_argument("--" + option, type=Path)
     parser.add_argument("--helper-sha256")
+    parser.add_argument("--recovery-iso", type=Path)
+    parser.add_argument("--recovery-sha256")
+    parser.add_argument("--intel-sha256")
     args = parser.parse_args(argv)
+    recovery = (args.recovery_iso, args.recovery_sha256, args.intel_sha256)
+    if any(v is not None for v in recovery) and (
+            not all(recovery) or not args.handoff or args.prepare or args.mac_apps):
+        parser.error("Local recovery needs a pinned ISO and Intel image with an existing handoff preview")
     accelerated = args.fast or args.handoff
     if args.preload and (not accelerated or args.on_demand or args.prepare or args.prepare_warm):
         parser.error("--preload needs an existing accelerated preview without --on-demand")
@@ -189,7 +196,11 @@ def launch(args, *, button_link=None):
         tools=args.tools, tools_sha256=args.tools_sha256, display="gtk",
         temporary=True, inside_oswiz=True, mac_apps=args.mac_apps, mac_console=False,
         fast=args.fast, handoff=args.handoff)
-    if args.on_demand or args.preload:
+    if args.recovery_iso is not None:
+        recovery = SimpleNamespace(iso=args.recovery_iso, iso_sha256=args.recovery_sha256,
+                                   intel_sha256=args.intel_sha256)
+        installed_apps.run(session, preview=True, demand=Demand(args), recovery=recovery)
+    elif args.on_demand or args.preload:
         installed_apps.run(session, preview=True, button_link=button_link, demand=Demand(args))
     else:
         installed_apps.run(session, preview=True, button_link=button_link)

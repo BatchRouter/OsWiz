@@ -208,8 +208,11 @@ def preview_state(root, build, tools):
 
 
 def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=False,
-                    prepare_warm=False, auto_warm=False, preload=False, handoff=False):
+                    prepare_warm=False, auto_warm=False, preload=False, handoff=False,
+                    intel_recovery=None):
     accelerated = fast or handoff
+    if intel_recovery is not None and (not handoff or mac or prepare_warm):
+        raise ValueError("Local recovery requires the handoff desktop without an external Mac feed")
     if fast and handoff:
         raise ValueError("Choose one preview desktop")
     if preload and (not accelerated or on_demand or prepare_warm):
@@ -254,13 +257,21 @@ def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=F
         args.append("--prepare-warm")
     if mac:
         args += ["--mac-apps", "--inside-oswiz"]
+    if intel_recovery is not None:
+        # A second build can provide recovery, never a different Windows
+        # installation or an alternate enrollment for the existing disk.
+        source = read(root, intel_recovery)
+        if not source.intel or source.dvd != build.dvd:
+            raise ValueError("Select an Intel recovery build with the same Tiny11 DVD")
+        args += ["--recovery-iso", preview_source(source), "--recovery-sha256", source.iso,
+                 "--intel-sha256", source.intel]
     if os.path.lexists(state):
         setup_state._check(state, directory=True)
         marker = state / "state.json"
         if not os.path.lexists(marker):
             raise ValueError("Incomplete preview directory. The launcher will not overwrite it.")
         setup_state._check(marker, marker.lstat().st_size)
-    elif warm or prepare_warm or preload:
+    elif warm or prepare_warm or preload or intel_recovery is not None:
         raise ValueError("The chosen preview disk has not been prepared")
     else:
         driver = advanced / "Deployment"
@@ -613,6 +624,8 @@ def main():
                           help="Copy a lab disk and run a private offline VM to the first Windows Setup restart")
     parser.add_argument("--iso-sha256")
     feed = parser.add_mutually_exclusive_group()
+    feed.add_argument("--intel-recovery", metavar="BUILD_SHA256",
+                      help="Show local Sierra startup beside prepared Windows apps with --handoff")
     feed.add_argument("--mac", action="store_true", help="Read a restore preview with --boot or selected Mac windows with --apps or --preview-apps")
     feed.add_argument("--mac-console", action="store_true", help="Read a view-only QEMU P6 display pipe with --apps")
     args = parser.parse_args()
@@ -621,6 +634,8 @@ def main():
             raise ValueError("Select --library and provide --iso-sha256 only with --register")
         if args.on_demand and not args.preview_apps:
             raise ValueError("--on-demand requires --preview-apps")
+        if args.intel_recovery is not None and not args.preview_apps:
+            raise ValueError("--intel-recovery requires --preview-apps")
         accelerated = args.fast or args.handoff
         if args.preload and not (args.preview_apps and accelerated):
             raise ValueError("--preload requires --preview-apps with --fast or --handoff")
@@ -649,7 +664,7 @@ def main():
             sys.exit(subprocess.call(preview_command(args.library, args.preview_apps, mac=args.mac,
                                                      on_demand=args.on_demand, fast=args.fast, warm=args.warm,
                                                      prepare_warm=args.prepare_warm, preload=args.preload,
-                                                     handoff=args.handoff)))
+                                                     handoff=args.handoff, intel_recovery=args.intel_recovery)))
         else:
             cmd = command(args.library, args.boot or args.apps, apps=bool(args.apps),
                           mac=args.mac, mac_console=args.mac_console, temporary=args.temporary)

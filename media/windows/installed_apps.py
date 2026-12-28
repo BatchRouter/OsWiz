@@ -331,7 +331,7 @@ def authorized_buttons(args):
     return control.attach(sys.stdin.buffer)
 
 
-def run(args, *, preview=False, button_link=None, demand=None):
+def run(args, *, preview=False, button_link=None, demand=None, recovery=None):
     if sys.platform != "win32":
         raise ValueError("Use a Windows WHPX host")
     console = getattr(args, "mac_console", False)
@@ -341,6 +341,8 @@ def run(args, *, preview=False, button_link=None, demand=None):
     fast = getattr(args, "fast", False) is True
     handoff = getattr(args, "handoff", False) is True
     accelerated = fast or handoff
+    if recovery is not None and (not preview or not handoff or mac_enabled or button_link is not None):
+        raise ValueError("Local recovery requires an isolated handoff preview without a Mac feed")
     if accelerated and (demand is None or console or (fast and handoff)):
         raise ValueError("The fast desktop requires a preview panel without a Mac console")
     if preview and (not args.temporary or not args.inside_oswiz or console or
@@ -392,7 +394,12 @@ def run(args, *, preview=False, button_link=None, demand=None):
             inside = getattr(args, "inside_oswiz", False)
             if handoff:
                 import direct_desktop
-                runtime = direct_desktop.process(qemu, cd, folder, serial, mac_apps=mac_enabled)
+                if recovery is not None:
+                    import intel_preview
+                    cd, intel, volume = session.enter_context(
+                        intel_preview.recovery_source(cd, recovery, args.dvd_sha256))
+                runtime = direct_desktop.process(qemu, cd, folder, serial,
+                                                 mac_apps=mac_enabled or recovery is not None)
             elif fast:
                 import fast_desktop
                 runtime = fast_desktop.process(cd.path, args.iso_sha256, mac_apps=mac_enabled)
@@ -423,7 +430,11 @@ def run(args, *, preview=False, button_link=None, demand=None):
                 else:
                     source, buttons = mac_source(mac_enabled, console=console), None
                 channel = {"app_channel": desktop.mac} if accelerated and mac_enabled else {}
-                with mac_view(desktop, folder, source, console=console, buttons=buttons, **channel):
+                if recovery is not None:
+                    view = intel_preview.app_console(qemu, cd, folder, flash, desktop, intel, volume)
+                else:
+                    view = mac_view(desktop, folder, source, console=console, buttons=buttons, **channel)
+                with view:
                     if demand is not None and not demand.start():
                         return setup_host.wait_shell(desktop)
                     with ExitStack() as guest:

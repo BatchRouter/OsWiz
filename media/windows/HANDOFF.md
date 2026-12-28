@@ -14,7 +14,7 @@ The preview uses a temporary offline Windows Audit Mode Administrator session. U
 
 | Mode | Linux display | Windows panel | App surfaces | Fourth port |
 | --- | --- | --- | --- | --- |
-| Windows preview | Yes | Yes | Yes | Optional approved Mac stream |
+| Windows preview | Yes | Yes | Yes | Optional approved Mac stream or a read-only Sierra console |
 | Installer or dual optical test | Yes | Yes | No | Unused |
 | Single Intel EFI test | Yes | No | No | Read-only EFI display |
 
@@ -47,6 +47,22 @@ python -B media/vm_library.py --preview-apps BUILD_DIGEST --handoff --preload --
 ```
 
 The second command requires an existing prepared copy keyed by the exact build and tools hashes. The picker can reuse it automatically. Preloading never prepares a new disk.
+
+## View Sierra startup beside Windows apps
+
+Use the digest of the registered build that prepared the Windows preview for `BUILD_DIGEST`. For `RECOVERY_DIGEST`, use the digest of the entire [combined Sierra ISO](../macos/RECOVERY.md). These can be the same build. Both must contain the same Tiny11 DVD. The recovery build must also contain the exact handoff desktop from the kit.
+
+```powershell
+python -B media/vm_library.py --preview-apps BUILD_DIGEST --handoff --preload --warm --intel-recovery RECOVERY_DIGEST
+```
+
+The launcher verifies both CDs, the embedded Intel disc and the Sierra volume. It boots KernelWiz from the combined ISO. Windows uses a temporary overlay on the original prepared disk. The launcher checks its original enrollment and tools even when the recovery ISO comes from another build. To defer the Windows boot, replace `--preload` with `--on-demand`. Omit `--warm` if the existing preview disk has never booted Windows Setup.
+
+The **Intel EFI** window shows the live, read-only display of a separate diskless VM using software CPU emulation. Bring it forward from the taskbar if another app covers it. This mode takes the fourth port, so it cannot accept an external Mac feed or relay input. Sierra has reached text-mode restore startup. Graphical Recovery and Mac applications remain unverified.
+
+Choose **Shut down Windows** in the Windows panel. The desktop and Sierra can stay open. Closing the viewer ends the session.
+
+## Build a combined installer
 
 For a new private installer, enable the Windows native Tiny11 builder with `OSWIZ_NATIVE_PACK=1` and `OSWIZ_OPTICAL_LAYOUT=python`. Pass the handoff CD and its pin explicitly.
 

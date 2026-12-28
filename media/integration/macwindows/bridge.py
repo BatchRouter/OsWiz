@@ -117,8 +117,10 @@ def settle(session, stage, evidence):
             raise TimeoutError(f"Guest frame {label} did not settle, detected colors {observed}")
 
 
-def wait_for(session, marker, seconds):
+def wait_for(session, marker, seconds, *, cancel=None):
     def ready(text):
+        if cancel is not None and cancel.is_set():
+            raise EOFError("Window stream stopped")
         if "KWL_MAC_VIEWER_FAILED" in text or "KWL_MAC_VIEWER_UNAVAILABLE" in text:
             raise RuntimeError("The guest WZM1 viewer is unavailable or stopped")
         return marker in text.splitlines()

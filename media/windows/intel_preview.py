@@ -1,14 +1,16 @@
 """Diskless Intel EFI disc test in ShellWiz, optionally alongside Tiny11 Setup."""
 import argparse
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import zlib
@@ -52,6 +54,24 @@ def recovery_volume(cd, intel):
     if part is not None:
         return Extent(intel.start + part.start, part.length)
     return None
+
+
+@contextmanager
+def recovery_source(base, recovery, dvd_sha256):
+    """Keep the combined CD open for the entire desktop and optical guest session."""
+    pins = SimpleNamespace(iso_sha256=recovery.iso_sha256, intel_sha256=recovery.intel_sha256,
+                           dvd_sha256=dvd_sha256)
+    with whpx.Disc(recovery.iso) as cd:
+        intel, _ = media(cd, pins)
+        if (base.meta.get("desktop_mode") != "kernelwiz-handoff-v1"
+                or cd.meta.get("desktop_mode") != base.meta["desktop_mode"]
+                or any(cd.meta["files"].get(key) != value for key, value in base.meta["files"].items())):
+            raise ValueError("Recovery build must contain the same pinned handoff desktop")
+        volume = recovery_volume(cd, intel)
+        if volume is None:
+            raise ValueError("Expected the verified Sierra recovery volume")
+        yield cd, intel, volume
+        cd.unchanged()
 
 
 def disc_command(qemu, outer, region, *, compact=False, recovery=None):
@@ -126,7 +146,8 @@ def png(width, height, pixels):
 
 class Display:
     """One bounded frame in flight. Forward pixels only, never QMP input."""
-    def __init__(self, desktop, intel, channel, path):
+    def __init__(self, desktop, intel, channel, path, *, cancel=None):
+        self.cancel = cancel
         self.desktop, self.intel, self.channel = desktop, intel, channel
         self.path, self.waiting = path, False
         self.sequence, self.deadline, self.last = 0, 0, None
@@ -166,8 +187,51 @@ class Display:
         packet = bridge.HEADER.pack(magic, pid, 1, self.sequence, x, y, w, h, 0, 0, w, h, op)
         self.channel.sendall(packet + pixels)
         bridge.wait_for(self.desktop, f"KWL_MAC_WINDOW pid={pid} id=1 seq={self.sequence} op={op} "
-                        f"x={x} y={y} width={w} height={h}", 120)
+                        f"x={x} y={y} width={w} height={h}", 120, cancel=self.cancel)
         self.last = frame
+
+
+@contextmanager
+def app_console(qemu, cd, folder, flash, desktop, intel, volume):
+    """Give the diskless recovery VM its own read-only window beside Windows apps."""
+    stopping = threading.Event()
+    errors = []
+    with guest(qemu, cd, folder / "intel", flash, "Sierra recovery", intel, recovery=volume) as vm:
+        channel = desktop.mac
+        channel.settimeout(30)
+        display = Display(desktop, vm, channel, folder / "intel.ppm", cancel=stopping)
+
+        def forward():
+            try:
+                while not stopping.is_set() and not desktop.closed.is_set():
+                    display.tick()
+                    stopping.wait(.2)
+            except (OSError, EOFError, ValueError, RuntimeError) as error:
+                if not stopping.is_set() and not desktop.closed.is_set():
+                    errors.append(error)
+                    print("Sierra display stopped. Windows can still shut down normally.",
+                          file=sys.stderr, flush=True)
+            finally:
+                with suppress(OSError):
+                    channel.shutdown(socket.SHUT_RDWR)
+
+        worker = threading.Thread(target=forward, name="Sierra display", daemon=True)
+        worker.start()
+        try:
+            yield
+        finally:
+            stopping.set()
+            with suppress(OSError):
+                channel.shutdown(socket.SHUT_RDWR)
+            worker.join(2)
+            # A stalled QMP screendump can block the reader. Reap only our
+            # diskless child before disposing of the temporary capture.
+            if worker.is_alive() and vm.vm.poll() is None:
+                with suppress(OSError):
+                    vm.vm.terminate()
+                worker.join(3)
+    if errors:
+        raise RuntimeError("The Sierra recovery display failed") from errors[0]
 
 
 def show_both(qemu, cd, folder, flash, region, desktop, intel, *, recovery=None, panel=None):

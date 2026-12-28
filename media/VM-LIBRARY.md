@@ -22,6 +22,11 @@ pinned handoff CD and a separate, temporary Windows session. Choosing WSL2
 turns this option off. Clearing both restores the nested desktop. The boot
 mode of a new combined installer comes from its own verified base CD.
 
+To keep a [live Sierra console beside individual Windows apps](windows/HANDOFF.md#view-sierra-startup-beside-windows-apps),
+use the handoff command with `--intel-recovery` and the registered combined
+ISO digest. This requires an existing offline Windows preview with a matching
+Tiny11 DVD. The Intel VM has no installation disk or network.
+
 To open the build picker directly with the kit environment set, run
 `python -B media/vm_library.py --picker`. In a kit with
 `OSWIZ_FAST_PREVIEW=1`, **Use WSL2 GPU for previews** switches the

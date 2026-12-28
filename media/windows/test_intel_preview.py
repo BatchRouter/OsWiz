@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -30,6 +31,44 @@ class IntelTests(unittest.TestCase):
             self.assertEqual(filename, str(self.path))
             self.path.write_bytes(self.payload)
         self.guest.request.side_effect = dump
+
+    def test_recovery_requires_matching_verified_desktop_and_nested_volume(self):
+        opts = SimpleNamespace(iso=self.path, iso_sha256="b"*64, intel_sha256="e"*64)
+        base = SimpleNamespace(meta=dict(desktop_mode="kernelwiz-handoff-v1", files={"boot/guest.bin": 1}))
+        cd = Mock(meta=dict(desktop_mode="kernelwiz-handoff-v1", files={"boot/guest.bin": 2}))
+        with patch.object(lab.whpx, "Disc", side_effect=lambda path: nullcontext(cd)), \
+                patch.object(lab, "media", return_value=("efi", "windows")) as media, \
+                patch.object(lab, "recovery_volume", return_value=None) as volume:
+            with self.assertRaisesRegex(ValueError, "same pinned"), lab.recovery_source(base, opts, "d"*64):
+                self.fail()
+            volume.assert_not_called()
+            cd.meta["files"]["boot/guest.bin"] = 1
+            with self.assertRaisesRegex(ValueError, "Sierra"), lab.recovery_source(base, opts, "d"*64):
+                self.fail()
+            volume.return_value = "hfs"
+            with lab.recovery_source(base, opts, "d"*64) as parts:
+                self.assertEqual(parts, (cd, "efi", "hfs"))
+                self.assertEqual(media.call_args.args[1].dvd_sha256, "d"*64)
+            cd.unchanged.assert_called_once()
+
+    def test_recovery_worker_stops_during_missing_receipt(self):
+        sent = threading.Event()
+        self.desktop.closed = threading.Event()
+        self.desktop.mac.sendall.side_effect = lambda data: sent.set()
+        self.guest.request.side_effect = lambda cmd, filename: Path(filename).write_bytes(IMAGE)
+
+        def wait(predicate, seconds):
+            while not predicate(""):
+                threading.Event().wait(.01)
+        self.desktop.wait.side_effect = wait
+        with patch.object(lab, "guest", return_value=nullcontext(self.guest)):
+            with lab.app_console("qemu", Mock(), self.root, b"flash", self.desktop, "efi", "hfs"):
+                self.assertTrue(sent.wait(2))
+                packet = self.desktop.mac.sendall.call_args.args[0]
+                self.assertEqual(packet[:4], b"WZE1")
+        self.guest.vm.terminate.assert_not_called()
+        self.desktop.stop.assert_not_called()
+        self.assertFalse((self.root / "intel.ppm").exists())
 
     def test_disc_mapping(self):
         for compact in (True, False):

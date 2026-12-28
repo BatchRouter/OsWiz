@@ -67,6 +67,24 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(b.recv(5), b"OWS1\x9f" if preload else b"OWS1\x9c" if args.prepare else b"OWS1\x9d")
         return demand, b
 
+    def test_recovery_requires_all_pins_and_a_separate_channel(self):
+        opts = ["--recovery-iso", "combined.iso", "--recovery-sha256", "5"*64, "--intel-sha256", "6"*64]
+        with patch.object(preview.sys, "stderr", io.StringIO()):
+            for other in (["--handoff", "--preload"] + opts[:-2], ["--fast", "--preload"] + opts,
+                          ["--handoff", "--on-demand"] + opts + self.install,
+                          ["--handoff", "--preload", "--mac-apps", "--inside-oswiz"] + opts):
+                with self.assertRaises(SystemExit):
+                    preview.arguments(self.argv + other)
+        for mode in ("--on-demand", "--preload"):
+            preview.run(preview.arguments(self.argv + ["--handoff", mode] + opts))
+            session = self.launch.call_args.args[0]
+            self.assertTrue(session.temporary and session.handoff and not session.mac_apps)
+            self.assertEqual(session.install_sha256, "b"*64)
+            source = self.launch.call_args.kwargs["recovery"]
+            self.assertEqual(source.iso, Path("combined.iso"))
+            self.assertEqual(source.iso_sha256, "5"*64)
+            self.assertEqual(source.intel_sha256, "6"*64)
+
     def test_preload_resumes_one_offline_preview_only(self):
         with patch.object(preview, "prepare") as prepare:
             panel, guest = self.idle(["--fast"], preload=True)

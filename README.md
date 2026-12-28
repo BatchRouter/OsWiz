@@ -14,9 +14,14 @@ The [Windows boot tests](docs/efi-reader.md) run the DVD bootstrap in slot two, 
 
 The [per-window Mac display test](media/integration/macwindows/BRIDGE.md) replayed two synthetic windows on the real ShellWiz desktop. A Mac running the [capture provider](media/macos/windows/README.md) and a trusted connection are still required to test live app windows.
 
-The [Intel EFI disc test](media/macos/INTEL.md) booted Tiny11 Setup and a
-small x64 firmware application from the same combined ISO. SetupWiz displayed
-both guests at once. A macOS boot remains unverified.
+The [Intel EFI disc test](media/macos/INTEL.md) showed Tiny11 Setup and
+[Sierra restore startup](media/macos/RECOVERY.md) together in SetupWiz.
+The [Windows app preview with Sierra](media/windows/HANDOFF.md#view-sierra-startup-beside-windows-apps)
+also displayed Linux FileWiz, interactive Windows Notepad and a live read-only
+Sierra console together in ShellWiz. This uses a prepared Tiny11 test disk
+and a separate diskless Intel guest with software CPU emulation. Sierra has
+reached text-mode system services. Graphical Recovery, a Mac desktop and
+individual Mac apps remain unverified.
 
 [KernelWiz monitor lab](docs/monitor-lab.md) boots Linux inside a disposable KernelWiz VM using QEMU software virtualization. The [storage prototype](docs/storage-design.md) projects one folder into a read-only FAT16 volume and tests NTFS and ext4 image files. Windows Setup runs separately in QEMU.
 
