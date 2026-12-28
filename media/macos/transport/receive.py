@@ -7,10 +7,14 @@ import stat
 import subprocess
 import sys
 
-from handoff import READY, endpoint
+if __package__:
+    from .handoff import READY, endpoint
+else:
+    from handoff import READY, endpoint
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from integration.macwindows.bridge import HEADER, records
+from macos import linked_viewer
 
 
 def command(alias):
@@ -51,23 +55,16 @@ def receive(alias, session, output):
     endpoint(session)
     if not stat.S_ISFIFO(os.fstat(output).st_mode):
         raise ValueError("Pipe stdout directly into the OsWiz launcher's binary stdin.")
-    if os.name == "nt":
-        import msvcrt
-        msvcrt.setmode(output, os.O_BINARY)
     with subprocess.Popen(command(alias), stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
-        try:
-            child.stdin.write(session.encode("ascii") + b"\n")
-            child.stdin.close()
-            transfer(child.stdout, output)
-            if child.wait(timeout=10):
-                raise ConnectionError("SSH or the Mac helper reported a failed session.")
-        finally:
-            if child.poll() is None:
-                child.terminate()
-                try:
-                    child.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    child.kill()
+        linked_viewer.forward(child, session, output, transfer)
+
+
+def start_viewer(argv, alias, session):
+    """Show only approved app windows from a Mac already running its guest."""
+    endpoint(session)
+    if "--mac-apps" not in argv or "--inside-oswiz" not in argv:
+        raise ValueError("Choose the ShellWiz app session to view Mac apps.")
+    return linked_viewer.start(argv, command(alias), session, transfer)
 
 
 def main():

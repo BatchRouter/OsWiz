@@ -1,7 +1,9 @@
 # Publish selected Mac windows
 
 Run this provider **inside the companion macOS guest**. The guest
-needs macOS 14.2+ on Apple silicon. This is separate from Screen Sharing.
+needs macOS 14.2+. The build targets the native Intel or Apple silicon
+architecture. The Intel build uses an explicit pipe inside macOS.
+The host VM launcher and VirtIO link still require Apple silicon.
 The existing VNC route still displays an entire desktop. Ordinary `capture`
 is read-only. The opt-in button mode below accepts a narrow set of requests.
 There is no clipboard, file recorder, listener or IP client. Binary
@@ -21,14 +23,14 @@ bash media/macos/windows/test.sh --fixture "$lab/windows.wzm"
 Omit `--fixture` for in-memory checks only. The optional new file contains
 two synthetic colored surfaces. It exercises keyframes, rectangular damage,
 movement, resizing and independent closure. The tests do not list or
-capture any real window or request access. On an arm64 Mac they also
+capture any real window or request access. On a Mac they also
 compile and sign the provider and sample without launching them.
 
 The [Linux X11 viewer](../../integration/macwindows/README.md) can replay
 that fixture. Use its test script to run on a private Xvfb display. The
 Swift 6.0.3 Linux tests passed in WSL2. The viewer also replayed the Swift
 fixture on Xvfb. The macOS sources passed Swift frontend parsing for
-arm64 macOS 14.2. The [guest bridge test](../../integration/macwindows/BRIDGE.md)
+arm64 and x86-64 macOS 14.2. The [guest bridge test](../../integration/macwindows/BRIDGE.md)
 also replayed all seven synthetic records in a diskless KernelWiz VM running
 ShellWiz. SDK compilation, permission handling and actual Mac window
 pixels remain unverified.
@@ -36,7 +38,7 @@ pixels remain unverified.
 ## Manual test on a Mac guest
 
 Use a regular test account with no private data visible. Build from the
-checkout on a trusted Apple silicon Mac with the macOS 14.2+ SDK and
+checkout inside the intended Mac with the macOS 14.2+ SDK and
 Command Line Tools. Choose a fresh private output path. If building on
 the host, transfer both locally signed products to the guest with your
 trusted transfer method and set `bin` to that directory inside the guest.

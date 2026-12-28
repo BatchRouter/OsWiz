@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 
 import installed_apps
 import prepare
@@ -154,7 +155,7 @@ def check_swift_windows(desktop, folder, output, source):
     print("Verified synthetic Swift frames alongside live setup editors.", flush=True)
 
 
-def exercise(desktop, windows, folder, output, linux, provider, multi=False, swift=None):
+def exercise(desktop, windows, folder, output, linux, provider, multi=False, swift=None, panel=None):
     failures = []
 
     def relay():
@@ -189,9 +190,20 @@ def exercise(desktop, windows, folder, output, linux, provider, multi=False, swi
     worker = threading.Thread(target=relay, daemon=True)
     worker.start()
     try:
+        if panel:
+            windows.request("cont")
+            panel.report(3, "Testing the Windows Setup app connection")
+            args = SimpleNamespace(control=False, resume=False, check_profile=False,
+                                   evidence=None, inside_oswiz=True)
+            setup_host.watch(args, panel, desktop, windows, folder, None, saved=False, check_app_panel=True)
+            transcript = desktop.transcript()
+            if not all(token in transcript for token in (
+                    "KWL_WINDOWS_SESSION", "KWL_SETUP_VIDEO", "KWL_WINDOWS_MINIMIZE")):
+                raise RuntimeError("The Windows session did not display and minimize")
+            print("Verified Windows display and automatic minimization in ShellWiz.", flush=True)
         indexes = {1, 2} if multi else {1}
         desktop.wait(lambda s: alive() and indexes <= frames(s).keys(), 180)
-        time.sleep(4)
+        time.sleep(12 if panel else 4)
         screenshot(desktop, output / "Before.png")
         if multi:
             for i, line in ((1, "setup notes"), (2, "driver test")):
@@ -202,6 +214,8 @@ def exercise(desktop, windows, folder, output, linux, provider, multi=False, swi
                     raise RuntimeError("Input changed the wrong editor")
                 print(f"Verified independent input in window {i}.", flush=True)
         else:
+            if panel:
+                focus(desktop, 1)
             type_line(1, "oswiz setup")
         verify_views(desktop, windows, folder, output, multi)
         if swift is not None:
@@ -268,22 +282,33 @@ def run(args):
         (folder / "vars.fd").write_bytes(flash[:split])
         (folder / "diagnostic.img").write_bytes(answer_usb(args.multi))
         serial = folder / "desktop.log"
-        desk_cmd = installed_apps.desktop_command(qemu, cd.path, "none", mac_apps=swift is not None)
+        inside = args.inside_oswiz
+        desk_cmd = installed_apps.desktop_command(qemu, cd.path, "none", mac_apps=swift is not None,
+                                                  inside_oswiz=inside)
         win_cmd = setup_command(qemu, cd.path, region.start, region.length, tools)
+        if inside:
+            win_cmd += ["-S"]
         with ExitStack() as stack:
             desktop, _ = stack.enter_context(whpx.process(desk_cmd, folder, serial, "desktop"))
             windows, _ = stack.enter_context(whpx.process(win_cmd, folder, serial, "setup diagnostic"))
             try:
                 provider = stack.enter_context(setup_host.cable(folder / "provider.sock"))
-                for _ in range(12):
-                    time.sleep(1)
-                    windows.request("send-key", keys=[{"type": "qcode", "data": "f9"}])
-                text = desktop.wait(lambda s: "KWL_CONSOLE_OPEN windows" in s and
-                                    "KWL_SURFACE_STARTED" in s, 430)
+                markers = ["KWL_CONSOLE_OPEN windows", "KWL_SURFACE_STARTED"]
+                if inside:
+                    markers += ["KWL_CONSOLE_OPEN surfaces", "KWL_SETUP_LAUNCHED"]
+                else:
+                    for _ in range(12):
+                        time.sleep(1)
+                        windows.request("send-key", keys=[{"type": "qcode", "data": "f9"}])
+                text = desktop.wait(lambda s: all(m in s for m in markers), 430)
                 whpx.boot.verify(text.splitlines())
                 cd.unchanged()
                 linux = stack.enter_context(setup_host.cable(folder / "windows.sock"))
-                exercise(desktop, windows, folder, output, linux, provider, args.multi, swift)
+                panel = None
+                if inside:
+                    panel = installed_apps.open_panel(linux, desktop)
+                    linux = stack.enter_context(setup_host.cable(folder / "surfaces.sock"))
+                exercise(desktop, windows, folder, output, linux, provider, args.multi, swift, panel)
             except Exception:
                 for vm, name in ((desktop, "desktop"), (windows, "setup")):
                     if vm.vm.poll() is None:
@@ -301,6 +326,8 @@ if __name__ == "__main__":
     for name in ("iso", "dvd", "tools"):
         parser.add_argument("--" + name + "-sha256", required=True)
     parser.add_argument("--multi", action="store_true", help="Verify two separate setup editors")
+    parser.add_argument("--inside-oswiz", action="store_true",
+                        help="Check the separate controls panel, video and automatic minimization")
     parser.add_argument("--swift-fixture", type=Path,
                         help="Add pinned synthetic Mac window records alongside the two editors")
     run(parser.parse_args())

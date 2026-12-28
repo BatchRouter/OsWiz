@@ -8,13 +8,27 @@ use core::{
 
 const N: usize = 128;
 const PAGE: usize = 4096;
-// Dedicated identity-mapped DMA area. The video shadow ends below 404 MiB.
+// The display shadow ends at or below 404 MiB. Keep every queue below
+// the second firmware guest at 416 MiB, even when it is not in use.
+const SURFACES_RX: usize = 404 * M;
 const WINDOWS_RX: usize = 408 * M;
 const MAC_RX: usize = 412 * M;
 const MAC_SLOT: u32 = 11;
 const WINDOWS_APPS: u32 = 12;
 const MAC_APPS: u32 = 13;
-const _: () = assert!((N + 2) * PAGE < 2 * M && MAC_RX + 4 * M <= RAM);
+const SURFACES_SLOT: u32 = 14;
+const _: () = assert!(
+    (N + 2) * PAGE < 2 * M
+        && SURFACES_RX + 4 * M <= WINDOWS_RX
+        && WINDOWS_RX + 4 * M <= MAC_RX
+        && MAC_RX + 4 * M <= 416 * M
+        && 416 * M <= RAM
+);
+pub(super) enum Channel {
+    Windows,
+    Mac,
+    Surfaces,
+}
 const BUF: usize = PAGE - 4;
 const AVAIL: usize = 16 * N;
 const USED: usize = PAGE;
@@ -51,20 +65,37 @@ fn offer(q: usize, id: usize, len: usize, head: u16) {
         ptr::write_volatile(d as *mut u64, (q + (2 + id) * PAGE) as u64);
         ptr::write_volatile((d + 8) as *mut u32, len as u32);
     }
-    write16(d + 12, if q == WINDOWS_RX || q == MAC_RX { 2 } else { 0 });
+    write16(
+        d + 12,
+        if matches!(q, WINDOWS_RX | MAC_RX | SURFACES_RX) {
+            2
+        } else {
+            0
+        },
+    );
     write16(q + AVAIL + 4 + 2 * (head as usize % N), id as u16);
     fence(Ordering::Release);
     write16(q + AVAIL + 2, head.wrapping_add(1));
 }
 
 impl Console {
-    pub(super) fn find(mac: bool) -> Option<Self> {
+    pub(super) fn find(channel: Channel) -> Option<Self> {
         use crate::devices::pci;
-        // Slots 10/11 carry desktop RFB and 12/13 carry individual windows.
+        // Slot 14 carries separate Windows app frames alongside SetupWiz.
         // Preserve the auto-assigned Windows console on legacy launchers.
-        let slot = (0..32)
-            .find(|&s| matches!(s, MAC_SLOT | MAC_APPS) == mac && pci(s, 0) == 0x1003_1af4)?;
-        let rx = if mac { MAC_RX } else { WINDOWS_RX };
+        let slot = (0..32).find(|&s| {
+            let selected = match channel {
+                Channel::Windows => !matches!(s, MAC_SLOT | MAC_APPS | SURFACES_SLOT),
+                Channel::Mac => matches!(s, MAC_SLOT | MAC_APPS),
+                Channel::Surfaces => s == SURFACES_SLOT,
+            };
+            selected && pci(s, 0) == 0x1003_1af4
+        })?;
+        let rx = match channel {
+            Channel::Windows => WINDOWS_RX,
+            Channel::Mac => MAC_RX,
+            Channel::Surfaces => SURFACES_RX,
+        };
         let tx = rx + 2 * M;
         let bar = pci(slot, 0x10);
         if bar & 1 == 0 || !(0x1001..0xffe0).contains(&bar) {
@@ -103,7 +134,7 @@ impl Console {
         notify(base, 0);
         line!("KW_CONSOLE_READY port=0 slot={slot} rx={rx:#x}");
         Some(Self {
-            profile: if matches!(slot, WINDOWS_APPS | MAC_APPS) {
+            profile: if matches!(slot, WINDOWS_APPS | MAC_APPS | SURFACES_SLOT) {
                 2
             } else {
                 1

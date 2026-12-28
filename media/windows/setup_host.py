@@ -226,13 +226,18 @@ def request_frame(windows, frame):
     return True
 
 
-def watch(args, monitor, desktop, windows, folder, feed, saved, *, first_boot=False, deployment=None):
+def watch(args, monitor, desktop, windows, folder, feed, saved, *, first_boot=False, deployment=None,
+          check_app_panel=False):
+    if check_app_panel and (saved or args.resume or args.control or deployment or first_boot):
+        raise ValueError("The panel check requires a diskless, read-only setup diagnostic")
     pipe = monitor.stream
     frame = folder / "frame.png"
     start = time.monotonic()
     key_at = start + 1
     capture_at = start + 1
     waiting = confirmed = tab_sent = False
+    app_session = getattr(args, "inside_oswiz", False)
+    apps_ready = False
     last = None
     controls = Controls(allowed=args.control, navigation_test=args.check_profile)
     # A final PE frame can still be in flight across the VM restart.
@@ -247,8 +252,19 @@ def watch(args, monitor, desktop, windows, folder, feed, saved, *, first_boot=Fa
             raise ValueError("First boot checks require an offline disposable overlay")
         samples = [30, 75, 120, 180, 240, 300, 360, 420, 480]
     while desktop.vm.poll() is None and windows.vm.poll() is None:
-        if "KWL_SETUP_EXIT" in desktop.transcript():
+        transcript = desktop.transcript()
+        if "KWL_SETUP_EXIT" in transcript:
             return
+        # A connected provider alone does not mean a window exists. Wait for
+        # the Linux renderer to paint one before yielding keyboard focus.
+        if app_session and confirmed and not apps_ready and "KWL_SURFACE_FRAME id=1 " in transcript:
+            monitor.send(b"W", b"")
+            apps_ready = True
+        if check_app_panel:
+            if apps_ready and "KWL_WINDOWS_MINIMIZE" in transcript:
+                return
+            if time.monotonic() - start > 240:
+                raise TimeoutError("Waiting for the in-guest Windows session to minimize")
         now = time.monotonic()
         if feed:
             feed.flush(monitor)
@@ -296,7 +312,7 @@ def watch(args, monitor, desktop, windows, folder, feed, saved, *, first_boot=Fa
             windows.request("send-key", keys=[{"type": "qcode", "data": "f9"}])
             key_at = now + 1
         if now >= capture_at:
-            capture_at = now + (0.25 if controls.engaged else 1)
+            capture_at = now + (0.25 if controls.engaged else 4 if apps_ready else 1)
             if not waiting:
                 if not request_frame(windows, frame):
                     break

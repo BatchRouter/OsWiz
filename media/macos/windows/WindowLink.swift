@@ -38,6 +38,7 @@ enum WindowLink {
 
     #if os(macOS)
     func connectHost() throws -> FileHandle {
+        #if arch(arm64)
         let fd = socket(AF_VSOCK, SOCK_STREAM, 0)
         guard fd >= 0 else { throw LinkFailure("Guest VirtIO sockets unavailable.") }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -49,6 +50,9 @@ enum WindowLink {
         }
         try verifyGreeting(fd)
         return file
+        #else
+        throw LinkFailure("The Intel provider requires a local capture pipe. Use capture in the guest.")
+        #endif
     }
     #endif
 }

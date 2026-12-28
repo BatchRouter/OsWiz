@@ -89,8 +89,22 @@ impl Setup {
                 ui.horizontal(|ui| {
                     mark(ui);
                     ui.label(text("OsWiz", 20., INK).strong());
-                    ui.label(text("Setup", 20., SUB));
+                    ui.label(text(
+                        if self.app_session {
+                            "Windows apps"
+                        } else {
+                            "Setup"
+                        },
+                        20.,
+                        SUB,
+                    ));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.app_session {
+                            if button(ui, "Minimize to ShellWiz", false) {
+                                self.minimize(ui.ctx());
+                            }
+                            return;
+                        }
                         let active = match self.step {
                             Step::Profile => 0,
                             Step::Review => 1,
@@ -136,6 +150,7 @@ impl Setup {
                     match self.step {
                         Step::Profile => self.profile(ui),
                         Step::Review => self.review(ui),
+                        Step::Run if self.app_session => self.app_session_view(ui),
                         Step::Run => self.progress(ui),
                     }
                     ui.add_space(18.);
@@ -305,6 +320,57 @@ impl Setup {
                 }
             }
         });
+    }
+
+    pub(super) fn minimize(&mut self, ctx: &Context) {
+        if self.controlling {
+            self.send_console(b"Z");
+            self.controlling = false;
+        }
+        eprintln!("KWL_WINDOWS_MINIMIZE");
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+    }
+
+    fn app_session_view(&mut self, ui: &mut Ui) {
+        Self::title(
+            ui,
+            "Open Windows apps in ShellWiz",
+            "Use Windows controls to sign in, then run SHOWAPPS.CMD from the OsWiz tools CD.",
+        );
+        let live = self.runner.is_some() && self.texture.is_some();
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let width = ui.available_width() * 0.57;
+                let (r, _) = ui.allocate_exact_size(vec2(width, width * 0.55), Sense::hover());
+                let p = ui.painter();
+                p.rect_filled(r, 8, DARK);
+                if let Some(texture) = &self.texture {
+                    let size = texture.size_vec2();
+                    let scale = (r.width() / size.x).min(r.height() / size.y);
+                    p.image(texture.id(), Rect::from_center_size(r.center(), size * scale),
+                        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)), WHITE);
+                } else {
+                    p.text(r.center(), Align2::CENTER_CENTER,
+                        if self.runner.is_some() { "Starting Windows…" } else { "Session closed" },
+                        FontId::proportional(17.), WHITE);
+                }
+                ui.add_space(10.);
+                ui.vertical(|ui| {
+                    ui.label(text("Windows 11", 18., INK).strong());
+                    ui.label(text(&self.status, 14., SUB));
+                    ui.add_space(6.);
+                    if live && button(ui, "Windows controls", true) {
+                        self.controlling = true;
+                        self.send_console(b"C");
+                    }
+                    ui.add_space(8.);
+                    ui.label(text("Press F12 to return here. This window minimizes when your first app opens. Reopen it from the taskbar to shut down.", 14., SUB));
+                });
+            });
+        });
+        ui.add_space(8.);
+        self.actions(ui, false, false);
     }
 
     fn progress(&mut self, ui: &mut Ui) {
@@ -479,11 +545,17 @@ impl Setup {
             },
         ));
         ui.add_space(8.);
+        self.actions(ui, locked, live);
+    }
+
+    fn actions(&mut self, ui: &mut Ui, locked: bool, show_controls: bool) {
         ui.horizontal(|ui| {
             if button(
                 ui,
                 if self.drawer {
                     "Hide log  −"
+                } else if self.app_session {
+                    "Session log  +"
                 } else {
                     "Setup log  +"
                 },
@@ -495,7 +567,7 @@ impl Setup {
                 ui.label(text("Read-only preview", 14., SUB));
                 return;
             }
-            if self.can_control && live && button(ui, "Windows controls", true) {
+            if self.can_control && show_controls && button(ui, "Windows controls", true) {
                 self.controlling = true;
                 self.send_console(b"C");
             }

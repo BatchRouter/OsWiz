@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 pub enum Event {
+    AppsReady,
     Frame(egui::ColorImage),
     AppleFrame(egui::ColorImage),
     Apple(Mac),
@@ -53,6 +54,7 @@ fn read_event(stream: &mut impl Read) -> Option<Event> {
             ))
         }
         b'E' if len == 0 => Some(Event::End(true)),
+        b'W' if len == 0 => Some(Event::AppsReady),
         b'T' if len == 0 => Some(Event::CheckTab),
         b'M' if len <= 512 => parse_mac(std::str::from_utf8(&payload).ok()?).map(Event::Apple),
         b'P' | b'A' => {
@@ -220,7 +222,12 @@ mod tests {
     }
     #[test]
     fn event_bounds() {
+        assert!(matches!(
+            read_event(&mut &b"W\0\0\0\0"[..]),
+            Some(Event::AppsReady)
+        ));
         for s in [
+            &b"W\x01\0\0\0X"[..],
             &b"P\xff\xff\xff\xff"[..],
             b"Z\x00\x00\x00\x00",
             b"S\x01\x00\x00\x00{",

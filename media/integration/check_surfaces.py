@@ -163,12 +163,12 @@ def check(binary, path, d):
             report(proc, f"KWL_SURFACE_FRAME id={i} x={196 if i == 1 else 636} y=252 "
                          f"width=320 height=176 checksum={checksum(images[i])}")
         for i in images:
-            packet = HEADER.pack(b"WZA1", i, 320, 176, 0x102) + b"Test".ljust(48, b"\0") + images[i]
+            packet = HEADER.pack(b"WZA1", i, 320, 176, 0x102) + f"Test {i}".encode().ljust(48, b"\0") + images[i]
             for a, b in ((0, 7), (7, 33), (33, 100), (100, None)):
                 link.sendall(packet[a:b])
             frame(i)
         names = clients(d, root)
-        windows = {i: names[f"Windows VM {i} - Test"] for i in images}
+        windows = {i: names[f"Test {i} (Windows)"] for i in images}
         for i in (2, 1):
             event(d, root, windows[i], link, i, 1)
             event(d, root, windows[i], link, i, 2)
@@ -219,11 +219,11 @@ def check(binary, path, d):
         for i, (w, h, x, y) in enumerate(((1, 1, 80, 80), (441, 73, 620, 80),
                                          (95, 231, 80, 376), (960, 640, 176, 16)), 1):
             image = bytes(w*h*4)
-            link.sendall(HEADER.pack(b"WZA1", i, w, h, 0x104) + b"Test".ljust(48, b"\0") + image)
+            link.sendall(HEADER.pack(b"WZA1", i, w, h, 0x104) + f"Test {i}".encode().ljust(48, b"\0") + image)
             report(proc, f"KWL_SURFACE_FRAME id={i} x={x} y={y} width={w} height={h} checksum={checksum(image)}")
         names = clients(d, root)
         for i in (3, 1, 4, 2):
-            event(d, root, names[f"Windows VM {i} - Test"], link, i, 3)
+            event(d, root, names[f"Test {i} (Windows)"], link, i, 3)
             link.sendall(HEADER.pack(b"WZA1", i, 0, 0, 0x304))
             report(proc, f"KWL_SURFACE_CLOSED id={i}")
         assert proc.wait(5) == 0
@@ -242,7 +242,7 @@ def check(binary, path, d):
         with viewer(binary, path) as (proc, link):
             link.sendall(full)
             report(proc, f"KWL_SURFACE_FRAME id=1 x=196 y=252 width=8 height=8 checksum={checksum(bytes(256))}")
-            event(d, root, clients(d, root)["Windows VM 1 - App"], link, 1, 1)
+            event(d, root, clients(d, root)["App (Windows)"], link, 1, 1)
             link.sendall(HEADER.pack(b"WZA1", 1, 8, 8, 0x201) + EVENT.pack(*rect))
             assert proc.wait(5) == 1
             assert b"KWL_SURFACE_ERROR" in proc.stderr.read()

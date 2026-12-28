@@ -39,6 +39,30 @@ Copy the printed 32-character session ID privately to the receiving
 computer. The offer accepts one reader for up to 20 minutes. Leave
 the guest provider stopped until the viewer is ready.
 
+### Direct path from a Mac running the provider
+
+For a dedicated Intel Mac or a lab Mac guest that already has a verified
+private SSH connection, use the same reader inside the machine running
+the app. Use a separate alias for that machine. The VM host does not need
+the guest's account or a copy of the disk. Leave offline runner VMs offline.
+
+Build the [window provider and sample](../windows/README.md#manual-test-on-a-mac-guest)
+inside macOS and follow its screen recording and window selection steps.
+Use the actual sample PID and window IDs. Install the same reviewed reader
+in that account as described above. Run this in the graphical session.
+
+```sh
+set -o pipefail
+"$bin/oswiz-windows" capture org.oswiz.WindowSample "$pid" "$ids" 300 |
+  python3 -IB media/macos/transport/handoff.py offer
+```
+
+Wait for the receiver before approving the selected windows in macOS.
+The same limits apply to the offered binary stream. There is no input
+path to the guest. The current Intel build has passed source parsing,
+and the pipe has been tested with synthetic pixels. Native compilation,
+macOS approval and actual app capture remain unverified.
+
 ## 2. Start one receiver
 
 Replace `mac-lab` with the preconfigured alias. Set `SESSION` to the
@@ -46,6 +70,13 @@ printed ID. Run from the receiving computer's OsWiz checkout root.
 Keep standard error out of these binary pipes.
 
 ### Windows with installed Windows apps
+
+In the Windows media kit choose **Test in VM** and a saved build. Enable
+**Show approved Mac windows during the app test**, then click **Test
+installed apps**. Enter the verified SSH alias and one-use ID from the
+window offer. The ID goes to the helper through stdin. Windows starts
+from its saved disk even if the Mac subsequently disconnects. Use Windows
+controls in ShellWiz to sign in and open the tools CD.
 
 Use **Command Prompt** (`cmd.exe`) for the binary pipeline. Set the
 variables below to the inputs from the [installed Windows apps guide](../../windows/installed_apps.md).
@@ -55,7 +86,7 @@ Windows provider and vioserial are installed. Otherwise add the tools
 ISO arguments from that guide.
 
 ```bat
-python -B media\macos\transport\receive.py mac-lab %SESSION% | python -B media\windows\installed_apps.py --mac-apps --iso "%ISO%" --iso-sha256 %ISO_SHA% --dvd-sha256 %DVD_SHA% --ovmf "%OVMF%" --state "%STATE%"
+python -B media\macos\transport\receive.py mac-lab %SESSION% | python -B media\windows\installed_apps.py --inside-oswiz --mac-apps --iso "%ISO%" --iso-sha256 %ISO_SHA% --dvd-sha256 %DVD_SHA% --ovmf "%OVMF%" --state "%STATE%"
 ```
 
 Wait for both `Mac feed connected` and `WZF1_BRIDGE_READY`. The two

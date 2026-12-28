@@ -35,22 +35,32 @@ KernelWiz Linux guest alongside ShellWiz.
    the VM. Leave the launch terminal open.
 6. **Resume VM** uses the small trusted desktop CD and existing firmware
    and disk. **Test installed apps** is a [separate experiment](windows/installed_apps.md)
-   after Windows first-run setup. It requires manual sign-in and opens
-   both consoles. A saved disk records allocation only. If installation
+   after Windows first-run setup. It opens a **Windows session** window
+   inside ShellWiz. Sign in through **Windows controls** and run
+   `SHOWAPPS.CMD` from the tools CD. Press F12 to return, then minimize
+   the session window while using your apps. A saved disk records
+   allocation only. If installation
    failed, keep the state for diagnosis. The launcher refuses to redeploy
    into an existing directory.
 
 ## Optional Mac
 
-The image contains restore media. A compatible Apple silicon Mac owns
-the Mac VM. Prepare the [host](macos/host/README.md) and its
+If the image contains Apple restore media, a compatible Apple silicon Mac
+can host the Mac VM. Prepare the [host](macos/host/README.md) and its
 [one-use offer](macos/installer_link/README.md) on that Mac. With the
 same IPSW selected in the builder, use **Boot with Mac preview**. Enter
 the already verified SSH alias and one-use ID. Confirm the restore locally
 on the Mac after SetupWiz is watching. Only approved restore events and
 images flow to SetupWiz. Closing the preview does not shut down the Mac.
-The [installed Mac app feed](macos/transport/README.md) is separate and
-view-only.
+
+After guest setup, start the [Mac app offer](macos/transport/README.md).
+Select a saved build and enable **Show approved Mac windows during the
+app test**. Choose **Test installed apps**. Enter the verified Mac SSH
+alias and private one-use window ID. The Mac must already be running.
+Its approved windows are view-only. A stopped feeder leaves the Windows
+session running. A separate [QEMU display pipe](macos/CONSOLE.md) can
+also show a whole Intel guest. Neither viewing mode requires an IPSW in
+the selected build. The restore preview still requires one.
 
 ## Configure a private Windows kit
 

@@ -69,6 +69,17 @@ class DiscTest(unittest.TestCase):
             entry(b"MANIFEST.JSON;1", 21, len(buf)))
         self.iso.write_bytes(image)
 
+    def test_console_and_two_app_streams(self):
+        windows, mac, apps = (self.root / name for name in ("windows", "mac", "surfaces"))
+        cmd = boot.machine("qemu", self.iso, windows, mac_link=mac, mac_apps=True, surface_link=apps)
+        self.assertEqual(cmd.count("-chardev"), 3)
+        for name, addr in (("windows", "a"), ("macos", "d"), ("surfaces", "e")):
+            self.assertIn(f"id={name}bus,addr=0x{addr},", " ".join(cmd))
+        for kwargs in (dict(), dict(link=windows, windows_apps=True), dict(link=apps),
+                       dict(link=windows, mac_link=apps)):
+            with self.assertRaises(ValueError):
+                boot.machine("qemu", self.iso, surface_link=apps, **kwargs)
+
     def test_two_channels_and_read_only_media(self):
         apps = boot.machine("qemu", self.iso, self.root / "windows", False, self.root / "macos",
                             windows_apps=True, mac_apps=True)

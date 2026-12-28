@@ -75,11 +75,14 @@ int main(int argc, char **argv) {
     if (!f || !fgets(cmd, sizeof cmd, f) || !strstr(cmd, " oswiz.mode=desktop oswiz.link=1")) return 1;
     fclose(f);
     if (argc == 3 && !strcmp(argv[1], "--apps")) {
-        uint16_t base = !strcmp(argv[2], "windows") ? 0x5750 : !strcmp(argv[2], "macos") ? 0x5760 : 0;
+        uint16_t base = !strcmp(argv[2], "windows") ? 0x5750 :
+                        !strcmp(argv[2], "macos") ? 0x5760 :
+                        !strcmp(argv[2], "surfaces") ? 0x5770 : 0;
         return !base || ioperm(base, 4, 1) || inl(base) != 2;
     }
     if (argc != 1) return 2;
     // Separate processes isolate stalls in one viewer from the other.
     if (fork() == 0) return serve("macos", 0x5760);
+    if (fork() == 0) return serve("surfaces", 0x5770);
     return serve("windows", 0x5750);
 }

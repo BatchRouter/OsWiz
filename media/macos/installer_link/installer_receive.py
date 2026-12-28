@@ -8,7 +8,6 @@ import stat
 import struct
 import subprocess
 import sys
-import threading
 
 if __package__:
     from .installer_offer import READY, endpoint
@@ -17,6 +16,8 @@ else:
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "windows"))
 from setup_mac import PREFIX, read_record
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from macos import linked_viewer
 
 
 def command(alias):
@@ -52,36 +53,12 @@ def transfer(source, output):
         raise ConnectionError("Mac feed ended before a restore result.")
 
 
-def stop(child):
-    if child.poll() is None:
-        child.terminate()
-        try:
-            child.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait()
-
-
-def forward(child, session, output):
-    try:
-        child.stdin.write(session.encode("ascii") + b"\n")
-        child.stdin.close()
-        transfer(child.stdout, output)
-        if child.wait(timeout=10):
-            raise ConnectionError("SSH or the Mac helper reported a failed session.")
-    finally:
-        stop(child)
-
-
 def receive(alias, session, output):
     endpoint(session)
     if not stat.S_ISFIFO(os.fstat(output).st_mode):
         raise ValueError("Pipe stdout directly to the launcher's --mac-feed.")
-    if os.name == "nt":
-        import msvcrt
-        msvcrt.setmode(output, os.O_BINARY)
     with subprocess.Popen(command(alias), stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
-        forward(child, session, output)
+        linked_viewer.forward(child, session, output, transfer)
 
 
 def start_viewer(argv, alias, session):
@@ -89,30 +66,7 @@ def start_viewer(argv, alias, session):
     endpoint(session)
     if "--mac-feed" not in argv:
         raise ValueError("This launcher does not accept a Mac installer preview.")
-    ssh = subprocess.Popen(command(alias), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    try:
-        vm = subprocess.Popen(argv, stdin=subprocess.PIPE)
-    except BaseException:
-        with ssh:
-            stop(ssh)
-        raise
-
-    def pump():
-        # A failed preview must not interrupt the writable Windows VM.
-        try:
-            with vm.stdin, ssh:
-                forward(ssh, session, vm.stdin.fileno())
-        except (OSError, ValueError, TypeError, RecursionError, subprocess.SubprocessError) as error:
-            if vm.poll() is None:
-                print("Mac preview ended:", error, file=sys.stderr, flush=True)
-
-    def reap():
-        vm.wait()
-        stop(ssh)
-
-    threading.Thread(target=pump, name="Mac restore preview").start()
-    threading.Thread(target=reap, name="Close Mac preview with SetupWiz").start()
-    return vm
+    return linked_viewer.start(argv, command(alias), session, transfer)
 
 
 def main():

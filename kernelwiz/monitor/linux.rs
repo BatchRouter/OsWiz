@@ -150,7 +150,7 @@ pub(super) fn boot(vm: &mut Machine, ram: &mut [u8], src: &[u8]) -> bool {
         }
         #[cfg(feature = "svm-media")]
         if size == 4
-            && (0x5740..=0x5768).contains(&port)
+            && (0x5740..=0x5778).contains(&port)
             && let Some(screen) = display.as_mut()
         {
             if !screen.io(c, ram, port, info & 1 == 1) {

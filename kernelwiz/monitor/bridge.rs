@@ -14,7 +14,7 @@ pub(super) struct Screen {
     y: i32,
     frames: u64,
     input_seen: bool,
-    consoles: [Option<console::Console>; 2],
+    consoles: [Option<console::Console>; 3],
 }
 
 // Linux is suspended on its OUT instruction throughout this copy. Accept
@@ -63,7 +63,12 @@ impl Screen {
             y: 360,
             frames: 0,
             input_seen: false,
-            consoles: [console::Console::find(false), console::Console::find(true)],
+            consoles: [
+                console::Channel::Windows,
+                console::Channel::Mac,
+                console::Channel::Surfaces,
+            ]
+            .map(console::Console::find),
         })
     }
 
@@ -167,11 +172,11 @@ impl Screen {
                     .frame(ram, get(c, 0x550), get(c, RAX) as u32 as usize)
                     .is_some();
             }
-            (0x5750 | 0x5760, true) => self.consoles[usize::from(port == 0x5760)]
+            (0x5750 | 0x5760 | 0x5770, true) => self.consoles[(port - 0x5750) >> 4]
                 .as_ref()
                 .map_or(0, |channel| channel.profile),
-            (0x5754 | 0x5758 | 0x5764 | 0x5768, false) => {
-                let Some(cons) = self.consoles[usize::from(port >= 0x5760)].as_mut() else {
+            (0x5754 | 0x5758 | 0x5764 | 0x5768 | 0x5774 | 0x5778, false) => {
+                let Some(cons) = self.consoles[(port - 0x5750) >> 4].as_mut() else {
                     return false;
                 };
                 return cons

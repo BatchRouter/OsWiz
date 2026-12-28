@@ -1,10 +1,12 @@
 """Private command and transport fixtures. Never execute a VM or guest app."""
 from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import json
 from pathlib import Path
 import socket
+import struct
 import tempfile
 import threading
 import unittest
@@ -49,6 +51,19 @@ class InstalledAppsTests(unittest.TestCase):
         self.assertIn("path=windows.sock", " ".join(desktop))
         self.assertEqual(desktop[desktop.index("-serial")+1], "file:desktop.log")
         self.assertEqual(desktop[desktop.index("-nic")+1], "none")
+        self.assertNotIn("surfaces.sock", " ".join(desktop))
+
+    def test_embedded_commands_keep_three_distinct_desktop_channels(self):
+        desktop = apps.desktop_command("qemu", self.cd, "sdl", inside_oswiz=True, mac_apps=True)
+        self.assertEqual(desktop[desktop.index("-display")+1], "sdl")
+        for name, addr in (("windows", "0xa"), ("macos", "0xd"), ("surfaces", "0xe")):
+            self.assertIn(f"socket,id={name},server=on,wait=off,path={name}.sock", desktop)
+            self.assertIn(f"id={name}bus,addr={addr},", " ".join(desktop))
+        guest = apps.windows_command("qemu", self.state, self.cd, display="none")
+        self.assertEqual(guest[guest.index("-display")+1], "none")
+        self.assertEqual(guest.count("usb-tablet"), 1)
+        self.assertIn("-S", guest)
+        self.assertNotIn("-vnc", guest)
 
     def test_mac_windows_are_explicit_and_isolated(self):
         default = apps.desktop_command("qemu", self.cd)
@@ -73,6 +88,81 @@ class InstalledAppsTests(unittest.TestCase):
                 self.assertEqual(viewer.recv(1), b"")
             self.assertTrue(stream.closed)
             connect.assert_called_once_with(self.folder / "macos.sock")
+
+    def test_mac_console_cli_is_explicit_and_exclusive(self):
+        argv = ["installed_apps.py", "--iso", "test.iso", "--iso-sha256", self.sha,
+                "--dvd-sha256", self.sha, "--ovmf", "firmware", "--state", "state"]
+        with patch.object(apps, "run") as run, patch.object(apps.sys, "argv", argv):
+            apps.main()
+            self.assertFalse(run.call_args.args[0].mac_console)
+            argv.extend(["--inside-oswiz", "--mac-console"])
+            apps.main()
+            args = run.call_args.args[0]
+            self.assertTrue(args.mac_console and args.inside_oswiz)
+            self.assertFalse(args.mac_apps)
+            argv.append("--mac-apps")
+            with patch.object(apps.sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+                apps.main()
+            self.assertEqual(run.call_count, 2)
+        with patch.object(apps.sys, "platform", "win32"), \
+                patch.object(apps.os, "fstat", return_value=Mock(st_mode=0o100600)), \
+                patch.object(apps.whpx, "process") as process:
+            with self.assertRaisesRegex(ValueError, "--mac-console.*P6"):
+                apps.run(args)
+            process.assert_not_called()
+
+    def test_mac_console_converts_private_pipe_to_one_view_only_window(self):
+        sender, viewer = socket.socketpair()
+        desktop = Mock()
+        frame = b"P6\n1 1\n255\n\x11\x22\x33"
+        read, write = apps.os.pipe()
+        with apps.os.fdopen(write, "wb") as target:
+            target.write(frame * 2)
+        with apps.os.fdopen(read, "rb") as original, viewer, \
+                patch.object(apps.os, "fstat", return_value=apps.os.fstat(read)), \
+                patch.object(apps.os, "dup", return_value=apps.os.dup(read)), \
+                patch.object(apps, "cable", return_value=sender) as connect:
+            viewer.settimeout(4)
+            source = apps.mac_source(True, console=True)
+            with apps.mac_view(desktop, self.folder, source, console=True):
+                header = apps.mac.HEADER.unpack(exact(viewer, apps.mac.HEADER.size))
+                self.assertEqual(header[:4], (b"WZM1", apps.os.getpid(), 1, 1))
+                self.assertEqual(exact(viewer, 4), b"\x33\x22\x11\xff")
+                self.assertEqual(viewer.recv(1), b"")
+            self.assertFalse(original.closed)
+            self.assertTrue(source.closed)
+            connect.assert_called_once_with(self.folder / "macos.sock")
+            desktop.request.assert_not_called()
+
+    def test_mac_console_failure_is_deferred_until_windows_session_ends(self):
+        sender, viewer = socket.socketpair()
+        source = io.BytesIO(b"P6\n1 1\n255\n")
+        windows, _, _ = self.embedded_peers()
+        connect = self.connect.side_effect
+        self.connect.side_effect = lambda path: sender if path.name == "macos.sock" else next(connect)
+        with viewer, ThreadPoolExecutor(1) as pool:
+            viewer.settimeout(4)
+            with self.assertRaisesRegex(RuntimeError, "Mac console pipe failed") as failure:
+                with apps.mac_view(self.desktop, self.folder, source, console=True):
+                    self.assertEqual(viewer.recv(1), b"")
+                    self.assertTrue(source.closed)
+                    future = pool.submit(apps.serve_embedded, self.desktop, self.guest, self.folder)
+                    with windows:
+                        self.assertEqual(exact(windows, 5), b"OWS1\x1f")
+                        windows.sendall(b'{"mode":"resume"}\n')
+                        self.assertEqual(exact(windows, 1), b"S")
+                        windows.sendall(b"HX")
+                        future.result(5)
+                    self.guest.request.assert_any_call("system_powerdown")
+                    self.disconnect.assert_called_once_with(self.guest.vm)
+            self.assertIsInstance(failure.exception.__cause__, ValueError)
+
+    def test_mac_console_closes_reader_if_viewer_unavailable(self):
+        source = io.BytesIO()
+        with patch.object(apps, "mac_ready", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            with apps.mac_view(Mock(), self.folder, source, console=True):
+                self.fail("Windows started without its requested Mac viewer")
+        self.assertTrue(source.closed)
 
     def test_tools_must_be_explicit_and_pinned(self):
         self.assertIsNone(apps.tools_image(None, None))
@@ -108,7 +198,6 @@ class InstalledAppsTests(unittest.TestCase):
             ack = HEADER.pack(b"WZN1", 1, 0, 0, 0)
             provider.sendall(ack)
             self.assertEqual(exact(renderer, len(ack)), ack)
-        from concurrent.futures import ThreadPoolExecutor
         pool = ThreadPoolExecutor(1)
         self.addCleanup(pool.shutdown)
         started = threading.Event()
@@ -125,6 +214,147 @@ class InstalledAppsTests(unittest.TestCase):
                              ["windows.sock", "provider.sock"])
             guest.request.assert_called_once_with("cont")
             wait.assert_called_once_with(guest)
+
+    def embedded_peers(self):
+        host, remote = zip(*(socket.socketpair() for _ in range(3)))
+        for peer in host + remote:
+            self.addCleanup(peer.close)
+        for peer in remote:
+            peer.settimeout(6)
+        self.desktop, self.guest = Mock(), Mock()
+        self.desktop.vm.poll.return_value = self.guest.vm.poll.return_value = None
+        self.desktop.transcript.return_value = ""
+        self.connect = self.enterContext(patch.object(apps, "cable", side_effect=host))
+        self.disconnect = self.enterContext(patch.object(apps.setup_host, "disconnect_saved"))
+        self.disconnect.side_effect = lambda vm: setattr(vm.poll, "return_value", 0)
+        return remote
+
+    def test_embedded_console_and_application_exchange(self):
+        console, renderer, provider = self.embedded_peers()
+
+        def packet(kind):
+            tag, length = struct.unpack("<cI", exact(console, 5))
+            self.assertEqual(tag, kind)
+            return exact(console, length)
+
+        def qmp(command, **kwargs):
+            if command == "screendump":
+                Path(kwargs["filename"]).write_bytes(b"fixture")
+
+        self.guest.request.side_effect = qmp
+        with ThreadPoolExecutor(1) as pool, console, renderer, provider:
+            future = pool.submit(apps.serve_embedded, self.desktop, self.guest, self.folder)
+            self.assertEqual(exact(console, 5), b"OWS1\x1f")
+            self.guest.request.assert_not_called()
+            console.sendall(b'{"mode":"resume"}\n')
+            self.assertEqual([json.loads(packet(b"S"))["step"] for _ in range(3)], [1, 2, 3])
+            self.guest.request.assert_any_call("cont")
+            frame = HEADER.pack(b"WZA1", 1, 1, 1, 0x101) + b"Fixture".ljust(48, b"\0") + b"bgra"
+            provider.sendall(frame)
+            self.assertEqual(exact(renderer, len(frame)), frame)
+            self.assertEqual(packet(b"P"), b"fixture")
+            console.sendall(b"FCK\x2b\x00Z")
+            self.assertEqual(json.loads(packet(b"S"))["step"], 4)
+            self.desktop.transcript.return_value = "KWL_SURFACE_FRAME id=1 x=12 y=34\n"
+            self.assertEqual(packet(b"W"), b"")
+            close = EVENT.pack(1, 3, 0, 0)
+            renderer.sendall(close)
+            self.assertEqual(exact(provider, len(close)), close)
+            ack = HEADER.pack(b"WZA1", 1, 0, 0, 0x301)
+            provider.sendall(ack)
+            self.assertEqual(exact(renderer, len(ack)), ack)
+            self.assertFalse(future.done())
+            console.sendall(b"H")
+            self.assertEqual(json.loads(packet(b"S"))["step"], 4)
+            self.disconnect.assert_not_called()
+            console.sendall(b"X")
+            future.result(5)
+        self.assertEqual([x.args[0].name for x in self.connect.call_args_list],
+                         ["windows.sock", "surfaces.sock", "provider.sock"])
+        commands = [x.args[0] for x in self.guest.request.call_args_list]
+        self.assertEqual(commands.count("input-send-event"), 1)
+        self.assertNotIn("send-key", commands)
+        self.guest.request.assert_any_call("system_powerdown")
+        self.disconnect.assert_called_once_with(self.guest.vm)
+
+    def test_embedded_rejects_setup_profile_before_resume(self):
+        console, _, _ = self.embedded_peers()
+        console.sendall(b'{"mode":"preview"}\n')
+        with self.assertRaisesRegex(ValueError, "resumed VM"):
+            apps.serve_embedded(self.desktop, self.guest, self.folder)
+        self.guest.request.assert_not_called()
+        self.disconnect.assert_not_called()
+
+    def test_embedded_rejected_cont_keeps_guest_paused(self):
+        console, _, _ = self.embedded_peers()
+        console.sendall(b'{"mode":"resume"}\n')
+        self.guest.request.side_effect = RuntimeError("QMP rejected cont")
+        with self.assertRaisesRegex(RuntimeError, "QMP rejected"):
+            apps.serve_embedded(self.desktop, self.guest, self.folder)
+        self.disconnect.assert_not_called()
+
+    def test_embedded_console_failure_disconnects_saved_guest(self):
+        console, _, _ = self.embedded_peers()
+        console.sendall(b'{"mode":"resume"}\n')
+        with patch.object(apps.setup_host, "watch", side_effect=OSError("console failed")), \
+                self.assertRaisesRegex(OSError, "console failed"):
+            apps.serve_embedded(self.desktop, self.guest, self.folder)
+        self.disconnect.assert_called_once_with(self.guest.vm)
+
+    def test_bad_application_stream_leaves_console_available_for_shutdown(self):
+        console, _, provider = self.embedded_peers()
+        console.sendall(b'{"mode":"resume"}\n')
+        provider.sendall(HEADER.pack(b"BAD!", 1, 0, 0, 0))
+        failed = threading.Event()
+
+        def watch(*args, **kwargs):
+            self.assertTrue(failed.wait(5))
+            self.disconnect.assert_not_called()
+
+        with patch.object(apps.setup_host, "watch", side_effect=watch), \
+                patch.object(apps.sys.stderr, "write", side_effect=lambda text: failed.set()), \
+                self.assertRaisesRegex(RuntimeError, "app stream failed"):
+            apps.serve_embedded(self.desktop, self.guest, self.folder)
+        self.disconnect.assert_called_once_with(self.guest.vm)
+
+    def test_launch_requires_verified_channels_before_hidden_guest(self):
+        args = Mock(state=self.folder / "state", iso=self.cd, iso_sha256=self.sha, install_sha256=None,
+                    dvd_sha256="b"*64, tools=None, tools_sha256=None, ovmf=self.folder,
+                    display="sdl", mac_apps=False, mac_console=False, inside_oswiz=True)
+        cd = Mock(path=self.cd)
+        cd.verify_image.return_value = self.sha
+        cd.windows.return_value = (None, None, {"profile": "tiny11"})
+        desktop, guest = Mock(), Mock()
+        markers = ["KWL_CONSOLE_OPEN windows", "KWL_SURFACE_STARTED",
+                   "KWL_CONSOLE_OPEN surfaces", "KWL_SETUP_LAUNCHED"]
+        log = "\n".join(markers)
+
+        def wait(ready, timeout):
+            for marker in markers:
+                self.assertFalse(ready(log.replace(marker, "")))
+            self.assertTrue(ready(log))
+            return log
+
+        desktop.wait.side_effect = wait
+        with patch.object(apps.sys, "platform", "win32"), \
+                patch.object(apps.shutil, "which", return_value="qemu"), \
+                patch.object(apps.whpx, "Disc", return_value=nullcontext(cd)), \
+                patch.object(apps.whpx.uefi, "firmware", return_value=b"varsCODE"), \
+                patch.object(apps.setup_state, "session", return_value=nullcontext(self.state)), \
+                patch.object(apps.whpx, "process", side_effect=[
+                    nullcontext((desktop, Mock())), nullcontext((desktop, Mock())),
+                    nullcontext((guest, Mock()))]) as process, \
+                patch.object(apps.whpx.boot, "verify", side_effect=[RuntimeError("bad boot"), None]), \
+                patch.object(apps, "serve_embedded") as embedded, patch.object(apps, "serve") as legacy:
+            with self.assertRaisesRegex(RuntimeError, "bad boot"):
+                apps.run(args)
+            self.assertEqual(process.call_count, 1)
+            apps.run(args)
+            self.assertEqual(process.call_count, 3)
+            command, folder = process.call_args.args[:2]
+            self.assertEqual(command[command.index("-display")+1], "none")
+            embedded.assert_called_once_with(desktop, guest, folder)
+            legacy.assert_not_called()
 
     def test_connection_error_does_not_resume_guest(self):
         guest = Mock()
@@ -155,6 +385,7 @@ class InstalledAppsTests(unittest.TestCase):
 
     def test_existing_state_only_and_media_binding(self):
         args = Mock(state=self.folder / "state", iso=self.cd, iso_sha256=self.sha, install_sha256=None,
+                    mac_apps=False, mac_console=False,
                     dvd_sha256="b"*64, tools=None, tools_sha256=None, ovmf=self.folder)
         cd = Mock(path=self.cd)
         cd.verify_image.return_value = self.sha

@@ -7,6 +7,13 @@ Windows in a separate guest on the host. The Mac image on the disc requires
 an [Apple silicon host](macos/host/README.md) for restore. A local pipe can
 carry restore events and optional view-only video to the installer.
 
+The [VM library](VM-LIBRARY.md) now offers **Test installed apps** after
+setup. The Windows session panel runs inside ShellWiz. A second channel
+delivers app windows, and a third can receive selected Mac windows. Use
+the [guest tools guide](windows/installed_apps.md) for the manual sign-in
+and app selection steps. The [diskless diagnostic](windows/setup_diagnostic.md)
+can exercise the same Linux renderer and panel before Windows sign-in.
+
 The separate PC tool, `builder.py`, only packages media. On Windows set
 `OSWIZ_NATIVE_PACK=1` for Tiny11 builds to verify and copy large payloads
 directly on the PC. WSL still supplies xorriso and the bootable layout.
@@ -29,6 +36,8 @@ The host Windows PC supplies the two controls. It does not boot a Windows guest.
 
 | Experiment | Observation | Remaining gap |
 | --- | --- | --- |
+| Tiny11 deployment on WHPX | SetupWiz applied an English x64 image to a new virtual disk and reached Windows first-run setup. A disposable overlay resumed the disk inside ShellWiz and shut down through the session panel. | No personal account, completed sign-in or game test |
+| Three display channels | In one ShellWiz session, two Windows PE Notepads accepted different text and closed independently. The Mac viewer replayed a separate synthetic Swift sequence. | Live Mac app capture and signed-in Windows app publishing remain unverified |
 | BIOS CD with a small Linux archive | KernelWiz ran the SVM probes, started Linux and observed a user ELF exit successfully | One vCPU, software CPU |
 | Desktop CD | Real ShellWiz wallpaper, taskbar, Start menu and widgets in an outer QEMU screen capture | Software rendering, partial keyboard support and slow first render |
 | Companion Windows VM | Windows 11 Enterprise LTSC 2024 Evaluation Setup appeared as a movable viewer window on ShellWiz. It reached Microsoft's license screen after about seven minutes. No terms were accepted | The Windows CPU and virtual disk belong to a second QEMU process. No finished Windows installation, guest cleanup, game or per-app session was demonstrated |

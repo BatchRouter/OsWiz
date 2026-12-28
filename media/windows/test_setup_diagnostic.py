@@ -2,12 +2,19 @@
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
 import setup_diagnostic as probe
 
 
 class SetupDiagnosticTests(unittest.TestCase):
+    def test_panel_diagnostic_rejects_saved_or_interactive_guests(self):
+        for saved, resume, control in ((True, False, False), (False, True, False), (False, False, True)):
+            args = SimpleNamespace(resume=resume, control=control)
+            with self.assertRaisesRegex(ValueError, "diskless"):
+                probe.setup_host.watch(args, None, None, None, None, None, saved, check_app_panel=True)
+
     def test_only_diagnostic_commands(self):
         image = probe.answer_usb()
         root = ET.fromstring(image[33 * 512:].rstrip(b"\0"))

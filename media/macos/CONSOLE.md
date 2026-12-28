@@ -39,6 +39,26 @@ are suppressed and large frames are downsampled to fit 960 by 576. On
 slow displays, wait for the viewer to connect before starting the source.
 There is no clipboard, key, button, file transfer, or guest account channel.
 
+## Alongside Windows apps
+
+For a saved Windows VM use the same binary pipe with `--mac-console` on
+the [installed apps launcher](../windows/installed_apps.md). The Windows
+kit can supply the boot media and firmware from its local configuration.
+Set the kit environment as described in the [VM library guide](../VM-LIBRARY.md).
+Place this command on the receiving side of the pipe in Command Prompt.
+Replace `%BUILD_SHA%` with the registered combined image digest.
+
+```bat
+python -B media\vm_library.py --apps %BUILD_SHA% --mac-console
+```
+
+This mode opens the Windows disk writable. The source supplies only images
+and never receives Windows controls. Its display appears in a ShellWiz
+window alongside selected Windows apps. The source must already be running.
+An interrupted stream does not close Windows. Use the Windows session
+panel to shut down. The Mac console and the independent Mac app feed
+share a single slot, so choose one for each session.
+
 ## Checks
 
 ```sh

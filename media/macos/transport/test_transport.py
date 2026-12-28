@@ -30,6 +30,29 @@ def frames():
 
 
 class CommandTests(unittest.TestCase):
+    def test_window_picker_keeps_the_offer_private(self):
+        session = "b" * 32
+        prefix = receive.HEADER.pack(b"WZM1", 42, 3, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1)
+        wire = prefix + b"\r\n\x1a\xff" + frames()[-receive.HEADER.size:]
+        sender = local("assert sys.stdin.buffer.readline() == b'b'*32+b'\\n'; "
+                       "sys.stdout.buffer.write(handoff.READY + bytes.fromhex(sys.argv[2]))") + [wire.hex()]
+        sink = local("assert sys.stdin.buffer.read() == bytes.fromhex(sys.argv[2])") + [
+            wire.hex(), "--inside-oswiz", "--mac-apps"]
+        with patch.object(receive, "command", return_value=sender):
+            with receive.start_viewer(sink, "alias", session) as vm:
+                self.assertNotIn(session, vm.args)
+                self.assertEqual(vm.wait(10), 0)
+
+    def test_no_mixed_or_invalid_viewer(self):
+        with patch.object(subprocess, "Popen") as start:
+            for args, alias, session in ((["--mac-feed"], "mac", "a"*32),
+                                         (["--mac-apps"], "mac", "a"*32),
+                                         (["--mac-apps", "--inside-oswiz"], "bad alias", "a"*32),
+                                         (["--mac-apps", "--inside-oswiz"], "mac", "bad")):
+                with self.assertRaises(ValueError):
+                    receive.start_viewer(args, alias, session)
+            start.assert_not_called()
+
     def test_native_binary_pipe(self):
         small = receive.HEADER.pack(b"WZM1", 42, 3, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1)
         small += b"\r\n\x1a\xff" + frames()[-40:]

@@ -47,6 +47,13 @@ private desktop and Store package checks. It never falls back to this mode.
 
 ## Two editors in ShellWiz
 
+Use `--inside-oswiz --multi` with a current combined image to check the
+separate Windows console and app channels in a single desktop. This check
+waits for the Windows preview and automatic minimization before typing.
+It exercises only the diskless deployment environment and never opens
+installed state. The readiness check stops polling the Windows preview
+before comparing the actual editor pixels.
+
 Add `--multi` with the matching WZA1 Linux client, bridge and tools CD.
 The temporary USB selects `--guest-pe-windows` instead of the original
 single-Notepad command. Both editors belong to fresh, pinned processes.

@@ -3,8 +3,8 @@
 Use this optional launcher after Windows has completed installation in an
 existing SetupWiz state directory. It opens the installed disk and EFI
 variables **writable**. Use only a private lab VM with synthetic data.
-It never creates a VM disk, attaches a Windows installer to that VM, sends
-keys, installs a driver or launches an application in Windows.
+It never creates a VM disk, attaches a Windows installer to that VM, enters
+setup answers, installs a driver or launches an application automatically.
 
 ## Start the two guests
 
@@ -20,7 +20,7 @@ uses its existing test.raw and vars.fd and takes the SetupWiz state lock.
 python -B media/windows/installed_apps.py `
   --iso $iso --iso-sha256 $isoSha --dvd-sha256 $dvdSha `
   --ovmf $firmware --state $installedState `
-  --tools $toolsIso --tools-sha256 $toolsSha
+  --tools $toolsIso --tools-sha256 $toolsSha --inside-oswiz
 ```
 
 Omit both tools arguments if the guest already has a trusted provider
@@ -34,16 +34,25 @@ add `--install-sha256 $isoSha` with the original combined image digest.
 Keep the original `--dvd-sha256`. The app launcher can then run with
 the combined ISO offline.
 
-The first window runs the diskless KernelWiz and ShellWiz desktop under
-TCG. The second is the WHPX Windows VM console, needed for manual sign-in,
-starting the provider, and shutting down. Neither VM receives a network
-adapter, VNC endpoint or shared directory. The Windows VM starts paused,
-then resumes once both local sockets are connected in a private temporary
-directory. The connection uses the [surface bridge](../integration/GUEST-SURFACES.md).
+With `--inside-oswiz`, the only graphical window on the host runs the
+diskless KernelWiz and ShellWiz desktop under TCG. The Windows VM still
+runs separately under WHPX. Its QEMU display is hidden. Neither VM receives
+a network adapter, VNC endpoint or shared directory. Use a current desktop
+CD with SetupWiz, wiz-console and wiz-surfaces. The library uses this mode
+for **Test installed apps**. Omit the flag for older two-display kits.
+
+The Windows guest starts paused. A resume request and all three private
+socket connections must succeed before its CPU starts. The console uses
+OWS1 over PCI slot 10. Only explicit Windows controls forward clicks and
+keys to that console. The [surface bridge](../integration/GUEST-SURFACES.md)
+uses its own slot 14 to exchange app frames and input with the provider.
+The optional Mac viewer uses slot 13. The provider has no access to the
+setup protocol. These are separate channels within the same trusted lab.
 
 ## Use the guest application
 
-1. Wait for `WZF1_BRIDGE_READY` and sign in to the Windows lab VM.
+1. Wait for `WZF1_BRIDGE_READY`. In **Windows session**, click
+   **Windows controls** and sign in to the Windows lab VM.
 2. The [image deployment path](deploy_new.md) stages the signed vioserial
    package offline. If the guest still lacks the driver, follow the CD
    readme inside that VM. Never install it on the host.
@@ -52,11 +61,14 @@ directory. The connection uses the [surface bridge](../integration/GUEST-SURFACE
    also covers a read-only About Windows dialog. Use the original
    `OSWIZ.EXE --guest-notepad` for the older single-editor protocol.
    Its temporary editing area appears in a separate ShellWiz window.
-   You can minimize the Windows VM console. Use only disposable test text.
-4. Close the projected window to discard the document. Shut down Windows
-   from its own Start menu and wait for the launcher to return. Closing
-   the ShellWiz desktop or losing the bridge still requires Windows
-   shutdown. Force-closing Windows QEMU can damage the persistent disk.
+   The session panel minimizes automatically after the first app appears.
+   You can also press F12 to return to the panel and select **Minimize to
+   ShellWiz**. Use only disposable test text.
+4. Close the projected window to discard the document. Restore **Windows
+   session** from the taskbar, click **Shut down VM** and wait for the
+   launcher to return. You can also use Windows' own Start menu. Closing
+   the session window while Windows is running minimizes it. Exiting the
+   entire desktop instead can interrupt writes to the persistent disk.
 
 With the multi-window build of both the desktop ISO and tools CD,
 `OSWIZ.EXE --guest-notepads` starts two temporary editors instead. Click
@@ -73,6 +85,10 @@ sign-in is provided. Transport between physical machines must already
 be available and trusted. The [view-only handoff](../macos/transport/README.md)
 supports an existing SSH setup. Ending the feed never requests Windows
 shutdown. Shut down the installed VM normally even if the feed fails.
+
+With an existing QEMU Mac, `--mac-console` accepts a [whole-screen
+display pipe](../macos/CONSOLE.md) in place of `--mac-apps`. Both
+viewers require a separate, explicitly started source.
 
 The launcher supports one Windows provider connection per run. It does not check
 whether Windows actually finished installing or whether the guest driver

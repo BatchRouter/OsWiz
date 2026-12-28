@@ -62,7 +62,7 @@ static int create_window(struct surface *s, int w, int h, const unsigned char *l
     if (mode == APPS) {
         snprintf(app_name, sizeof app_name, "oswiz-win-app-%u", id);
         snprintf(app_class, sizeof app_class, "OsWizWinApp%u", id);
-        snprintf(app_title, sizeof app_title, "Windows VM %u - %.*s", id, LABEL, (const char *)label);
+        snprintf(app_title, sizeof app_title, "%.*s (Windows)", LABEL, (const char *)label);
         title = app_title;
         cls.res_name = app_name;
         cls.res_class = app_class;

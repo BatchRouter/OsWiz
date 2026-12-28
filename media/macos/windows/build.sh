@@ -1,8 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-if [[ $(uname -s) != Darwin || $(uname -m) != arm64 || $EUID == 0 ]]; then
-    echo 'Build as a regular user on an Apple silicon Mac.' >&2
+arch=$(uname -m)
+if [[ $(uname -s) != Darwin || ! $arch =~ ^(arm64|x86_64)$ || $EUID == 0 ]]; then
+    echo 'Build as a regular user in a native macOS terminal.' >&2
     exit 2
 fi
 if [[ $# != 1 || $1 != /* ]]; then
@@ -12,7 +13,7 @@ fi
 cd "$(dirname "$0")"
 output=$1
 mkdir -m 700 "$output"
-compiler=(xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-macosx14.2)
+compiler=(xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O -target "$arch-apple-macosx14.2")
 "${compiler[@]}" -framework ScreenCaptureKit -framework AppKit -framework CoreMedia -framework CoreVideo -framework ApplicationServices \
     WindowLink.swift Windows.swift Capture.swift -o "$output/oswiz-windows"
 codesign --force --sign - --identifier org.oswiz.windows "$output/oswiz-windows"

@@ -88,6 +88,21 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual("--disk-only" in cmd, not apps)
             self.assertEqual("--resume" in cmd, not apps)
             self.assertEqual("--tools" in cmd, apps)
+            self.assertEqual("--inside-oswiz" in cmd, apps)
+
+    def test_external_mac_windows_are_independent_of_restore_media(self):
+        item = self.register()
+        state = item.state(self.root)
+        lib.setup_state._mkdir(state)
+        lib.setup_state._write(state / "state.json", b"fixture")
+        for kwargs, expected in ((dict(mac=True), "--mac-apps"), (dict(mac_console=True), "--mac-console")):
+            cmd = lib.command(self.root, self.key, apps=True, **kwargs)
+            self.assertIn(expected, cmd)
+            self.assertIn("--inside-oswiz", cmd)
+            self.assertNotIn("--mac-feed", cmd)
+        for options in (dict(mac=True), dict(mac_console=True), dict(apps=True, mac=True, mac_console=True)):
+            with self.assertRaises(ValueError):
+                lib.command(self.root, self.key, **options)
 
     def test_mac_feeds_are_explicit_and_separate(self):
         item = self.register()

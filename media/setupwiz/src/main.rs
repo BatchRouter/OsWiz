@@ -35,6 +35,7 @@ enum Step {
 
 #[derive(Default)]
 struct Setup {
+    app_session: bool,
     step: Step,
     name: String,
     region: usize,
@@ -122,7 +123,8 @@ impl Setup {
             self.auto = false;
             self.begin(ctx);
         }
-        if !self.mac_feed
+        if !self.app_session
+            && !self.mac_feed
             && self
                 .last_poll
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
@@ -138,6 +140,13 @@ impl Setup {
         }
         while let Some(event) = self.runner.as_ref().and_then(|r| r.rx.try_recv().ok()) {
             match event {
+                Event::AppsReady => {
+                    if self.app_session {
+                        self.status = "Your Windows apps are open in ShellWiz.".into();
+                        self.record("Received the first Windows app window");
+                        self.minimize(ctx);
+                    }
+                }
                 Event::Apple(meta) => {
                     if !meta.restoring {
                         self.mac_texture = None;
@@ -218,6 +227,11 @@ impl Setup {
 impl eframe::App for Setup {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.pump(ui.ctx());
+        if self.app_session && self.runner.is_some() && ui.input(|i| i.viewport().close_requested())
+        {
+            ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
+            self.minimize(ui.ctx());
+        }
         self.draw(ui);
     }
 }
@@ -228,14 +242,26 @@ fn main() -> eframe::Result {
         None => (None, 0),
     };
     eprintln!("KWL_SETUP_START flags={flags}");
-    let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
+    let app_session = flags == 31 && std::path::Path::new("/run/wiz/surfaces.apps").is_file();
+    let viewport = if app_session {
+        eprintln!("KWL_WINDOWS_SESSION");
+        ViewportBuilder::default()
+            .with_title("Windows session")
+            .with_inner_size([960., 616.])
+            .with_min_inner_size([830., 530.])
+            .with_position([95., 32.])
+            .with_decorations(true)
+    } else {
+        ViewportBuilder::default()
             .with_inner_size([1152., 720.])
             .with_min_inner_size([830., 560.])
             .with_decorations(false)
             .with_position([0., 0.])
             .with_fullscreen(true)
-            .with_title("OsWiz Setup"),
+            .with_title("OsWiz Setup")
+    };
+    let options = eframe::NativeOptions {
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
@@ -246,6 +272,7 @@ fn main() -> eframe::Result {
             cc.egui_ctx.set_theme(Theme::Light);
             cc.egui_ctx.set_visuals(Visuals::light());
             Ok(Box::new(Setup {
+                app_session,
                 linked,
                 disk: flags & (8 | 64) != 0,
                 name: if flags & 64 != 0 {

@@ -99,7 +99,9 @@ and boots disk first without sending boot keys or setup answers. This is a
 cold start. Interrupting Setup before the installed disk can boot may require
 a new directory. No old disk is automatically replaced. The separate
 [installed apps experiment](../windows/installed_apps.md) requires a finished
-guest and manual guest driver setup.
+guest, the vioserial driver and manual sign-in. In this mode SetupWiz opens
+as a **Windows session** window in ShellWiz. Its controls are independent of
+the app windows. The deployment helper stages the driver offline.
 
 This is a live VM test. There is no installer for a physical machine.
 
@@ -108,7 +110,7 @@ This is a live VM test. There is no installer for a physical machine.
 The guest talks only to `/run/wiz/windows.sock`. KernelWiz routes its bytes
 through the existing virtio console. The Windows helper connects to QEMU's
 AF_UNIX socket in a private temporary directory. The greeting is `OWS1` and
-one byte of flags. Bits 0 to 6 signal disk support, automatic evidence,
+one byte of flags. Bits 0 to 6 signal disk support, automatic start,
 saved disk support, resume, manual controls, a Mac feed and the disposable
 navigation check. The guest sends one JSON line of at most 4096 bytes.
 The helper validates the selected mode and supplies no guest-selected path
@@ -117,7 +119,12 @@ or command to QEMU.
 Replies consist of a type byte, a little-endian 32-bit length and a body.
 `S` is a bounded stage event and `P` is a PNG of the Windows framebuffer.
 At most one image awaits an `F` acknowledgment. `X` ends the session and `H`
-requests powerdown of a saved VM. Only `--control` permits interactive input.
+requests powerdown of a saved VM. Input requires the controls view, using
+`--control` during setup or `--inside-oswiz` for the installed app test.
+In an app session the host sends one empty `W` event after the Linux
+renderer reports the first app frame and SetupWiz acknowledges video.
+SetupWiz releases console controls and minimizes its window. Background
+video checks slow to once every four seconds until controls are active.
 The host validates fixed keyboard and pointer events and converts them to
 QMP requests. New DVD sessions receive F9 during the initial boot prompt.
 The normal progress bar counts verified boot stages. During automatic

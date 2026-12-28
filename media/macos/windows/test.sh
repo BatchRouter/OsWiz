@@ -8,11 +8,13 @@ fi
 cd "$(dirname "$0")"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
-swiftc -frontend -parse -swift-version 5 -parse-as-library -target arm64-apple-macosx14.2 WindowLink.swift Windows.swift Capture.swift
-swiftc -frontend -parse -swift-version 5 -parse-as-library -target arm64-apple-macosx14.2 Sample.swift
+for arch in arm64 x86_64; do
+    swiftc -frontend -parse -swift-version 5 -parse-as-library -target "$arch-apple-macosx14.2" WindowLink.swift Windows.swift Capture.swift
+    swiftc -frontend -parse -swift-version 5 -parse-as-library -target "$arch-apple-macosx14.2" Sample.swift
+done
 swiftc -swift-version 5 -parse-as-library -module-cache-path "$scratch/modules" \
     -O WindowLink.swift Windows.swift Tests.swift -o "$scratch/tests"
 "$scratch/tests" "$@"
-if [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]]; then
+if [[ $(uname -s) == Darwin ]]; then
     bash build.sh "$scratch/bin"
 fi

@@ -23,6 +23,10 @@ if [ -x /usr/local/bin/mac-viewer ] &&
     mac_apps=1
     touch /run/wiz/macos.apps
 fi
+if [ "$windows_apps" = 0 ] && [ -x /usr/local/bin/setupwiz ] &&
+    [ -x /usr/local/bin/wiz-surfaces ] && /usr/local/bin/wiz-console --apps surfaces; then
+    touch /run/wiz/surfaces.apps
+fi
 if [ -x /usr/bin/wiz-companion ] && [ ! -x /usr/local/bin/setupwiz ]; then
     for system in windows macos; do
         [ ! -f "/run/wiz/$system.apps" ] || continue
@@ -81,6 +85,19 @@ if { [ -x /usr/bin/wiz-companion ] || [ -x /usr/local/bin/wiz-surfaces ] ||
     kill -0 "$monitor" 2>/dev/null && [ -x /usr/local/bin/wiz-console ]; then
     /usr/local/bin/wiz-console >/dev/console 2>&1 &
     consoles=$!
+    if [ -f /run/wiz/surfaces.apps ]; then
+        (
+            socket=/run/wiz/surfaces.sock
+            attempt=0
+            until [ -S "$socket" ]; do
+                attempt=$((attempt + 1))
+                [ "$attempt" -lt 100 ] || { echo KWL_SURFACE_UNAVAILABLE; exit 1; }
+                sleep .1
+            done
+            echo KWL_SURFACE_STARTED
+            /usr/local/bin/wiz-surfaces "$socket" || echo KWL_SURFACE_FAILED
+        ) >/dev/console 2>&1 &
+    fi
     if [ "$mac_apps" = 1 ]; then
         (
             socket=/run/wiz/macos.sock

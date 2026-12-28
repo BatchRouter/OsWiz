@@ -18,7 +18,10 @@ MARKERS = ["Entering KernelWiz", "SVM_CAPS", "KW_MEDIA", "SVM_IO_OK", "SVM_GUARD
            "KWL_DESKTOP_READY", "KWL_DESKTOP_DONE"]
 
 
-def machine(qemu, iso, link=None, headless=False, mac_link=None, *, windows_apps=False, mac_apps=False):
+def machine(qemu, iso, link=None, headless=False, mac_link=None, *, windows_apps=False, mac_apps=False,
+            surface_link=None):
+    if surface_link and (not link or windows_apps or str(surface_link) in (str(link), str(mac_link))):
+        raise ValueError("A separate app link requires a dedicated Windows console and distinct sockets")
     if not stat.S_ISREG(iso.lstat().st_mode):
         raise ValueError("Use a regular OsWiz ISO file")
     cmd = [qemu, "-no-user-config", "-nodefaults", "-no-reboot", "-nic", "none",
@@ -31,7 +34,8 @@ def machine(qemu, iso, link=None, headless=False, mac_link=None, *, windows_apps
     if headless:
         cmd.extend(["-display", "none"])
     for name, addr, path in (("windows", 12 if windows_apps else 10, link),
-                             ("macos", 13 if mac_apps else 11, mac_link)):
+                             ("macos", 13 if mac_apps else 11, mac_link),
+                             ("surfaces", 14, surface_link)):
         if not path:
             continue
         endpoint = str(path).replace(",", ",,")

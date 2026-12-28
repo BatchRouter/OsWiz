@@ -1,6 +1,8 @@
 # OsWiz
 
-[Bootable KernelWiz desktop CD](media/README.md) starts KernelWiz first. Its RAM-only Linux guest runs the upstream ShellWiz and FileWiz. The private builder can include a Windows DVD, an answer image and a macOS restore archive. Windows 11 Setup ran from the embedded DVD in a separate QEMU process and reached its license screen on ShellWiz. A second channel passed a simulated VNC handshake. The [Mac host helper](media/macos/host/README.md) still needs testing on Apple silicon.
+The [bootable desktop CD](media/README.md) starts KernelWiz first. Its RAM-only Linux guest runs the upstream ShellWiz and FileWiz. The [private media builder](media/VM-LIBRARY.md) combines the desktop, a user-supplied Windows DVD and an optional macOS restore archive.
+
+On the Windows lab host, SetupWiz deployed Tiny11 to a new virtual disk and reached Windows first-run setup inside ShellWiz. The [app session](media/windows/installed_apps.md) uses one host display. Windows still runs as a separate WHPX guest. A [diskless diagnostic](media/windows/setup_diagnostic.md) verified typing in two Windows PE editors while the Mac viewer replayed synthetic frames. Signed-in Windows apps, a live Mac and bare-metal installation remain unverified.
 
 [Two guests under KernelWiz](docs/paired-guests.md) covers two independent Linux boots, eight cross-guest worker requests and a separate desktop test that enters UEFI in slot two and resumes the real ShellWiz environment. The [UEFI and DVD experiment](docs/firmware-dvd.md) reaches the DXE driver phase and independently reads the Windows x64 EFI file through KernelWiz.
 

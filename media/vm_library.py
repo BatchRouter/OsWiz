@@ -137,10 +137,12 @@ def kit_pin(name):
         raise ValueError("Configure the trusted kit digest in " + key) from exc
 
 
-def command(root, key, *, apps=False, mac=False):
+def command(root, key, *, apps=False, mac=False, mac_console=False):
     """No executable, state directory, command or extra argument comes from the record."""
     build = read(root, key)
     saved = build.saved(root)
+    if mac_console and (not apps or mac):
+        raise ValueError("A Mac console pipe requires an app session with no other Mac feed")
     if apps and not saved:
         raise ValueError("Install Windows and finish first-run setup before testing apps")
     windows = KIT / "media/windows"
@@ -151,15 +153,18 @@ def command(root, key, *, apps=False, mac=False):
             "--state", str(build.state(root))]
     if not apps:
         args += ["--setupwiz", "--control"]
+    if mac_console:
+        args += ["--mac-console"]
     if mac:
-        if not build.ipsw:
+        if not apps and not build.ipsw:
             raise ValueError("The chosen build has no Mac restore image")
         args += ["--mac-apps" if apps else "--mac-feed"]
     if saved:
         args += ["--iso", str(KIT / "OsWiz.iso"), "--iso-sha256", kit_pin("BASE"),
                  "--install-sha256", build.iso]
         if apps:
-            args += ["--tools", str(advanced / "OsWiz-Tools.iso"), "--tools-sha256", kit_pin("TOOLS")]
+            args += ["--inside-oswiz", "--tools", str(advanced / "OsWiz-Tools.iso"),
+                     "--tools-sha256", kit_pin("TOOLS")]
         else:
             args += ["--resume", "--disk-only"]
     else:
@@ -194,6 +199,10 @@ def picker(parent, root, preferred=None):
     menu.current(next((n for n, b in enumerate(builds) if preferred and Path(b.image) == preferred), 0))
     details = tk.StringVar()
     ttk.Label(box, textvariable=details, wraplength=560, justify="left").grid(sticky="w", pady=12)
+    include_apps = tk.BooleanVar(master=window, value=False)
+    include = ttk.Checkbutton(box, text="Show approved Mac windows during the app test (view only)",
+                              variable=include_apps)
+    include.grid(sticky="w", pady=(0, 12))
     buttons = ttk.Frame(box)
     buttons.grid(sticky="e")
     def start(apps=False, mac=False):
@@ -201,13 +210,18 @@ def picker(parent, root, preferred=None):
         try:
             cmd = command(root, build.iso, apps=apps, mac=mac)
             if mac:
-                from macos.installer_link.installer_receive import start_viewer
-                alias = simpledialog.askstring("Mac restore preview",
-                    "Enter the previously verified SSH alias of the Apple silicon Mac.", parent=window)
+                if apps:
+                    from macos.transport.receive import start_viewer
+                    title, kind = "View selected Mac windows", "window sharing"
+                else:
+                    from macos.installer_link.installer_receive import start_viewer
+                    title, kind = "Mac restore preview", "installer"
+                alias = simpledialog.askstring(title,
+                    "Enter the previously verified SSH alias of the Mac.", parent=window)
                 if not alias:
                     return
                 session = simpledialog.askstring("Connect and boot",
-                    "Enter the private one-use installer ID. OK connects to the Mac and starts OsWiz.",
+                    f"Enter the private one-use {kind} ID. OK connects to the Mac and starts OsWiz.",
                     show="*", parent=window)
                 if not session:
                     return
@@ -221,6 +235,7 @@ def picker(parent, root, preferred=None):
         boot.state(["disabled"])
         link.state(["disabled"])
         apps_button.state(["disabled"])
+        include.state(["disabled"])
         details.set("The launcher is checking the image. Keep the terminal open. Setup runs in the VM.")
         def poll():
             if vm.poll() is None:
@@ -233,7 +248,8 @@ def picker(parent, root, preferred=None):
         poll()
     link = ttk.Button(buttons, text="Boot with Mac preview…", command=lambda: start(mac=True))
     link.pack(side="left")
-    apps_button = ttk.Button(buttons, text="Test installed apps", command=lambda: start(True))
+    apps_button = ttk.Button(buttons, text="Test installed apps",
+                             command=lambda: start(apps=True, mac=include_apps.get()))
     apps_button.pack(side="left", padx=8)
     boot = ttk.Button(buttons, command=start)
     boot.pack(side="left")
@@ -246,12 +262,15 @@ def picker(parent, root, preferred=None):
             boot.state(["disabled"])
             link.state(["disabled"])
             apps_button.state(["disabled"])
+            include.state(["disabled"])
             return
         boot.configure(text="Resume VM" if saved else "Boot installer in VM")
         boot.state(["!disabled"])
         link.state(["!disabled" if build.ipsw else "disabled"])
         apps_button.state(["!disabled" if saved else "disabled"])
-        mode = ("Resume the saved disk. Use the app test only after Windows first-run setup. It opens both VM consoles."
+        include.state(["!disabled" if saved else "disabled"])
+        include_apps.set(False)
+        mode = ("Resume the saved disk. After Windows setup, use Test installed apps to open apps inside ShellWiz."
                 if saved else "Review settings inside SetupWiz. Only an explicit install creates a new 64 GiB sparse VM disk.")
         if build.ipsw:
             mode += " The Mac restore image needs a separate Apple silicon host."
@@ -269,11 +288,15 @@ def main():
     mode.add_argument("--boot", metavar="BUILD_SHA256")
     mode.add_argument("--apps", metavar="BUILD_SHA256")
     parser.add_argument("--iso-sha256")
-    parser.add_argument("--mac", action="store_true", help="Read the separate, explicitly started Mac pipe")
+    feed = parser.add_mutually_exclusive_group()
+    feed.add_argument("--mac", action="store_true", help="Read a restore preview with --boot or selected Mac windows with --apps")
+    feed.add_argument("--mac-console", action="store_true", help="Read a view-only QEMU P6 display pipe with --apps")
     args = parser.parse_args()
     try:
         if not args.library or bool(args.register) != (args.iso_sha256 is not None):
             raise ValueError("Select --library and provide --iso-sha256 only with --register")
+        if args.mac_console and not args.apps:
+            raise ValueError("Mac console input requires --apps")
         if args.mac and not (args.boot or args.apps):
             raise ValueError("Mac input requires an explicit VM launch")
         if args.register:
@@ -282,7 +305,8 @@ def main():
             for item in entries(args.library):
                 print(item.iso, "saved" if item.saved(args.library) else "new", item.image)
         else:
-            cmd = command(args.library, args.boot or args.apps, apps=bool(args.apps), mac=args.mac)
+            cmd = command(args.library, args.boot or args.apps, apps=bool(args.apps),
+                          mac=args.mac, mac_console=args.mac_console)
             sys.exit(subprocess.call(cmd))
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))

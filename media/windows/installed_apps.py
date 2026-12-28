@@ -1,6 +1,6 @@
 """Run an installed Windows lab VM and publish guest app windows to the OsWiz desktop."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import os
 from pathlib import Path
@@ -12,8 +12,11 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 
 import whpx
+import mac_console
+import setup_host
 import setup_state
 from integration.guest_bridge import exchange
 from integration.macwindows import bridge as mac
@@ -46,14 +49,17 @@ def windows_command(qemu, state, tools, display="gtk"):
                 "-device", "virtio-serial-pci,id=wzfbus",
                 "-chardev", "socket,id=wzf,path=provider.sock,server=on,wait=off",
                 "-device", "virtserialport,bus=wzfbus.0,chardev=wzf,name=org.oswiz.windows.0"])
+    if display == "none":
+        cmd.extend(["-device", "usb-tablet"])
     if tools:
         # Only the explicitly pinned tools CD. No Setup media or answer USB.
         cmd.extend(whpx.optical(tools, 0, tools.stat().st_size))
     return cmd
 
 
-def desktop_command(qemu, iso, display="gtk", *, mac_apps=False):
-    cmd = whpx.boot.machine(qemu, iso, Path("windows.sock"), windows_apps=True,
+def desktop_command(qemu, iso, display="gtk", *, mac_apps=False, inside_oswiz=False):
+    cmd = whpx.boot.machine(qemu, iso, Path("windows.sock"), windows_apps=not inside_oswiz,
+                            surface_link=Path("surfaces.sock") if inside_oswiz else None,
                             mac_link=Path("macos.sock") if mac_apps else None, mac_apps=mac_apps)
     cmd.extend(["-display", display])
     cmd[cmd.index("-serial") + 1] = "file:desktop.log"
@@ -66,26 +72,35 @@ def mac_ready(desktop):
 
 
 @contextmanager
-def mac_view(desktop, folder, source):
-    """A trusted, view-only WZM1 pipe can coexist with Windows app windows."""
+def mac_view(desktop, folder, source, *, console=False):
+    """A trusted, view-only P6 or WZM1 pipe can coexist with Windows app windows."""
     if source is None:
         yield
         return
-    mac_ready(desktop)
+    label = "Mac console" if console else "Mac app"
+    try:
+        mac_ready(desktop)
+        channel = cable(folder / "macos.sock")
+    except BaseException:
+        source.close()
+        raise
     stopping = threading.Event()
     errors = []
-    with cable(folder / "macos.sock") as peer:
+    with channel as peer:
         peer.settimeout(120)
 
         def display():
             try:
                 with source:
-                    mac.stream(desktop, peer, source, check=False, evidence=None)
-                print("Mac app stream ended.", flush=True)
+                    if console:
+                        mac_console.display(desktop, peer, source)
+                    else:
+                        mac.stream(desktop, peer, source, check=False, evidence=None)
+                print(f"{label} stream ended.", flush=True)
             except (OSError, EOFError, ValueError, RuntimeError) as error:
                 if not stopping.is_set():
                     errors.append(error)
-                    print("Mac app stream failed. Shut down the Windows guest normally.",
+                    print(f"{label} stream failed. Shut down the Windows guest normally.",
                           file=sys.stderr, flush=True)
             finally:
                 try:
@@ -108,14 +123,19 @@ def mac_view(desktop, folder, source):
                 pass
             worker.join(1)
         if errors:
-            raise RuntimeError("The Mac application pipe failed") from errors[0]
+            raise RuntimeError(f"The {label} pipe failed") from errors[0]
 
 
-def mac_source(enabled):
+def check_mac_pipe(console):
+    if not stat.S_ISFIFO(os.fstat(0).st_mode):
+        option, protocol = ("--mac-console", "P6") if console else ("--mac-apps", "WZM1")
+        raise ValueError(f"{option} requires a dedicated binary {protocol} pipe on stdin")
+
+
+def mac_source(enabled, *, console=False):
     if not enabled:
         return None
-    if not stat.S_ISFIFO(os.fstat(0).st_mode):
-        raise ValueError("--mac-apps requires a dedicated binary WZM1 pipe on stdin")
+    check_mac_pipe(console)
     return os.fdopen(os.dup(0), "rb")
 
 
@@ -167,6 +187,75 @@ def serve(desktop, windows, folder):
                 wait_shutdown(windows)
 
 
+def open_panel(console, desktop):
+    """Start the guest-side app session and accept only a resume request."""
+    # Disk, auto-start, saved state, resume and explicit controls. No setup answers.
+    console.sendall(b"OWS1\x1f")
+    line = setup_host.request(console, desktop)
+    if line is None:
+        raise RuntimeError("SetupWiz closed before Windows could resume")
+    profile = setup_host.read_profile(line, save=True, resume=True)
+    monitor = setup_host.Monitor(profile, console)
+    monitor.report(1, "Verified OsWiz boot media")
+    monitor.report(2, "KernelWiz and ShellWiz running")
+    return monitor
+
+
+def serve_embedded(desktop, windows, folder):
+    """Keep the saved Windows console usable independently of the app stream."""
+    args = SimpleNamespace(control=True, resume=True, check_profile=False, evidence=None, inside_oswiz=True)
+    with cable(folder / "windows.sock") as console:
+        monitor = open_panel(console, desktop)
+        with cable(folder / "surfaces.sock") as surfaces, cable(folder / "provider.sock") as provider:
+            stopping = threading.Event()
+            failures = []
+
+            def relay():
+                try:
+                    exchange(surfaces, provider)
+                    print("WZF1_BRIDGE_CLOSED", flush=True)
+                except Exception as exc:
+                    # QEMU closes its chardev just before the process exits.
+                    if isinstance(exc, (EOFError, OSError)) and stopping.wait(1):
+                        return
+                    if windows.vm.poll() is None:
+                        failures.append(exc)
+                        print("App stream failed. Shut down Windows through SetupWiz.",
+                              file=sys.stderr, flush=True)
+
+            worker = threading.Thread(target=relay, daemon=True)
+            resumed = True
+            try:
+                try:
+                    windows.request("cont")
+                except RuntimeError:
+                    # QMP rejected cont. No live guest to power down.
+                    resumed = False
+                    raise
+                worker.start()
+                monitor.report(3, "Windows running. Sign in and run SHOWAPPS.CMD from the tools CD.")
+                print("WZF1_BRIDGE_READY", flush=True)
+                print("In SetupWiz, open controls, sign in manually and run SHOWAPPS.CMD "
+                      "from the tools CD. Shut down Windows before closing OsWiz.", flush=True)
+                setup_host.watch(args, monitor, desktop, windows, folder, None, saved=True)
+            finally:
+                stopping.set()
+                for peer in (surfaces, provider):
+                    with suppress(OSError):
+                        peer.shutdown(socket.SHUT_RDWR)
+                    # Winsock shutdown alone may leave a pending recv blocked.
+                    with suppress(OSError):
+                        peer.close()
+                if resumed:
+                    setup_host.disconnect_saved(windows.vm)
+                if worker.ident is not None:
+                    worker.join(3)
+            if failures:
+                raise RuntimeError("Private Windows app stream failed") from failures[0]
+            if windows.vm.poll() != 0:
+                raise RuntimeError("Windows did not exit cleanly")
+
+
 def wait_shutdown(windows):
     # whpx.process normally terminates a preview on context exit. Hold the
     # state lock until the writable guest has actually finished instead.
@@ -184,6 +273,10 @@ def wait_shutdown(windows):
 def run(args):
     if sys.platform != "win32":
         raise ValueError("Use a Windows WHPX host")
+    console = getattr(args, "mac_console", False)
+    mac_enabled = args.mac_apps or console
+    if mac_enabled:
+        check_mac_pipe(console)
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64.exe"))
     if not qemu:
         raise ValueError("Set QEMU to a Windows build with WHPX and a local display")
@@ -210,20 +303,27 @@ def run(args):
                                  iso_sha256=enrollment,
                                  dvd_sha256=args.dvd_sha256.lower(),
                                  code_sha256=hashlib.sha256(code).hexdigest()) as state:
-            cmd = desktop_command(qemu, cd.path, args.display, mac_apps=args.mac_apps)
+            inside = getattr(args, "inside_oswiz", False)
+            cmd = desktop_command(qemu, cd.path, args.display, mac_apps=mac_enabled, inside_oswiz=inside)
             with whpx.process(cmd, folder, serial, "desktop") as (desktop, desktop_timer):
-                text = desktop.wait(lambda s: "KWL_CONSOLE_OPEN windows" in s and
-                                    "KWL_SURFACE_STARTED" in s, 450)
+                markers = ["KWL_CONSOLE_OPEN windows", "KWL_SURFACE_STARTED"]
+                if inside:
+                    markers.extend(["KWL_CONSOLE_OPEN surfaces", "KWL_SETUP_LAUNCHED"])
+                text = desktop.wait(lambda s: all(marker in s for marker in markers), 450)
                 whpx.boot.verify(text.splitlines())
                 cd.unchanged()
                 desktop_timer.cancel()
                 if tools:
                     tools_image(tools, args.tools_sha256)
-                command = windows_command(qemu, state, tools, args.display)
-                with mac_view(desktop, folder, mac_source(args.mac_apps)):
+                command = windows_command(qemu, state, tools, "none" if inside else args.display)
+                source = mac_source(mac_enabled, console=console)
+                with mac_view(desktop, folder, source, console=console):
                     with whpx.process(command, folder, serial, "installed Windows") as (windows, timer):
                         timer.cancel()
-                        serve(desktop, windows, folder)
+                        if inside:
+                            serve_embedded(desktop, windows, folder)
+                        else:
+                            serve(desktop, windows, folder)
 
 
 def main():
@@ -236,8 +336,13 @@ def main():
     parser.add_argument("--state", type=Path, required=True, help="existing installed SetupWiz state directory")
     parser.add_argument("--tools", type=Path, help="optional read-only guest tools CD")
     parser.add_argument("--tools-sha256")
-    parser.add_argument("--mac-apps", action="store_true",
-                        help="Also show approved Mac app windows from a private WZM1 stdin pipe")
+    parser.add_argument("--inside-oswiz", action="store_true",
+                        help="Show the Windows console and app windows inside OsWiz only")
+    apple = parser.add_mutually_exclusive_group()
+    apple.add_argument("--mac-apps", action="store_true",
+                       help="Also show approved Mac app windows from a private WZM1 stdin pipe")
+    apple.add_argument("--mac-console", action="store_true",
+                       help="View an already running Intel Mac VM from a private binary P6 stdin pipe")
     parser.add_argument("--display", choices=["sdl", "gtk"], default="gtk",
                         help="local QEMU windows only (default: gtk)")
     try:

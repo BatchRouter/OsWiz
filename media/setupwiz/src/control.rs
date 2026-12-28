@@ -126,7 +126,14 @@ impl Setup {
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         back |= ui
-                            .add_sized([194., 36.], Button::new("Back to setup   F12"))
+                            .add_sized(
+                                [194., 36.],
+                                Button::new(if self.app_session {
+                                    "Back to apps   F12"
+                                } else {
+                                    "Back to setup   F12"
+                                }),
+                            )
                             .clicked();
                         if ui
                             .add_sized([145., 36.], Button::new("Ctrl + Alt + Del"))
