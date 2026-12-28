@@ -52,6 +52,14 @@ private func fixture() throws -> Data {
 struct Tests {
     static func main() throws {
         let args = ["capture", "org.example.Test", "123", "92,93", "2"]
+        try equal(try Selection(args).link, nil)
+        try equal(try Selection(["vsock"] + args.dropFirst()).link, .view)
+        let linked = try Selection(["vsock-buttons"] + args.dropFirst())
+        try equal(linked.link, .buttons)
+        try equal(linked.buttons, true)
+        try equal(WindowLink.view.address(family: 40), Data([12,40,0,0,47,194,0,0,2,0,0,0]))
+        try equal(WindowLink.buttons.address(family: 40), Data([12,40,0,0,48,194,0,0,2,0,0,0]))
+        print("PASS guest socket selection and packed Darwin guest-to-host addresses")
         for (index, bad) in [(0, "all"), (1, "*"), (1, "bad..name"), (2, "0"), (2, "-1"),
                              (3, "0"), (3, "1,2,3,4,5"), (3, "1,1"), (3, "1,"), (3, "9;rm"),
                              (4, "0"), (4, "301")] {

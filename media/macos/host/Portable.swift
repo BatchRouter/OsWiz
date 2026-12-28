@@ -57,6 +57,8 @@ enum BootMode: String {
     case standard = ""
     case recovery = "--recovery"
     case guestTools = "--guest-tools"
+    case appWindows = "--app-windows"
+    case appButtons = "--app-buttons"
 }
 
 enum Command {
@@ -83,7 +85,7 @@ enum Command {
         }
         guard (args.count == 2 && args[0] == "inspect") ||
               (args.count == 3 && args[0] == "install") else {
-            throw HostError("Usage: oswiz-mac capabilities | inspect IMAGE.ipsw | install IMAGE.ipsw NEW_BUNDLE | check BUNDLE | boot BUNDLE [--recovery | --guest-tools]")
+            throw HostError("Usage: oswiz-mac capabilities | inspect IMAGE.ipsw | install IMAGE.ipsw NEW_BUNDLE | check BUNDLE | boot BUNDLE [--recovery | --guest-tools | --app-windows | --app-buttons]")
         }
         let image = URL(fileURLWithPath: args[1])
         guard image.pathExtension.lowercased() == "ipsw" else {

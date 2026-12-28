@@ -19,6 +19,13 @@ class SetupDiagnosticTests(unittest.TestCase):
                       "AutoLogon", "UserAccounts", "ProductKey"):
             self.assertIsNone(root.find(".//{*}" + field))
 
+    def test_multi_only_changes_the_guest_publisher(self):
+        def answer(multi):
+            return probe.answer_usb(multi=multi)[33 * 512:].rstrip(b"\0")
+        self.assertIn(b"--guest-pe-windows", answer(True))
+        self.assertEqual(answer(False), answer(True).replace(
+            b"--guest-pe-windows", b"--guest-pe-notepad"))
+
     def test_no_disk_no_external_display_no_nic(self):
         cmd = probe.setup_command("qemu", Path("combined.iso"), 2048, 4096, Path("tools,lab.iso"))
         self.assertIn("whpx", cmd)
@@ -39,6 +46,8 @@ class SetupDiagnosticTests(unittest.TestCase):
             return 400, 200, bytes(pixels)
         dst = display(12, 12)
         self.assertTrue(probe.matches(dst, display(34, 20), 8, 8))
+        self.assertTrue(probe.matches(dst, display(34, 20), 8, 8, target=1))
+        self.assertFalse(probe.matches(dst, display(34, 20), 8, 8, target=2))
         self.assertFalse(probe.matches(dst, display(34, 20, shift=2), 8, 8))
         self.assertFalse(probe.matches(dst, display(34, 20, rows=0), 8, 8))
         self.assertFalse(probe.matches(dst, dst, -1, 0))

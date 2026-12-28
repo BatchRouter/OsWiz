@@ -29,6 +29,23 @@ class SurfaceTests(unittest.TestCase):
                     vm.terminate()
                     vm.wait(timeout=10)
 
+    def test_verify_only_unique_established_qemu_peer(self):
+        def row(pid=19, state=5, ip="127.0.0.1"):
+            return struct.pack("<I4sH2x4sH2xI", state, socket.inet_aton(ip), socket.htons(1234),
+                               socket.inet_aton("127.0.0.1"), socket.htons(5678), pid)
+
+        def match(*rows):
+            table = struct.pack("<I", len(rows)) + b"".join(rows)
+            return client.local_qemu_owner(table, 1234, 5678, 19)
+
+        self.assertTrue(match(row()))
+        self.assertTrue(match(row(state=2), row()))
+        for rows in [(), (row(9),), (row(state=2),), (row(ip="127.0.0.2"),),
+                     (row(), row()), (row(), row(12)), (row()[:-1],)]:
+            self.assertFalse(match(*rows))
+        self.assertFalse(client.local_qemu_owner(b"", 1234, 5678, 19))
+        self.assertFalse(client.local_qemu_owner(struct.pack("<I", 1) + row(), 5678, 1234, 19))
+
     def test_positions(self):
         lines = ["KWL_SURFACE_FRAME id=1 x=17 y=20 width=320 height=176 checksum=abcd1010",
                  "KWL_SURFACE_FRAME id=2 x=99 y=37 width=320 height=176 checksum=8888abcd",

@@ -21,6 +21,7 @@ func fail(_ error: Error, fraction: Double = 0) -> Never {
 @MainActor
 final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMachineDelegate {
     private let command: Command
+    private let relay: AppRelay?
     private var bundle: GuestBundle?
     private var installer: VZMacOSInstaller?
     private var installationProgress: NSKeyValueObservation?
@@ -28,9 +29,11 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
     private var vm: VZVirtualMachine?
     private var window: NSWindow?
     private var video: Task<Void, Never>?
+    private var appListener: AppListener?
 
-    init(_ command: Command) {
+    init(_ command: Command, relay: AppRelay?) {
         self.command = command
+        self.relay = relay
         super.init()
     }
 
@@ -40,6 +43,14 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
             guard geteuid() != 0 else { throw HostError("Run as a regular Mac user.") }
             umask(0o077)
             let command = try Command(Array(CommandLine.arguments.dropFirst()))
+            // Validate inherited descriptors before AppKit or the VM can
+            // allocate unrelated handles at those numbers.
+            let relay: AppRelay?
+            switch command {
+            case .boot(_, .appWindows): relay = try AppRelay(mode: .view)
+            case .boot(_, .appButtons): relay = try AppRelay(mode: .buttons)
+            default: relay = nil
+            }
             if case .capabilities = command {
                 let supported = VZVirtualMachine.isSupported
                 print(supported ? "virtualization=supported" : "virtualization=unavailable")
@@ -55,7 +66,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
                 FileHandle.standardOutput.write(try identity.checkReport() + Data([10]))
                 return
             }
-            let host = Host(command)
+            let host = Host(command, relay: relay)
             let app = NSApplication.shared
             app.delegate = host
             switch host.command {
@@ -137,6 +148,10 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
         bundle = store
         let identity = try store.load()
         let config = try store.configuration(identity, for: .boot)
+        if relay != nil {
+            config.socketDevices = [VZVirtioSocketDeviceConfiguration()]
+            try config.validate()
+        }
         if mode == .guestTools {
             guard let executable = Bundle.main.executableURL else { throw HostError("Missing host executable.") }
             let folder = try guestToolsDirectory(for: executable)
@@ -147,20 +162,30 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
             try config.validate()
         }
         let machine = VZVirtualMachine(configuration: config)
+        if let relay {
+            guard let device = machine.socketDevices.first as? VZVirtioSocketDevice else {
+                throw HostError("The VM has no VirtIO socket device.")
+            }
+            appListener = AppListener(relay, device: device)
+        }
         vm = machine
         machine.delegate = self
 
         let recovery = mode == .recovery
         let title = recovery ? "macOS Recovery" : (mode == .guestTools ? "macOS · Read-only guest tools" : "macOS")
-        display(machine, title: "\(title) · \(destination.lastPathComponent)", installing: false)
+        let sharing = relay == nil ? "" : (mode == .appButtons ? " · Window buttons" : " · Window viewing")
+        display(machine, title: "\(title)\(sharing) · \(destination.lastPathComponent)", installing: false)
         let setup = !recovery && ProcessInfo.processInfo.environment["OSWIZ_MAC_FIRST_BOOT"] == "1"
         let options = VZMacOSVirtualMachineStartOptions()
         options.startUpFromMacOSRecovery = recovery
-        machine.start(options: options) { error in
+        machine.start(options: options) { [relay] error in
             if let error { fail(error) }
             MacEvent(setup ? .setup : .running).report()
             print("\(title) VM started. NAT adapter \(identity.address).")
-            if !recovery {
+            if let relay {
+                let action = relay.mode == .buttons ? "vsock-buttons" : "vsock"
+                print("Run oswiz-windows \(action) with your selection inside the guest.")
+            } else if !recovery {
                 print("For ShellWiz, confirm the guest IP and Screen Sharing inside macOS.")
             }
         }

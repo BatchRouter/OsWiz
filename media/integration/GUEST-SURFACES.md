@@ -1,4 +1,4 @@
-# One classic Windows application in a ShellWiz window
+# Classic Windows application windows in ShellWiz
 
 This optional lab path connects **two private QEMU instances on Linux**.
 The [Rust provider](../windows/surfaces/notepad.rs) runs in the disposable
@@ -85,7 +85,7 @@ python3 -B media/integration/guest_bridge.py "$lab/linux-wzf.sock" "$lab/windows
 
 After `WZF1_BRIDGE_READY`, manually run **one** command in the Windows VM
 within 120 seconds. Use `oswiz-controls.exe --guest-notepad` for the
-temporary Notepad window. Use `oswiz-controls.exe --guest-port` for the two
+temporary Notepad window or `oswiz-controls.exe --guest-notepads` for two independently controlled editors on the private guest desktop. Use `oswiz-controls.exe --guest-port` for the two
 native test controls instead. The original no-argument invocation still
 supplies only the control fixture over pipes. Each run needs a fresh client.
 
@@ -94,6 +94,37 @@ directories. It validates each full frame and each input event, with one
 request outstanding. It has no authentication or encryption. Trust both
 VMs, their supervisor and the host account. The dedicated port is an
 explicit setup dependency, not proof of virtualization.
+
+## Multiple windows and smaller updates
+
+The WZA1 mode currently publishes **two independent temporary Notepad
+clients**. The Linux client gives each one its own X11 window, label
+and close action. Clicks use local client coordinates. Keystrokes update
+only the addressed editor. Each change sends the bounding rectangle of
+modified RGB pixels. Idle windows do not generate traffic.
+
+All fields are little endian. WZA1 uses these rules.
+
+- Each 12-byte header is `<4sHHHH>` with magic, slot ID, full width,
+  full height and `operation << 8 | count`. Count stays fixed at 1–4.
+- Initial operation 1 declares slots 1 through count in order. It sends a
+  nonempty, 48-byte printable ASCII label padded with zero bytes, followed
+  by top-down BGRX pixels. Maximum dimensions are 960 × 640. The Rust
+  provider emits 320 × 176.
+- Each eight-byte `<HHHH>` event contains ID, kind and two arguments.
+  Kind 1 carries a printable ASCII character, Enter or Backspace and zero.
+  Kind 2 carries a left click at local x and y. Kind 3 closes the addressed
+  editor and requires both arguments to be zero.
+- One request is outstanding. Operation 2 repeats the original slot
+  dimensions and appends `<HHHH>` for x, y, patch width and patch height
+  followed by packed BGRX rows. Four zeros acknowledge no change.
+  Operation 3 has zero dimensions, no body and retires the slot. There
+  is no remote process launch, resizing or slot reuse.
+
+The bridge and viewer reject malformed frames, mixed protocols and stale
+slots. The [diskless deployment check](../windows/setup_diagnostic.md)
+uses this protocol with `--multi`. The [X11 client test](check_surfaces.py)
+expects a fresh private virtual display and synthetic records.
 
 ## Limits and checks
 
@@ -109,7 +140,7 @@ non-ASCII input, pointer selection, persistence and resize are unsupported.
 [WZF1](CONTROLS.md) with ID 1 only. A 320 × 176 BGRX frame opens the
 window. Each accepted key produces a frame. A zero-size reply acknowledges
 close. A connection cannot change protocols. Existing bridge status markers
-use the WZF1 prefix for both modes.
+use the WZF1 prefix for all three modes.
 
 Run the Windows Rust tests from CONTROLS.md. On Linux, run
 `cd media/integration && python3 -B -m unittest test_guest_bridge test_native_windows`.

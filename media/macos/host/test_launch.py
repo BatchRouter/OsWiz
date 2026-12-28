@@ -71,8 +71,12 @@ case ${0##*/} in
                     echo tools >> "$LOG"
                 elif [[ $# == 3 ]]; then
                     [[ ! -e $tools ]]
-                    [[ $3 == --recovery ]]
-                    echo recovery >> "$LOG"
+                    case "$3" in
+                        --recovery) echo recovery >> "$LOG" ;;
+                        --app-windows) echo windows >> "$LOG" ;;
+                        --app-buttons) echo buttons >> "$LOG" ;;
+                        *) exit 5 ;;
+                    esac
                 else
                     [[ $# == 2 && ! -e $tools ]]
                 fi ;;
@@ -139,6 +143,17 @@ class LaunchTest(unittest.TestCase):
         self.launch("boot", self.vm, "--guest-tools", fail="archive", expected="capabilities")
         self.launch("boot", self.vm, "--guest-tools", "--recovery")
         self.launch("boot", self.vm, "--guest-tools", self.root)
+        self.launch("boot", self.vm, expected="capabilities check boot", success=True)
+
+    def test_explicit_app_socket(self):
+        self.launch("setup", self.vm, self.iso, SHA, "--app-windows")
+        self.launch("resume", self.vm, SHA, "--app-buttons")
+        self.vm.mkdir()
+        (self.vm / "Installed.plist").write_text("ok")
+        self.launch("boot", self.vm, "--app-buttons", "--guest-tools")
+        self.launch("boot", self.vm, "--app-windows", "--recovery")
+        for mode in ("windows", "buttons"):
+            self.launch("boot", self.vm, "--app-" + mode, expected="capabilities check boot " + mode, success=True)
         self.launch("boot", self.vm, expected="capabilities check boot", success=True)
 
     def test_setup_with_guest_tools(self):

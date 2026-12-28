@@ -59,6 +59,7 @@ and `vm` variables for the following commands.
 | Import finished but installation has not started | `bash "$launcher" resume "$vm" "$MAC_SHA"` |
 | Installation finished, including after cancelling BOOT | `bash "$launcher" boot "$vm"` |
 | Copy the [guest tools](#transfer-guest-tools-offline) on a single boot | `bash "$launcher" boot "$vm" --guest-tools` |
+| Publish [selected app windows](#selected-app-windows-over-virtio) to a local test reader | `bash "$launcher" boot "$vm" --app-windows 4>&1 1>&2 \| wc -c` |
 | Complete installation needs [Recovery](#persistence-and-recovery) | `bash "$launcher" boot "$vm" --recovery` |
 
 `resume` verifies the cache before inspection and again after confirmation.
@@ -274,6 +275,60 @@ and boots without the explicit option leave the share detached.
    volume is gone and the copied tools remain in the guest. The launcher
    removes its temporary files on normal exit.
 
+## Selected app windows over VirtIO
+
+After copying the latest guest tools and shutting down the guest, choose
+**one** of the following modes for the next boot. These modes attach a
+VM-local socket device without any shared folder. The Mac host opens no
+IP listener. Ordinary boot, restore, Recovery and guest-tools mode do not
+install this listener.
+
+For a first read-only check, run this in the Mac host terminal. The
+redirection order keeps binary frames separate from diagnostic output.
+The byte counter discards the pixels.
+
+```sh
+set -o pipefail
+bash "$launcher" boot "$vm" --app-windows 4>&1 1>&2 | wc -c
+```
+
+In the **guest**, follow the [provider steps](../windows/README.md#publish-to-the-physical-mac)
+to select windows and approve sharing. Expect a nonzero byte count after
+the provider ends. Keep the terminal open while the VM runs. A count
+alone does not verify that a viewer displayed the pixels.
+
+To supply a real reader use a dedicated write-only pipe on descriptor
+4. The stream is standard WZM1. The optional button mode also requires a
+separate read-only WZB1 pipe on descriptor 5 and guest approval. Use
+fresh private FIFOs with trusted peers already waiting. Never redirect
+these descriptors to files.
+
+```sh
+bash "$launcher" boot "$vm" --app-buttons 4> "$FRAME_PIPE" 5< "$BUTTON_PIPE"
+```
+
+This connects the macOS guest **to its physical Mac**. Running the
+[Linux bridge](../../integration/macwindows/BRIDGE.md#button-return-pipe)
+on another computer still needs a trusted connection between computers.
+Do not expose these unauthenticated pipes publicly. The same guest's
+other processes could claim the first connection. Use a disposable VM
+with only trusted software.
+
+The [socket device](https://developer.apple.com/documentation/virtualization/vzvirtualmachineconfiguration/socketdevices)
+accepts one guest connection per boot via a [VirtIO socket listener](https://developer.apple.com/documentation/virtualization/vzvirtiosocketlistenerdelegate).
+Port 49711 offers viewing and 49712 offers buttons. The guest checks
+the four-byte mode greeting before publishing a frame. The host checks
+the stream identity, sequence, window count, geometry, payload sizes
+and closures. Button requests must match a published revision. A stopped
+or failed relay leaves the guest running. Shut it down normally before
+starting another session.
+
+The portable test uses unnamed socket pairs and anonymous pipes to check
+both modes, malformed input, fragmented frames, the mode greeting and
+stale button rejection. A native Mac run is still required to establish
+SDK compatibility, VirtIO socket availability, guest permissions and
+end-to-end rendering.
+
 ## Connect the correct guest to ShellWiz
 
 1. In macOS **inside the VM**, finish setup and configure password-protected
@@ -358,7 +413,7 @@ valid OS image or starts a VM.
 The launcher tests use an unprivileged account and a private pseudo-terminal
 to exercise actual Bash prompts, cached-media hashing, cancellation, failure
 handling and existing-bundle reuse. They substitute mock platform commands,
-compilation, signing, archiving, importer and VM operations. The ten cases passed under
+compilation, signing, archiving, importer and VM operations. The eleven cases passed under
 Ubuntu 24.04 WSL2. A real Mac launcher run remains unverified.
 
 On Linux without Swift the script still runs the launcher tests and checks

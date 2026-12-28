@@ -1,10 +1,12 @@
-"""Run an installed Windows lab VM and publish one app to the OsWiz desktop."""
+"""Run an installed Windows lab VM and publish guest app windows to the OsWiz desktop."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -14,6 +16,7 @@ import time
 import whpx
 import setup_state
 from integration.guest_bridge import exchange
+from integration.macwindows import bridge as mac
 from setup_host import cable
 
 
@@ -53,11 +56,71 @@ def windows_command(qemu, state, tools, display="gtk"):
     return cmd
 
 
-def desktop_command(qemu, iso, display="gtk"):
-    cmd = whpx.boot.machine(qemu, iso, Path("windows.sock"), windows_apps=True)
+def desktop_command(qemu, iso, display="gtk", *, mac_apps=False):
+    cmd = whpx.boot.machine(qemu, iso, Path("windows.sock"), windows_apps=True,
+                            mac_link=Path("macos.sock") if mac_apps else None, mac_apps=mac_apps)
     cmd.extend(["-display", display])
     cmd[cmd.index("-serial") + 1] = "file:desktop.log"
     return cmd
+
+
+def mac_ready(desktop):
+    mac.wait_for(desktop, "KWL_MAC_VIEWER_WZM1", 45)
+    mac.wait_for(desktop, "KWL_CONSOLE_OPEN macos", 45)
+
+
+@contextmanager
+def mac_view(desktop, folder, source):
+    """A trusted, view-only WZM1 pipe can coexist with Windows app windows."""
+    if source is None:
+        yield
+        return
+    mac_ready(desktop)
+    stopping = threading.Event()
+    errors = []
+    with cable(folder / "macos.sock") as peer:
+        peer.settimeout(120)
+
+        def display():
+            try:
+                with source:
+                    mac.stream(desktop, peer, source, check=False, evidence=None)
+                print("Mac app stream ended.", flush=True)
+            except (OSError, EOFError, ValueError, RuntimeError) as error:
+                if not stopping.is_set():
+                    errors.append(error)
+                    print("Mac app stream failed. Shut down the Windows guest normally.",
+                          file=sys.stderr, flush=True)
+            finally:
+                try:
+                    peer.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+        # A silent writer can block a read. Use a dedicated pipe handle,
+        # never the interpreter's shared stdin buffer. The process owns the
+        # reader for one VM session. Closing the reader cannot end Windows.
+        worker = threading.Thread(target=display, daemon=True)
+        worker.start()
+        try:
+            yield
+        finally:
+            stopping.set()
+            try:
+                peer.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            worker.join(1)
+        if errors:
+            raise RuntimeError("The Mac application pipe failed") from errors[0]
+
+
+def mac_source(enabled):
+    if not enabled:
+        return None
+    if not stat.S_ISFIFO(os.fstat(0).st_mode):
+        raise ValueError("--mac-apps requires a dedicated binary WZM1 pipe on stdin")
+    return os.fdopen(os.dup(0), "rb")
 
 
 def serve(desktop, windows, folder):
@@ -86,7 +149,8 @@ def serve(desktop, windows, folder):
                 raise
             worker.start()
             print("WZF1_BRIDGE_READY", flush=True)
-            print("In the Windows VM, launch OSWIZ.EXE --guest-notepad manually. "
+            print("Inside the Windows lab VM, run OSWIZ.EXE --guest-notepad for one editor "
+                  "or --guest-notepads for two with the matching multi-window ISO and tools. "
                   "Use temporary test text only.", flush=True)
             while worker.is_alive():
                 if windows.vm.poll() is not None or desktop.vm.poll() is not None:
@@ -150,7 +214,7 @@ def run(args):
                                  iso_sha256=args.iso_sha256.lower(),
                                  dvd_sha256=args.dvd_sha256.lower(),
                                  code_sha256=hashlib.sha256(code).hexdigest()) as state:
-            cmd = desktop_command(qemu, cd.path, args.display)
+            cmd = desktop_command(qemu, cd.path, args.display, mac_apps=args.mac_apps)
             with whpx.process(cmd, folder, serial, "desktop") as (desktop, desktop_timer):
                 text = desktop.wait(lambda s: "KWL_CONSOLE_OPEN windows" in s and
                                     "KWL_SURFACE_STARTED" in s, 450)
@@ -160,9 +224,10 @@ def run(args):
                 if tools:
                     tools_image(tools, args.tools_sha256)
                 command = windows_command(qemu, state, tools, args.display)
-                with whpx.process(command, folder, serial, "installed Windows") as (windows, timer):
-                    timer.cancel()
-                    serve(desktop, windows, folder)
+                with mac_view(desktop, folder, mac_source(args.mac_apps)):
+                    with whpx.process(command, folder, serial, "installed Windows") as (windows, timer):
+                        timer.cancel()
+                        serve(desktop, windows, folder)
 
 
 def main():
@@ -174,6 +239,8 @@ def main():
     parser.add_argument("--state", type=Path, required=True, help="existing installed SetupWiz state directory")
     parser.add_argument("--tools", type=Path, help="optional read-only guest tools CD")
     parser.add_argument("--tools-sha256")
+    parser.add_argument("--mac-apps", action="store_true",
+                        help="Also show approved Mac app windows from a private WZM1 stdin pipe")
     parser.add_argument("--display", choices=["sdl", "gtk"], default="gtk",
                         help="local QEMU windows only (default: gtk)")
     try:

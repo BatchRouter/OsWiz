@@ -1,4 +1,4 @@
-//! One disposable classic Notepad, never an existing window. Requires the
+//! Disposable classic Notepad instances, never an existing window. Requires the
 //! explicitly selected guest port. No filenames or user-supplied HWNDs.
 use super::*;
 use std::mem::{size_of, zeroed};
@@ -192,6 +192,10 @@ extern "system" {
     fn GetDC(hwnd: Handle) -> Handle;
     fn ReleaseDC(hwnd: Handle, dc: Handle) -> i32;
     fn GetParent(hwnd: Handle) -> Handle;
+    fn IsIconic(hwnd: Handle) -> i32;
+    fn ClientToScreen(hwnd: Handle, point: *mut [i32; 2]) -> i32;
+    fn GetSystemMetrics(index: i32) -> i32;
+    fn GetWindow(hwnd: Handle, cmd: u32) -> Handle;
     fn GetForegroundWindow() -> Handle;
     fn SetForegroundWindow(hwnd: Handle) -> i32;
     fn RedrawWindow(hwnd: Handle, rect: *const i32, region: Handle, flags: u32) -> i32;
@@ -286,10 +290,18 @@ fn owns(hwnd: Handle, pid: u32) -> bool {
 }
 
 fn find_edit(pid: u32) -> Option<Handle> {
-    // This thread is already on our hidden desktop. Never enumerate the
-    // interactive desktop or follow a launcher into a different process.
+    // Only the private app desktop or the explicit diskless Setup environment.
     unsafe {
-        let parent = FindWindowExW(0, 0, wide("Notepad").as_ptr(), null());
+        let mut parent = 0;
+        for _ in 0..4 {
+            parent = FindWindowExW(0, parent, wide("Notepad").as_ptr(), null());
+            if parent == 0 {
+                return None;
+            }
+            if owns(parent, pid) {
+                break;
+            }
+        }
         if !owns(parent, pid) {
             return None;
         }
@@ -299,8 +311,11 @@ fn find_edit(pid: u32) -> Option<Handle> {
 }
 
 fn message(hwnd: Handle, msg: u32, wp: usize) -> io::Result<usize> {
+    send(hwnd, msg, wp, 1)
+}
+fn send(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> io::Result<usize> {
     let mut result = 0;
-    if unsafe { SendMessageTimeoutW(hwnd, msg, wp, 1, 0x23, 1500, &mut result) } == 0 {
+    if unsafe { SendMessageTimeoutW(hwnd, msg, wp, lp, 0x23, 1500, &mut result) } == 0 {
         return Err(io::Error::other("Notepad message failed or timed out"));
     }
     Ok(result)
@@ -351,39 +366,58 @@ fn stream(
     }
 }
 
-fn session(
-    input: impl Read,
-    mut output: impl Write,
+struct Editor {
     process: Process,
+    edit: Handle,
     winpe: bool,
-) -> io::Result<()> {
-    let until = Instant::now() + Duration::from_secs(8);
-    let edit = loop {
-        if unsafe { WaitForSingleObject(process.process, 0) } != 258 || Instant::now() >= until {
-            return Err(io::Error::other(
-                "expected classic Notepad with its own EDIT control",
-            ));
+    paired: bool,
+}
+
+impl Editor {
+    fn open(desktop: Option<&mut [u16]>, slot: Option<i32>) -> io::Result<Self> {
+        let winpe = desktop.is_none();
+        let process = launch(desktop)?;
+        let until = Instant::now() + Duration::from_secs(8);
+        let edit = loop {
+            if unsafe { WaitForSingleObject(process.process, 0) } != 258 || Instant::now() >= until
+            {
+                return Err(io::Error::other(
+                    "expected classic Notepad with its own EDIT control",
+                ));
+            }
+            if let Some(hwnd) = find_edit(process.pid) {
+                break hwnd;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        if message(edit, 0x000e, 0)? != 0 {
+            return Err(io::Error::other("expected a blank document"));
         }
-        if let Some(hwnd) = find_edit(process.pid) {
-            break hwnd;
+        if winpe {
+            let parent = unsafe { GetParent(edit) };
+            if !owns(parent, process.pid) {
+                return Err(io::Error::other("expected an owned WinPE window"));
+            }
+            unsafe {
+                let (x, w) = slot.map_or((40, 640), |i| (20 + 480 * i, 460));
+                if SetWindowPos(parent, 0, x, 40, w, 360, 0x40) == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                SetForegroundWindow(parent);
+            }
+            std::thread::sleep(Duration::from_millis(450));
         }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    if message(edit, 0x000e, 0)? != 0 {
-        return Err(io::Error::other("expected a blank document"));
+        size_edit(edit)?;
+        Ok(Self {
+            process,
+            edit,
+            winpe,
+            paired: slot.is_some(),
+        })
     }
-    if winpe {
-        let parent = unsafe { GetParent(edit) };
-        if !owns(parent, process.pid) {
-            return Err(io::Error::other("expected an owned WinPE window"));
-        }
-        unsafe {
-            SetWindowPos(parent, 0, 40, 40, 640, 420, 0x40);
-            SetForegroundWindow(parent);
-        }
-        std::thread::sleep(Duration::from_millis(450));
-    }
-    stream(input, &mut output, |key| {
+    fn capture(&self, event: Option<apps::Input>) -> io::Result<Vec<u8>> {
+        let process = &self.process;
+        let edit = self.edit;
         if unsafe { WaitForSingleObject(process.process, 0) } != 258 || !owns(edit, process.pid) {
             return Err(io::Error::other("Notepad exited"));
         }
@@ -401,18 +435,97 @@ fn session(
                 }
             });
             let _guard = done;
-            if let Some(ch) = key {
-                message(edit, 0x0102, ch.into())?; // WM_CHAR
-            } else {
-                size_edit(edit)?;
+            match event {
+                Some(apps::Input::Key(ch)) => {
+                    message(edit, 0x0102, ch.into())?;
+                }
+                Some(apps::Input::Click(x, y)) => {
+                    let pos = (isize::from(y as i16) << 16) | isize::from(x as i16);
+                    send(edit, 0x0201, 1, pos)?;
+                    if !owns(edit, process.pid) {
+                        return Err(io::Error::other("lost EDIT"));
+                    }
+                    send(edit, 0x0202, 0, pos)?;
+                }
+                None => {}
             }
-            // Space, Enter and Backspace can all produce a genuinely blank viewport.
-            render_dib(true, |dc| paint_edit(edit, dc, process.pid, winpe))
+            render_dib(true, |dc| {
+                paint_edit(edit, dc, process.pid, self.winpe, self.paired)
+            })
         })
+    }
+}
+
+fn session(
+    input: impl Read,
+    mut output: impl Write,
+    desktop: Option<&mut [u16]>,
+) -> io::Result<()> {
+    let editor = Editor::open(desktop, None)?;
+    stream(input, &mut output, |key| {
+        editor.capture(key.map(apps::Input::Key))
     })?;
-    drop(process);
+    drop(editor);
     output.write_all(b"WZN1\x01\0\0\0\0\0\0\0")?;
     output.flush()
+}
+
+pub(super) fn pair(
+    input: &std::fs::File,
+    output: PortWriter<&std::fs::File>,
+    winpe: bool,
+) -> io::Result<()> {
+    let run = move |mut desktop: Option<&mut [u16]>| {
+        let first = Editor::open(desktop.as_deref_mut(), Some(0))?;
+        let second = Editor::open(desktop, Some(1))?;
+        apps::stream(
+            input,
+            output,
+            vec![
+                ("Notepad - Setup notes", first),
+                ("Notepad - Driver notes", second),
+            ],
+            |editor, event| editor.capture(event),
+        )
+    };
+    if winpe {
+        run(None)
+    } else {
+        private_desktop(move |name| run(Some(name)))
+    }
+}
+
+// Windows PE does not provide PrintWindow here. Reject minimized, off-screen
+// and occluded clients before and after each read from the owned EDIT DC.
+fn unobscured(edit: Handle, parent: Handle) -> bool {
+    unsafe {
+        let mut origin = [0i32; 2];
+        if IsIconic(parent) != 0 || ClientToScreen(edit, &mut origin) == 0 {
+            return false;
+        }
+        let [x, y] = origin;
+        let (r, b) = (x + i32::from(W), y + i32::from(H));
+        if x < 0 || y < 0 || r > GetSystemMetrics(0) || b > GetSystemMetrics(1) {
+            return false;
+        }
+        let mut above = parent;
+        for _ in 0..128 {
+            above = GetWindow(above, 3); // GW_HWNDPREV
+            if above == 0 {
+                return true;
+            }
+            if IsWindowVisible(above) == 0 || IsIconic(above) != 0 {
+                continue;
+            }
+            let mut rect = [0; 4];
+            if GetWindowRect(above, &mut rect) == 0
+                || (rect[0] < r && rect[2] > x && rect[1] < b && rect[3] > y)
+            {
+                return false;
+            }
+        }
+        false
+    }
 }
 
 #[link(name = "gdi32")]
@@ -430,14 +543,14 @@ extern "system" {
     ) -> i32;
 }
 
-fn paint_edit(edit: Handle, dc: Handle, pid: u32, winpe: bool) -> io::Result<()> {
+fn paint_edit(edit: Handle, dc: Handle, pid: u32, winpe: bool, paired: bool) -> io::Result<()> {
     if !winpe {
         if unsafe { PrintWindow(edit, dc, 1) } == 0 {
             return Err(io::Error::other("Notepad client print failed"));
         }
         return Ok(());
     }
-    // Only the foreground child EDIT on a diskless Windows setup guest.
+    // Only an owned, visible child EDIT on a diskless Windows setup guest.
     // Never use a desktop DC or fall back to another window.
     unsafe {
         let parent = GetParent(edit);
@@ -445,10 +558,14 @@ fn paint_edit(edit: Handle, dc: Handle, pid: u32, winpe: bool) -> io::Result<()>
             owns(edit, pid)
                 && owns(parent, pid)
                 && IsWindowVisible(edit) != 0
-                && GetForegroundWindow() == parent
+                && if paired {
+                    unobscured(edit, parent)
+                } else {
+                    GetForegroundWindow() == parent
+                }
         };
         if !ready() || RedrawWindow(edit, null(), 0, 0x105) == 0 {
-            return Err(io::Error::other("WinPE editor is not foreground"));
+            return Err(io::Error::other("WinPE editor is not available"));
         }
         let mut size = [0; 4];
         if GetClientRect(edit, &mut size) == 0 || size[2] < i32::from(W) || size[3] < i32::from(H) {
@@ -473,9 +590,9 @@ pub(super) fn publish(
     winpe: bool,
 ) -> io::Result<()> {
     if winpe {
-        return session(input, output, launch(None)?, true);
+        return session(input, output, None);
     }
-    private_desktop(|name| session(input, output, launch(Some(name))?, false))
+    private_desktop(|name| session(input, output, Some(name)))
 }
 
 fn private_desktop(action: impl FnOnce(&mut [u16]) -> io::Result<()> + Send) -> io::Result<()> {

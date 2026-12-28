@@ -21,7 +21,8 @@ if [[ $sdk =~ ^([0-9]+)\.([0-9]+) ]] &&
 fi
 xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 \
     -framework AppKit -framework Virtualization ${video[@]+"${video[@]}"} \
-    Portable.swift Bundle.swift Feed.swift InstallerVideo.swift Host.swift -o "$bin"
+    Portable.swift Bundle.swift Feed.swift InstallerVideo.swift Host.swift \
+    ../windows/WindowLink.swift ../windows/Windows.swift AppRelay.swift -o "$bin"
 codesign --force --sign - --entitlements Virtualization.entitlements "$bin"
 codesign --verify --strict "$bin"
 guest="$output/oswiz-guest-ip"

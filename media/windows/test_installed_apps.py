@@ -1,6 +1,7 @@
 """Private command and transport fixtures. Never execute a VM or guest app."""
 from contextlib import nullcontext
 import hashlib
+import io
 import json
 from pathlib import Path
 import socket
@@ -48,6 +49,30 @@ class InstalledAppsTests(unittest.TestCase):
         self.assertIn("path=windows.sock", " ".join(desktop))
         self.assertEqual(desktop[desktop.index("-serial")+1], "file:desktop.log")
         self.assertEqual(desktop[desktop.index("-nic")+1], "none")
+
+    def test_mac_windows_are_explicit_and_isolated(self):
+        default = apps.desktop_command("qemu", self.cd)
+        self.assertNotIn("macos.sock", " ".join(default))
+        command = apps.desktop_command("qemu", self.cd, "none", mac_apps=True)
+        for item in ("addr=0xc,", "addr=0xd,", "path=windows.sock", "path=macos.sock"):
+            self.assertIn(item, " ".join(command))
+        self.assertEqual(command[command.index("-nic")+1], "none")
+        self.assertIsNone(apps.mac_source(False))
+        with patch.object(apps.os, "fstat", return_value=Mock(st_mode=0o100600)), self.assertRaises(ValueError):
+            apps.mac_source(True)
+
+    def test_mac_windows_use_an_independent_view_only_pipe(self):
+        sender, viewer = socket.socketpair()
+        image = apps.mac.HEADER.pack(b"WZM1", 1, 3, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1) + b"bgra"
+        close = apps.mac.HEADER.pack(b"WZM1", 1, 3, 2, *([0]*8), 4)
+        stream = io.BytesIO(image + close)
+        with viewer, patch.object(apps, "cable", return_value=sender) as connect:
+            viewer.settimeout(4)
+            with apps.mac_view(Mock(), self.folder, stream):
+                self.assertEqual(exact(viewer, len(image + close)), image + close)
+                self.assertEqual(viewer.recv(1), b"")
+            self.assertTrue(stream.closed)
+            connect.assert_called_once_with(self.folder / "macos.sock")
 
     def test_tools_must_be_explicit_and_pinned(self):
         self.assertIsNone(apps.tools_image(None, None))

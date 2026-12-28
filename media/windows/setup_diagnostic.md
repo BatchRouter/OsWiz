@@ -45,7 +45,32 @@ editor is read. An unexpected process, loss of foreground or undersized
 editor stops the test. The installed Windows mode retains its separate
 private desktop and Store package checks. It never falls back to this mode.
 
-## Inspect evidence
+## Two editors in ShellWiz
+
+Add `--multi` with the matching WZA1 Linux client, bridge and tools CD.
+The temporary USB selects `--guest-pe-windows` instead of the original
+single-Notepad command. Both editors belong to fresh, pinned processes.
+They sit side by side in the disposable Windows Setup VM. The provider
+checks process ownership and rejects minimized, off-screen or obscured
+client regions in that guest. Each EDIT supplies its own pixels via a
+client DC. No host desktop or user document is involved.
+
+The test clicks each ShellWiz window, types different setup notes, and
+requires the other editor to stay unchanged. It locates the glyphs in the
+corresponding left and right regions of the Windows display, closes window
+two, then verifies that window one still accepts a character. Compare
+`Remaining.png` and `Remaining-Setup.png` before the final close.
+
+For a separate interoperability test add `--swift-fixture $sample` to
+`--multi`. Generate the pinned file with the Swift provider test in
+[the Mac window guide](../macos/windows/README.md). Only that synthetic
+sequence is accepted. The test replays the seven records through a second
+port while the Windows editors remain open and checks the five visible
+stages on the ShellWiz display. Only the `synthetic-mac` subfolder
+contains these stages. This test runs without a Mac and establishes no
+macOS boot or application compatibility.
+
+## Inspect evidence for one editor
 
 Compare `ShellWiz.png` with `Windows-Setup.png`. The runner sends
 `oswiz setup` to the Linux VM, requires a changed frame after each
@@ -55,3 +80,23 @@ to verify both screens after closing. The serial transcript records the
 frame checksums. The test consumes several minutes on a simulated CPU.
 A screen that stays blank, a protocol error or a timeout is a failure.
 Keep diagnostic screenshots and all private media out of Git.
+
+## What ran in the lab
+
+The x64 Windows run used a TCG KernelWiz desktop with the ShellWiz and
+FileWiz packages, plus a separate WHPX guest booted from the Tiny11
+deployment image on the same combined disc. Both `--multi` and
+`--multi --swift-fixture` passed. The two temporary Windows processes
+showed different text. After closing the second, a click and another
+character changed the first editor. The mixed run also checked the
+display after both Swift test windows closed. It used the fixture bytes
+forwarded through the portable Swift relay and checked against the pinned
+digest before playback. No physical Mac or Mac guest participated.
+
+In a direct provider check the letters in the two test strings produced
+9 × 18 patches, or 648 pixel bytes each, following the initial 225,280
+pixel bytes per editor. These counts exclude framing and are specific
+to the test strings and font. They measure payload size, not latency.
+The desktop CPU is simulated. Startup took minutes and WHPX emitted
+register warnings. This does not establish interactive performance,
+installed Windows compatibility or support for arbitrary applications.

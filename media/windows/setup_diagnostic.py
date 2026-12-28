@@ -19,7 +19,7 @@ from integration.guest_bridge import exchange
 from integration.native_windows import frames
 
 
-def answer_usb():
+def answer_usb(multi=False):
     # The only sources are two pinned optical images. This answer must never be
     # attached to installed guests or included on a distributable installer.
     xml = br"""<?xml version="1.0" encoding="utf-8"?>
@@ -43,6 +43,8 @@ def answer_usb():
     </component>
   </settings>
 </unattend>"""
+    if multi:
+        xml = xml.replace(b"--guest-pe-notepad", b"--guest-pe-windows")
     return prepare.volume(xml)
 
 
@@ -72,7 +74,7 @@ def ppm(path):
     return width, height, data
 
 
-def matches(desktop, windows, x, y):
+def matches(desktop, windows, x, y, target=None):
     """Match the first line including glyphs, excluding the blinking caret."""
     width, height, image = desktop
     other_width, other_height, reference = windows
@@ -94,7 +96,10 @@ def matches(desktop, windows, x, y):
     while p >= 0:
         origin = p - row * other_width * 3
         top, left = divmod(origin // 3, other_width)
-        if (p % 3 == 0 and 0 <= top <= other_height - 24 and left <= other_width - 80
+        # Paired editors are placed at fixed, non-overlapping positions by
+        # the provider. The same text in the other editor is not a match.
+        expected = target is None or 20 + (target-1)*480 <= left < 160 + (target-1)*480
+        if (expected and p % 3 == 0 and 0 <= top <= other_height - 24 and left <= other_width - 80
                 and all(reference.startswith(line, origin + j * other_width * 3) for j, line in glyphs)):
             return True
         p = reference.find(anchor, p + 1)
@@ -105,14 +110,16 @@ def screenshot(vm, path):
     vm.request("screendump", filename=str(path), format="png")
 
 
-def verify_views(desktop, windows, folder, output):
-    x, y, _ = frames(desktop.transcript())[1]
+def verify_views(desktop, windows, folder, output, multi=False):
+    indexes = (1, 2) if multi else (1,)
     end = time.monotonic() + 55
     while time.monotonic() < end:
         time.sleep(2)
         for name, vm in (("desktop", desktop), ("windows", windows)):
             vm.request("screendump", filename=str(folder / (name + ".ppm")))
-        if matches(ppm(folder / "desktop.ppm"), ppm(folder / "windows.ppm"), x, y):
+        current = frames(desktop.transcript())
+        screen, peer = ppm(folder / "desktop.ppm"), ppm(folder / "windows.ppm")
+        if all(matches(screen, peer, *current[i][:2], i if multi else None) for i in indexes):
             screenshot(desktop, output / "ShellWiz.png")
             screenshot(windows, output / "Windows-Setup.png")
             print("Verified matching text pixels on both guest displays.", flush=True)
@@ -120,7 +127,34 @@ def verify_views(desktop, windows, folder, output):
     raise TimeoutError("The typed line did not appear on both guest displays")
 
 
-def exercise(desktop, windows, folder, output, linux, provider):
+def focus(desktop, index):
+    x, y, _ = frames(desktop.transcript())[index]
+    x, y = x + 24, y + 44
+    if not (0 <= x < 1152 and 0 <= y < 720):
+        raise ValueError("Guest surface outside the test display")
+    events = [{"type": "abs", "data": {"axis": axis, "value": round(v * 32767 / n)}}
+              for axis, v, n in (("x", x, 1151), ("y", y, 719))]
+    desktop.request("input-send-event", events=events)
+    time.sleep(1.7)
+    for down in (True, False):
+        desktop.request("input-send-event", events=[
+            {"type": "btn", "data": {"button": "left", "down": down}}])
+        time.sleep(0.5)
+    time.sleep(1.5)
+
+
+def check_swift_windows(desktop, folder, output, source):
+    # This is an explicit test stream, never evidence of a macOS boot.
+    target = output / "synthetic-mac"
+    target.mkdir()
+    installed_apps.mac_ready(desktop)
+    with setup_host.cable(folder / "macos.sock") as link:
+        link.settimeout(60)
+        installed_apps.mac.stream(desktop, link, source, check=True, evidence=target)
+    print("Verified synthetic Swift frames alongside live setup editors.", flush=True)
+
+
+def exercise(desktop, windows, folder, output, linux, provider, multi=False, swift=None):
     failures = []
 
     def relay():
@@ -141,22 +175,49 @@ def exercise(desktop, windows, folder, output, linux, provider):
                         **{"hold-time": 180})
         time.sleep(0.7)
 
+    def type_line(index, text):
+        # A space may not produce visible ink. Require a changed frame for
+        # each other character and verify the actual glyphs in both VMs.
+        for letter in text:
+            previous = frames(desktop.transcript())[index][2]
+            send("spc" if letter == " " else letter)
+            if letter != " ":
+                desktop.wait(lambda s: alive() and frames(s)[index][2] != previous, 30)
+            else:
+                time.sleep(2)
+
     worker = threading.Thread(target=relay, daemon=True)
     worker.start()
     try:
-        desktop.wait(lambda s: alive() and 1 in frames(s), 180)
+        indexes = {1, 2} if multi else {1}
+        desktop.wait(lambda s: alive() and indexes <= frames(s).keys(), 180)
         time.sleep(4)
         screenshot(desktop, output / "Before.png")
-        # No local host keyboard or arbitrary user input. Each letter must
-        # change the client frame. A space can be visually indistinguishable.
-        for letter in "oswiz setup":
-            previous = frames(desktop.transcript())[1][2]
-            send("spc" if letter == " " else letter)
-            if letter != " ":
-                desktop.wait(lambda s: alive() and frames(s)[1][2] != previous, 30)
-            else:
-                time.sleep(2)
-        verify_views(desktop, windows, folder, output)
+        if multi:
+            for i, line in ((1, "setup notes"), (2, "driver test")):
+                other = frames(desktop.transcript())[3-i][2]
+                focus(desktop, i)
+                type_line(i, line)
+                if frames(desktop.transcript())[3-i][2] != other:
+                    raise RuntimeError("Input changed the wrong editor")
+                print(f"Verified independent input in window {i}.", flush=True)
+        else:
+            type_line(1, "oswiz setup")
+        verify_views(desktop, windows, folder, output, multi)
+        if swift is not None:
+            check_swift_windows(desktop, folder, output, swift)
+            verify_views(desktop, windows, folder, output, multi)
+            focus(desktop, 2)
+        if multi:
+            send("alt", "f4")
+            desktop.wait(lambda s: alive() and "KWL_SURFACE_CLOSED id=2" in s, 40)
+            time.sleep(2)
+            focus(desktop, 1)
+            type_line(1, "x")
+            time.sleep(2)
+            screenshot(desktop, output / "Remaining.png")
+            screenshot(windows, output / "Remaining-Setup.png")
+            print("The first editor still accepts input after closing the second.", flush=True)
         send("alt", "f4")
         desktop.wait(lambda s: alive() and "KWL_SURFACE_CLOSED id=1" in s, 40)
         worker.join(timeout=10)
@@ -182,6 +243,12 @@ def run(args):
     if not qemu:
         raise ValueError("Select QEMU with WHPX support")
     qemu = str(Path(qemu).absolute())
+    swift = None
+    if args.swift_fixture:
+        if not args.multi:
+            raise ValueError("--swift-fixture requires --multi")
+        with args.swift_fixture.open("rb") as source:
+            swift = installed_apps.mac.fixture(source)
     output = args.evidence.absolute()
     output.mkdir()
     tools = installed_apps.tools_image(args.tools, args.tools_sha256)
@@ -199,9 +266,9 @@ def run(args):
             raise ValueError("Expected a private local socket directory")
         (folder / "code.fd").write_bytes(flash[split:])
         (folder / "vars.fd").write_bytes(flash[:split])
-        (folder / "diagnostic.img").write_bytes(answer_usb())
+        (folder / "diagnostic.img").write_bytes(answer_usb(args.multi))
         serial = folder / "desktop.log"
-        desk_cmd = installed_apps.desktop_command(qemu, cd.path, "none")
+        desk_cmd = installed_apps.desktop_command(qemu, cd.path, "none", mac_apps=swift is not None)
         win_cmd = setup_command(qemu, cd.path, region.start, region.length, tools)
         with ExitStack() as stack:
             desktop, _ = stack.enter_context(whpx.process(desk_cmd, folder, serial, "desktop"))
@@ -216,7 +283,7 @@ def run(args):
                 whpx.boot.verify(text.splitlines())
                 cd.unchanged()
                 linux = stack.enter_context(setup_host.cable(folder / "windows.sock"))
-                exercise(desktop, windows, folder, output, linux, provider)
+                exercise(desktop, windows, folder, output, linux, provider, args.multi, swift)
             except Exception:
                 for vm, name in ((desktop, "desktop"), (windows, "setup")):
                     if vm.vm.poll() is None:
@@ -233,4 +300,7 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, type=Path, required=True)
     for name in ("iso", "dvd", "tools"):
         parser.add_argument("--" + name + "-sha256", required=True)
+    parser.add_argument("--multi", action="store_true", help="Verify two separate setup editors")
+    parser.add_argument("--swift-fixture", type=Path,
+                        help="Add pinned synthetic Mac window records alongside the two editors")
     run(parser.parse_args())

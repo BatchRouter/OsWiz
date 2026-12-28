@@ -4,8 +4,9 @@ Run this provider **inside the companion macOS guest**. The guest
 needs macOS 14.2+ on Apple silicon. This is separate from Screen Sharing.
 The existing VNC route still displays an entire desktop. Ordinary `capture`
 is read-only. The opt-in button mode below accepts a narrow set of requests.
-There is no clipboard, file recorder, listener or network client. Binary
-frames go to a pipe or socket supplied by the caller.
+There is no clipboard, file recorder, listener or IP client. Binary
+frames go to a caller-supplied pipe or socket, or directly to the
+physical Mac through an explicitly enabled VirtIO socket.
 
 ## Test without capturing anything
 
@@ -87,9 +88,32 @@ capture fallback. A missing, minimized or unlisted window is retired when
 it disappears from the on-screen list. A changed frame geometry during
 capture discards that sample. Protected content may be unavailable.
 
+## Publish to the physical Mac
+
+Boot the VM in [app-window mode](../host/README.md#selected-app-windows-over-virtio)
+on the physical Mac. Use the same guest-only preparation, screen access
+and `list` command as above. Replace these examples with the IDs you
+verified inside the guest. Choose the command matching the host mode.
+
+```sh
+# --app-windows on the Mac
+"$bin/oswiz-windows" vsock org.oswiz.WindowSample 2145 101,202 100
+# --app-buttons on the Mac, in a separate session with Accessibility access
+"$bin/oswiz-windows" vsock-buttons org.oswiz.WindowSample 2145 101,202 100
+```
+
+Review the selected process and window IDs before choosing **Share
+Windows** or **Allow Buttons**. Cancel is the default. No guest shell
+redirections, IP address or Screen Sharing setup are needed. The guest
+uses Darwin's [AF_VSOCK address format](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/vsock.h)
+and the fixed host CID. It never falls back to another service or to a
+desktop capture. A missing device, incompatible mode or failed greeting
+ends the attempt. The guest retains all window selection and action checks
+described below. The host receives one session per boot.
+
 ## Try a button in an individual window
 
-The optional `capture-buttons` mode requires a **trusted duplex transport**
+The optional `capture-buttons` pipe mode requires a **trusted duplex transport**
 and a [new Linux viewer and bridge](../../integration/macwindows/BRIDGE.md#button-return-pipe).
 No transport between machines is bundled. Use only a disposable guest
 and an app without sensitive data. A button can modify or delete data.

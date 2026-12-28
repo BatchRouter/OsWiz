@@ -10,6 +10,7 @@ import ScreenCaptureKit
 @MainActor
 struct Capture {
     static func main() async {
+        signal(SIGPIPE, SIG_IGN)
         do {
             let args = Array(CommandLine.arguments.dropFirst())
             guard geteuid() != 0 else { throw WindowError("Use a regular guest login.") }
@@ -30,14 +31,17 @@ struct Capture {
                 return
             }
             let choice = try Selection(args)
-            var info = stat()
-            guard fstat(STDOUT_FILENO, &info) == 0,
-                  info.st_mode & S_IFMT == S_IFIFO || info.st_mode & S_IFMT == S_IFSOCK else {
-                throw WindowError("Use a trusted pipe or socket for the binary output.")
+            if choice.link == nil {
+                var info = stat()
+                guard fstat(STDOUT_FILENO, &info) == 0,
+                      info.st_mode & S_IFMT == S_IFIFO || info.st_mode & S_IFMT == S_IFSOCK else {
+                    throw WindowError("Use a trusted pipe or socket for the binary output.")
+                }
             }
             try await publish(choice)
         } catch {
-            let message = (error as? WindowError)?.errorDescription ?? "Window capture or output failed."
+            let message = (error as? WindowError)?.errorDescription ??
+                (error as? LinkFailure)?.errorDescription ?? "Window capture or output failed."
             FileHandle.standardError.write(Data("oswiz-windows: \(message)\n".utf8))
             exit(1)
         }
@@ -102,41 +106,44 @@ struct Capture {
         return try publisher.update(id, frame: frame, rows: rows, stride: CVPixelBufferGetBytesPerRow(image))
     }
 
-    private static func write(_ data: Data?) throws {
-        if let data { try FileHandle.standardOutput.write(contentsOf: data) }
-    }
-
-    private static func authorizeButtons(_ choice: Selection) throws {
+    private static func authorize(_ choice: Selection) throws {
         var info = stat()
-        guard fstat(STDIN_FILENO, &info) == 0, info.st_mode & S_IFMT == S_IFIFO,
-              fcntl(STDIN_FILENO, F_GETFL) & O_ACCMODE == O_RDONLY,
-              AXIsProcessTrusted() else {
-            throw WindowError("Button mode needs a private input pipe and guest Accessibility permission.")
+        if choice.buttons && !AXIsProcessTrusted() {
+            throw WindowError("Button mode needs guest Accessibility permission.")
+        }
+        if choice.link == nil {
+            guard fstat(STDIN_FILENO, &info) == 0, info.st_mode & S_IFMT == S_IFIFO,
+                  fcntl(STDIN_FILENO, F_GETFL) & O_ACCMODE == O_RDONLY else {
+                throw WindowError("Button mode needs a private input pipe.")
+            }
         }
         let application = NSApplication.shared
         application.setActivationPolicy(.accessory)
         application.activate()
         let alert = NSAlert()
-        alert.messageText = "Allow the pipe sender to press buttons in \(choice.bundle)?"
+        let recipient = choice.link == nil ? "the pipe sender" : "the Mac host and its pipe reader"
+        alert.messageText = "Share selected windows of \(choice.bundle) with \(recipient)?"
         alert.informativeText = """
-        Process \(choice.pid), windows \(choice.windows), up to \(choice.samples) rounds or 2 minutes.
-        A button can change data. Use a disposable guest and a trusted sender only.
-        Bring the selected app window to the front after allowing. Control-C ends this session.
+        Process \(choice.pid), windows \(choice.windows), up to \(choice.samples) rounds.
+        The reader can save visible content. Control-C ends this session.
         """
+        if choice.buttons {
+            alert.informativeText += "\nThe reader can press buttons and change data for up to two minutes. Bring the chosen window to the front after allowing."
+        }
         alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Allow Buttons")
+        alert.addButton(withTitle: choice.buttons ? "Allow Buttons" : "Share Windows")
         guard alert.runModal() == .alertSecondButtonReturn else { throw WindowError("Cancelled.") }
         application.hide(nil)
     }
 
-    private static func readButton(_ pending: inout Data) throws -> ButtonRequest? {
-        var source = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+    private static func readButton(_ pending: inout Data, from fd: Int32) throws -> ButtonRequest? {
+        var source = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
         let ready = poll(&source, 1, 0)
         if ready == 0 { return nil }
         guard ready > 0 else { throw WindowError("Cannot poll the button pipe.") }
         let remaining = 20 - pending.count
         var bytes = [UInt8](repeating: 0, count: remaining)
-        let n = read(STDIN_FILENO, &bytes, remaining)
+        let n = read(fd, &bytes, remaining)
         guard n > 0 else { throw WindowError("Button sender disconnected.") }
         pending.append(contentsOf: bytes.prefix(n))
         guard pending.count == 20 else { return nil }
@@ -199,7 +206,13 @@ struct Capture {
             }
             _ = try bounds(window)
         }
-        if choice.buttons { try authorizeButtons(choice) }
+        if choice.buttons || choice.link != nil { try authorize(choice) }
+        let connection = try choice.link?.connectHost()
+        defer { try? connection?.close() }
+        let destination = connection ?? FileHandle.standardOutput
+        func write(_ data: Data?) throws {
+            if let data { try destination.write(contentsOf: data) }
+        }
         let deadline = ContinuousClock.now + .seconds(120)
         var pending = Data()
         // Keep only the last raster per window. Blocking writes apply backpressure.
@@ -227,7 +240,7 @@ struct Capture {
                 try write(encode(sample, id: id, frame: frame, publisher: &publisher))
             }
             if publisher.active.isEmpty { break }
-            if choice.buttons, let button = try readButton(&pending) {
+            if choice.buttons, let button = try readButton(&pending, from: connection?.fileDescriptor ?? STDIN_FILENO) {
                 let current = try await available(choice.bundle)
                 guard ContinuousClock.now < deadline else { break }
                 try press(button, app: app, current: current, publisher: &publisher)

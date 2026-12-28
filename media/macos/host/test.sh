@@ -25,13 +25,20 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 if command -v swiftc >/dev/null; then
     swiftc -frontend -parse -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 \
-        -D MAC_INSTALLER_VIDEO Portable.swift Bundle.swift Feed.swift InstallerVideo.swift Host.swift
+        -D MAC_INSTALLER_VIDEO Portable.swift Bundle.swift Feed.swift InstallerVideo.swift Host.swift \
+        ../windows/Windows.swift ../windows/WindowLink.swift AppRelay.swift
     swiftc -frontend -parse -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 Import.swift
     swiftc -frontend -parse -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 GuestAddress.swift
     swiftc -swift-version 5 -parse-as-library -module-cache-path "$scratch/modules" \
         Portable.swift Feed.swift PortableTests.swift -o "$scratch/portable-tests"
     "$scratch/portable-tests"
     python3 -B test_feed.py "$scratch/portable-tests"
+    swiftc -swift-version 5 -parse-as-library -module-cache-path "$scratch/modules" \
+        ../windows/Windows.swift ../windows/WindowLink.swift AppRelay.swift RelayTests.swift -o "$scratch/relay-tests"
+    swiftc -swift-version 5 -parse-as-library -module-cache-path "$scratch/modules" \
+        ../windows/Windows.swift ../windows/WindowLink.swift ../windows/Tests.swift -o "$scratch/provider-tests"
+    "$scratch/provider-tests" --fixture "$scratch/provider.wzm"
+    python3 -B test_relay.py "$scratch/relay-tests" "$scratch/provider.wzm"
     swiftc -swift-version 5 -parse-as-library -module-cache-path "$scratch/modules" \
         -D GUEST_ADDRESS_TESTS Portable.swift GuestAddress.swift GuestAddressTests.swift -o "$scratch/guest-ip-tests"
     "$scratch/guest-ip-tests"

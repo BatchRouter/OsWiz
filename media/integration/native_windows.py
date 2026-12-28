@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -106,6 +107,45 @@ def windows_listener(args):
         raise
 
 
+def local_qemu_owner(table, client_port, server_port, pid):
+    """Match one established client-side IPv4 row from MIB_TCPTABLE_OWNER_PID."""
+    row = struct.Struct("<I4sH2x4sH2xI")
+    if len(table) < 4:
+        return False
+    count, = struct.unpack_from("<I", table)
+    if count > (len(table) - 4) // row.size:
+        return False
+    loopback = socket.inet_aton("127.0.0.1")
+    owners = []
+    for i in range(count):
+        state, source, src, dest, dst, owner = row.unpack_from(table, 4 + row.size * i)
+        if (state == 5 and source == dest == loopback and
+                socket.ntohs(src) == client_port and socket.ntohs(dst) == server_port):
+            owners.append(owner)
+    return owners == [pid]
+
+
+def owns_loopback(client_port, server_port, pid):
+    # IP Helper is local and synchronous. Restrict results to the one
+    # expected QEMU connection. Never log the host's network table.
+    import ctypes as c
+    query = c.WinDLL("iphlpapi.dll", winmode=0x800).GetExtendedTcpTable
+    query.argtypes = [c.c_void_p, c.POINTER(c.c_uint32), c.c_int, c.c_uint32, c.c_int, c.c_uint32]
+    query.restype = c.c_uint32
+    size = c.c_uint32(16384)
+    for _ in range(5):
+        if not 4 <= size.value <= 16 << 20:
+            break
+        table = c.create_string_buffer(size.value)
+        # TCP_TABLE_OWNER_PID_CONNECTIONS = 4. Retry if the table grows.
+        rc = query(table, c.byref(size), 0, socket.AF_INET, 4, 0)
+        if rc == 0:
+            return local_qemu_owner(table, client_port, server_port, pid)
+        if rc != 122:  # ERROR_INSUFFICIENT_BUFFER
+            break
+    return False
+
+
 def windows_connect(listener, vm):
     peer, address = listener.accept()
     listener.close()
@@ -114,14 +154,7 @@ def windows_connect(listener, vm):
             raise RuntimeError("Unexpected local peer")
         # Confirm both endpoints and the exact child PID before passing data.
         port = peer.getsockname()[1]
-        query = ("$ErrorActionPreference='Stop'\n"
-                 "Get-NetTCPConnection -LocalAddress 127.0.0.1 -RemoteAddress 127.0.0.1 "
-                 f"-LocalPort {address[1]} -RemotePort {port} -OwningProcess {vm.pid} "
-                 "-State Established | Select-Object -ExpandProperty OwningProcess")
-        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-        result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", query],
-                                timeout=45, capture_output=True, text=True)
-        if result.returncode or result.stdout.strip() != str(vm.pid) or vm.poll() is not None:
+        if not owns_loopback(address[1], port, vm.pid) or vm.poll() is not None:
             raise RuntimeError("Could not verify the local QEMU connection")
         return peer
     except BaseException:

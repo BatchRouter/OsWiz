@@ -1,4 +1,4 @@
-"""Relay WZF1 or WZN1 between two private QEMU chardev sockets on Linux."""
+"""Relay WZF1, WZN1 or WZA1 between two private QEMU chardev sockets on Linux."""
 import argparse
 from contextlib import ExitStack
 from pathlib import Path
@@ -20,13 +20,14 @@ def exact(peer, size):
     while len(data) < size:
         part = peer.recv(size - len(data))
         if not part:
-            raise EOFError("WZF1 stream interrupted")
+            raise EOFError("Surface stream interrupted")
         data.extend(part)
     return data
 
 
-def frame(windows, linux, ident, close=False, magic=None):
-    header = exact(windows, HEADER.size)
+def frame(windows, linux, ident, close=False, magic=None, header=None):
+    if header is None:
+        header = exact(windows, HEADER.size)
     if magic is None:
         magic = bytes(header[:4])
         if magic not in (b"WZF1", b"WZN1"):
@@ -39,34 +40,95 @@ def frame(windows, linux, ident, close=False, magic=None):
     return magic
 
 
+def applications(windows, linux, header):
+    """Validate the bounded initial set before accepting input for any window."""
+    count = HEADER.unpack(header)[4] & 0xff
+    if not 1 <= count <= 4:
+        raise ValueError("Invalid WZA1 window count")
+    live = {}
+    for expected in range(1, count + 1):
+        if expected != 1:
+            header = exact(windows, HEADER.size)
+        magic, ident, width, height, flags = HEADER.unpack(header)
+        if (magic != b"WZA1" or ident != expected or flags != (0x100 | count)
+                or not 1 <= width <= 960 or not 1 <= height <= 640):
+            raise ValueError("Invalid WZA1 initial window")
+        label = exact(windows, 48)
+        title = label.rstrip(b"\0")
+        if not title or any(c < 32 or c > 126 for c in title):
+            raise ValueError("Invalid WZA1 window label")
+        pixels = exact(windows, width * height * 4)
+        linux.sendall(header + label + pixels)
+        live[ident] = width, height
+    return live
+
+
+def application_reply(windows, linux, ident, size, count, close):
+    header = exact(windows, HEADER.size)
+    width, height = (0, 0) if close else size
+    flags = (0x300 if close else 0x200) | count
+    if HEADER.unpack(header) != (b"WZA1", ident, width, height, flags):
+        raise ValueError("Invalid WZA1 reply")
+    if close:
+        linux.sendall(header)
+        return
+    rect = exact(windows, EVENT.size)
+    x, y, w, h = EVENT.unpack(rect)
+    if any((x, y, w, h)) and (not w or not h or x + w > width or y + h > height):
+        raise ValueError("Invalid WZA1 patch bounds")
+    pixels = exact(windows, w * h * 4)
+    linux.sendall(header + rect + pixels)
+
+
 def exchange(linux, windows):
     # One request in flight. Backpressure stays in the socket queues, and no
     # bytes from the Linux guest reach Windows before the initial window set.
-    magic = frame(windows, linux, 1)
-    live = {1}
-    if magic == b"WZF1":
-        frame(windows, linux, 2, magic=magic)
-        live.add(2)
+    header = exact(windows, HEADER.size)
+    magic = bytes(header[:4])
+    apps = magic == b"WZA1"
+    if apps:
+        live = applications(windows, linux, header)
+    else:
+        frame(windows, linux, 1, header=header)
+        live = {1: (WIDTH, HEIGHT)}
+        if magic == b"WZF1":
+            frame(windows, linux, 2, magic=magic)
+            live[2] = WIDTH, HEIGHT
+    count = len(live)
     print("WZF1_BRIDGE_CONNECTED", flush=True)
     with selectors.DefaultSelector() as selector:
         for peer in (windows, linux):
             selector.register(peer, selectors.EVENT_READ)
         while live:
-            for key, _ in selector.select():
-                if key.fileobj is windows:
-                    raise EOFError("Unexpected Windows data or disconnect")
-                event = exact(linux, EVENT.size)
-                ident, op, a, b = EVENT.unpack(event)
-                if ident not in live or not (
-                    (ident == 1 and op == 1 and (a in (8, 13) or 32 <= a <= 126) and b == 0)
-                    or (ident == 2 and op == 2 and a < WIDTH and b < HEIGHT)
-                    or (op == 3 and a == b == 0)
-                ):
-                    raise ValueError("Invalid WZF1 event")
-                windows.sendall(event)
+            if any(key.fileobj is windows for key, _ in selector.select()):
+                raise EOFError("Unexpected Windows data or disconnect")
+            event = exact(linux, EVENT.size)
+            ident, op, a, b = EVENT.unpack(event)
+            if ident not in live:
+                raise ValueError("Unknown or closed window")
+            width, height = live[ident]
+            if not (
+                ((apps or ident == 1) and op == 1 and (a in (8, 13) or 32 <= a <= 126) and b == 0)
+                or ((apps or ident == 2) and op == 2 and a < width and b < height)
+                or (op == 3 and a == b == 0)
+            ):
+                raise ValueError("Invalid surface event")
+            # A fragmented input event may have taken time to arrive.
+            if apps and any(key.fileobj is windows for key, _ in selector.select(0)):
+                raise EOFError("Unsolicited WZA1 reply or disconnect")
+            windows.sendall(event)
+            if apps:
+                application_reply(windows, linux, ident, live[ident], count, op == 3)
+            else:
                 frame(windows, linux, ident, op == 3, magic)
-                if op == 3:
-                    live.remove(ident)
+            if op == 3:
+                del live[ident]
+        # Never wait for EOF from a persistent chardev. Reject an already
+        # buffered payload on the last close, while allowing a clean EOF.
+        if apps:
+            for key, _ in selector.select(0):
+                if key.fileobj.recv(1):
+                    raise ValueError("Unexpected data after final WZA1 close")
 
 
 def bridge(linux, windows):

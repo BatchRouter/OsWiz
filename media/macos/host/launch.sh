@@ -8,7 +8,8 @@ usage() {
 Usage on Apple silicon, using absolute paths:
   bash launch.sh setup NEW_BUNDLE PRIVATE_ISO IPSW_SHA256 [--guest-tools]
   bash launch.sh resume NEW_BUNDLE IPSW_SHA256 [--guest-tools]
-  bash launch.sh boot EXISTING_BUNDLE [--recovery | --guest-tools]
+  bash launch.sh boot EXISTING_BUNDLE [--recovery | --guest-tools | --app-windows | --app-buttons]
+Window mode needs a private output pipe on fd 4. Buttons also needs an input pipe on fd 5.
 Guest tools attaches a temporary read-only share only on the requested boot.
 Setup caches NEW_BUNDLE.ipsw. Resume rechecks that file before provisioning.
 Existing bundles are never overwritten. Only boot can start an existing VM.
@@ -58,7 +59,8 @@ launch_main() (
             fi
             digest=$3 ;;
         boot)
-            if [[ $# == 3 && ( ${3:-} == --recovery || ${3:-} == --guest-tools ) ]]; then
+            if [[ $# == 3 && ( ${3:-} == --recovery || ${3:-} == --guest-tools ||
+                               ${3:-} == --app-windows || ${3:-} == --app-buttons ) ]]; then
                 boot_mode=$3
             elif [[ $# != 2 ]]; then
                 usage >&2; exit 2
@@ -151,7 +153,12 @@ launch_main() (
     if [[ $boot_mode == --guest-tools ]]; then
         echo 'Guest tools are shared read-only for this boot. Copy the three files from the shared volume in Finder.'
     fi
-    if [[ -n $boot_mode ]]; then
+    if [[ $boot_mode == --app-windows || $boot_mode == --app-buttons ]]; then
+        "$host" boot "$vm" "$boot_mode" &
+        local child=$!
+        exec 4>&- 5<&-
+        wait "$child"
+    elif [[ -n $boot_mode ]]; then
         "$host" boot "$vm" "$boot_mode"
     else
         "$host" boot "$vm"
@@ -160,5 +167,14 @@ launch_main() (
 
 if [[ $BASH_SOURCE == "$0" ]]; then
     export PATH=/usr/bin:/bin:/usr/sbin:/sbin
-    launch_main "$@"
+    if [[ ${1:-} == boot && ( ${3:-} == --app-windows || ${3:-} == --app-buttons ) ]]; then
+        # Release inherited pipe copies so the consumer sees EOF when the
+        # provider exits, while keeping the VM and temporary tools alive.
+        launch_main "$@" &
+        child=$!
+        exec 4>&- 5<&-
+        wait "$child"
+    else
+        launch_main "$@"
+    fi
 fi

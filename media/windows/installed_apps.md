@@ -50,7 +50,22 @@ directory. The connection uses the [surface bridge](../integration/GUEST-SURFACE
    the ShellWiz desktop or losing the bridge still requires Windows
    shutdown. Force-closing Windows QEMU can damage the persistent disk.
 
-The launcher supports one provider connection per run. It does not check
+With the multi-window build of both the desktop ISO and tools CD,
+`OSWIZ.EXE --guest-notepads` starts two temporary editors instead. Click
+each one separately and close them in either order. The private desktop
+and binary checks still apply. The mode cannot open arbitrary programs.
+
+### Optional Mac app windows
+
+Supply `--mac-apps` only with a trusted binary WZM1 pipe on standard
+input. The [Mac host relay](../macos/host/README.md) emits this format
+for a guest-approved selection. The viewer is read-only on a distinct
+virtual port. No network service, automatic Mac discovery or remote
+sign-in is provided. Transport between physical machines must already
+be available and trusted. Ending the feed never requests Windows
+shutdown. Shut down the installed VM normally even if the feed fails.
+
+The launcher supports one Windows provider connection per run. It does not check
 whether Windows actually finished installing or whether the guest driver
 is present. Its tests use temporary inputs, mocked sessions and connected
 sockets. They do not prove a live WHPX boot or an end-to-end app session.

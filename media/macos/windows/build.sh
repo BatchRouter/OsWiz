@@ -14,7 +14,7 @@ output=$1
 mkdir -m 700 "$output"
 compiler=(xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-macosx14.2)
 "${compiler[@]}" -framework ScreenCaptureKit -framework AppKit -framework CoreMedia -framework CoreVideo -framework ApplicationServices \
-    Windows.swift Capture.swift -o "$output/oswiz-windows"
+    WindowLink.swift Windows.swift Capture.swift -o "$output/oswiz-windows"
 codesign --force --sign - --identifier org.oswiz.windows "$output/oswiz-windows"
 codesign --verify --strict "$output/oswiz-windows"
 
