@@ -13,7 +13,7 @@ class ProfileTests(unittest.TestCase):
     def setUp(self):
         self.opts = dict(name="Zoë & Jo <guest>", locale="sv-SE", keyboard="de-DE",
                          timezone="W. Europe Standard Time", media_locale="en-US",
-                         fresh_disposable=True)
+                         fresh_blank_vm=True)
 
     def xml(self, **changes):
         fat = profile.profile_volume(**{**self.opts, **changes})
@@ -66,7 +66,7 @@ class ProfileTests(unittest.TestCase):
     def test_invalid_profiles_do_not_create_answer(self):
         for overrides in (dict(name=""), dict(name=" guest"), dict(name="a\x00b"), dict(name="a" * 257),
                           dict(locale="xx-YY"), dict(keyboard="en-US;fr-FR"), dict(timezone="Europe/Paris"),
-                          dict(fresh_disposable=False), dict(fresh_disposable=1), dict(media_locale="auto"),
+                          dict(fresh_blank_vm=False), dict(fresh_blank_vm=1), dict(media_locale="auto"),
                           dict(index=0), dict(index=True), dict(index=65536), dict(slim="no"),
                           dict(tiny11=1), dict(tiny11=True, slim=True), dict(tiny11=True, index=2)):
             with self.subTest(overrides), self.assertRaises(ValueError):

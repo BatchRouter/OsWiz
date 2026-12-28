@@ -2,9 +2,16 @@ import AppKit
 import Darwin
 import Virtualization
 
+private extension MacEvent {
+    func report() {
+        emit()
+        InstallerFeed.shared.event(self)
+    }
+}
+
 func fail(_ error: Error, fraction: Double = 0) -> Never {
     if ["install", "boot"].contains(CommandLine.arguments.dropFirst().first ?? "") {
-        MacEvent(.failed, fraction: fraction).emit()
+        MacEvent(.failed, fraction: fraction).report()
     }
     FileHandle.standardError.write(Data("oswiz-mac: \(error.localizedDescription)\n".utf8))
     exit(1)
@@ -20,6 +27,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
     private var lastFraction: Double?
     private var vm: VZVirtualMachine?
     private var window: NSWindow?
+    private var video: Task<Void, Never>?
 
     init(_ command: Command) {
         self.command = command
@@ -93,6 +101,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
         let restore = VZMacOSInstaller(virtualMachine: machine, restoringFromImageAt: source)
         installer = restore
         display(machine, title: "Installing macOS", installing: true)
+        if let window { video = InstallerVideo.offer(window) }
         print("Installing macOS. Leave this process running until installation completes.")
         installationProgress = restore.progress.observe(\.fractionCompleted, options: [.initial, .new]) {
             [weak self] progress, _ in
@@ -103,7 +112,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
                 guard let self, fraction != self.lastFraction else { return }
                 let previous = self.lastFraction
                 self.lastFraction = fraction
-                MacEvent(.installing, fraction: fraction).emit()
+                MacEvent(.installing, fraction: fraction).report()
                 if let previous, Int(previous * 100) == percent { return }
                 self.window?.title = "OsWiz · Installing macOS · \(percent)%"
                 FileHandle.standardError.write(Data("Restore progress \(percent)%\n".utf8))
@@ -111,10 +120,11 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
         }
         restore.install { result in
             DispatchQueue.main.async {
+                self.video?.cancel()
                 do {
                     try result.get()
                     try store.markInstalled(identity)
-                    MacEvent(.installed).emit()
+                    MacEvent(.installed).report()
                     print("Restore complete. Use boot to open Setup Assistant.")
                     exit(0)
                 } catch { fail(error, fraction: self.lastFraction ?? 0) }
@@ -148,7 +158,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
         options.startUpFromMacOSRecovery = recovery
         machine.start(options: options) { error in
             if let error { fail(error) }
-            MacEvent(setup ? .setup : .running).emit()
+            MacEvent(setup ? .setup : .running).report()
             print("\(title) VM started. NAT adapter \(identity.address).")
             if !recovery {
                 print("For ShellWiz, confirm the guest IP and Screen Sharing inside macOS.")
@@ -185,6 +195,8 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         // Apple forbids interrupting the VM during a restore.
+        video?.cancel()
+        video = nil
         if case .boot = command { requestShutdown() }
         return false
     }
@@ -195,7 +207,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
     }
 
     func guestDidStop(_ virtualMachine: VZVirtualMachine) {
-        MacEvent(.stopped).emit()
+        MacEvent(.stopped).report()
         print("Guest shut down.")
         exit(0)
     }

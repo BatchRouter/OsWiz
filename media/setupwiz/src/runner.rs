@@ -7,6 +7,9 @@ use std::thread;
 
 pub enum Event {
     Frame(egui::ColorImage),
+    AppleFrame(egui::ColorImage),
+    Apple(Mac),
+    CheckTab,
     Stage(i64, String),
     End(bool),
 }
@@ -34,19 +37,26 @@ fn read_event(stream: &mut impl Read) -> Option<Event> {
             }
             Some(Event::Stage(n, value["message"].as_str()?.to_owned()))
         }
-        b'P' => {
+        b'E' if len == 0 => Some(Event::End(true)),
+        b'T' if len == 0 => Some(Event::CheckTab),
+        b'M' if len <= 512 => parse_mac(std::str::from_utf8(&payload).ok()?).map(Event::Apple),
+        b'P' | b'A' => {
+            let apple = buffer[0] == b'A';
             let mut reader =
                 image::ImageReader::with_format(io::Cursor::new(payload), image::ImageFormat::Png);
             let mut limits = image::Limits::default();
-            limits.max_image_width = Some(4096);
-            limits.max_image_height = Some(3072);
+            limits.max_image_width = Some(if apple { 960 } else { 4096 });
+            limits.max_image_height = Some(if apple { 640 } else { 3072 });
             limits.max_alloc = Some(100 << 20);
             reader.limits(limits);
             let pixels = reader.decode().ok()?.into_rgba8();
             let size = [pixels.width() as usize, pixels.height() as usize];
-            Some(Event::Frame(egui::ColorImage::from_rgba_unmultiplied(
-                size, &pixels,
-            )))
+            let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
+            Some(if apple {
+                Event::AppleFrame(image)
+            } else {
+                Event::Frame(image)
+            })
         }
         _ => None,
     }
@@ -60,7 +70,7 @@ pub fn connect() -> Option<(UnixStream, u8)> {
         .ok()?;
     let mut greeting = [0u8; 5];
     pipe.read_exact(&mut greeting).ok()?;
-    if &greeting[..4] != b"OWS1" || greeting[4] > 3 {
+    if &greeting[..4] != b"OWS1" || greeting[4] > 127 {
         return None;
     }
     pipe.set_read_timeout(None).ok()?;
@@ -73,14 +83,24 @@ pub fn launch(ctx: egui::Context, config: &Value, mut input: UnixStream) -> io::
     let (tx, rx) = mpsc::sync_channel(3);
     thread::spawn(move || {
         while let Some(event) = read_event(&mut stream) {
-            let frame = matches!(event, Event::Frame(_));
+            let ack = match event {
+                Event::Frame(_) => Some(b'F'),
+                Event::AppleFrame(_) => Some(b'a'),
+                _ => None,
+            };
+            let end = matches!(event, Event::End(_));
             if tx.send(event).is_err() {
                 return;
             }
-            if frame && stream.write_all(b"F").is_err() {
+            if let Some(byte) = ack
+                && stream.write_all(&[byte]).is_err()
+            {
                 break;
             }
             ctx.request_repaint();
+            if end {
+                return;
+            }
         }
         let _ = tx.send(Event::End(false));
         ctx.request_repaint();
@@ -103,6 +123,7 @@ impl Drop for Runner {
 pub struct Mac {
     pub fraction: f32,
     pub status: &'static str,
+    pub restoring: bool,
 }
 
 fn parse_mac(line: &str) -> Option<Mac> {
@@ -118,9 +139,11 @@ fn parse_mac(line: &str) -> Option<Mac> {
         "running" => "Mac VM running",
         "failed" => "Restore failed on the Mac",
         "stopped" => "Mac VM stopped",
+        "disconnected" => "Mac connection closed",
         _ => return None,
     };
     Some(Mac {
+        restoring: event["stage"] == "installing",
         fraction: fraction as f32,
         status,
     })

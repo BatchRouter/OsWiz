@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 from make import validate_tiny11
 
@@ -49,6 +50,17 @@ def command(args):
         if not file or file.is_symlink() or not file.is_file():
             raise ValueError(f"{flag} needs a regular local file")
         digest(sha)
+    if os.name == "nt" and tiny11 and os.environ.get("OSWIZ_NATIVE_PACK") == "1":
+        # Verify and copy large companion images natively. Only the optical
+        # layout and the small Linux desktop pass through the WSL mount.
+        cmd = [sys.executable, "-B", "-u", str(HERE / "pack_windows.py"),
+               "--output", str(out), "--tiny11-iso", str(args.tiny11_iso),
+               "--tiny11-report", str(args.tiny11_report)]
+        for file, sha, flag, hash_flag in chosen:
+            cmd.extend([flag, str(file), hash_flag, digest(sha)])
+        if args.require_all:
+            cmd.append("--require-all")
+        return cmd
     cmd = WSL.copy() if os.name == "nt" else []
     tools = os.environ.get("OSWIZ_BUILD_TOOLS")
     modules = os.environ.get("OSWIZ_BUILD_MODULES") if tiny11 else None

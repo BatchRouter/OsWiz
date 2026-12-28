@@ -162,9 +162,60 @@ handoff. Recovery ignores it. The launcher, compiler and importer can
 also fail before the host produces an event. Always check process exit
 status and require the expected success event.
 
-The native view stays on the Mac. The event stream carries no video,
-credentials or Setup Assistant responses. A shared installer should
-forward only event lines. Keep ordinary terminal output private.
+The standard output event stream carries no video, credentials or Setup
+Assistant responses. Keep ordinary terminal output private.
+
+### Optional local restore preview
+
+The host sends nothing on the preview channel by default. To feed a trusted
+local reader, supply a **write-only pipe** on file descriptor 3 and set
+`OSWIZ_MAC_FEED=1`. No listener opens. The script below illustrates the
+pipe wiring with `reader` set to the absolute path of your trusted local
+consumer. Keep the redirections in this order to separate binary packets
+from ordinary terminal output. Use a private terminal on the Mac.
+
+```sh
+OSWIZ_MAC_FEED=1 bash "$launcher" setup "$vm" "$iso" "$MAC_SHA" 3>&1 1>&2 | "$reader"
+```
+
+The same redirections work for `resume` and direct host commands.
+Only `install` can offer video. Choose **Progress Only** to decline, or
+**Share Restore Window** to start a read-only preview. Follow any system
+permission prompts. The receiver can save everything you share. To stop
+new captures during restore, click the window's close button. The window
+stays open and the restore continues. In-flight data may still arrive.
+Capture ends before Setup Assistant. No boot, Recovery or login window is
+shared. There is no input, audio, clipboard or desktop capture.
+
+Video requires a macOS 14.4+ SDK at build time and a macOS 14.4+ Mac.
+The host uses [current-process windows](https://developer.apple.com/documentation/screencapturekit/scshareablecontent/getcurrentprocessshareablecontent%28completionhandler%3A%29)
+and a [single-window filter](https://developer.apple.com/documentation/screencapturekit/sccontentfilter/init%28desktopindependentwindow%3A%29)
+for its own restore window, including its fixed title and progress.
+ScreenCaptureKit may return a blank image if there is no guest video.
+When capture is unavailable, the pipe can still carry progress.
+
+Every packet is one ASCII type byte, a four-byte unsigned little-endian
+body length, then exactly that many bytes. No greeting or acknowledgment
+is used. A recording for offline verification has the same layout.
+
+| Type | Payload |
+|---|---|
+| `M` | One UTF-8 `OSWIZ_MAC_EVENT ` line including LF, at most 512 bytes |
+| `P` | A complete PNG up to 960 × 640 and 4 MiB, at most once per second |
+
+Discard incomplete or oversized packets and end the session on a protocol
+error. Slow consumers can miss frames or intermediate progress. A blocked
+write times out after two seconds and disables further output for that
+host process. Never infer success from EOF or the last image.
+
+To exercise a decoder offline, run the following in a **new private test
+directory** with `src` set to the absolute path of `media/macos/host`.
+The bounded synthetic recording contains a single blue pixel and six event
+labels, including a failure case. It does not represent a VM session.
+
+```sh
+(umask 077; set -C; bash "$src/test.sh" --feed-fixture > sample.feed)
+```
 
 Use the guest's Apple menu to shut down. Closing the
 [VZVirtualMachineView](https://developer.apple.com/documentation/virtualization/vzvirtualmachineview)
@@ -321,7 +372,7 @@ framework rejection of an invalid IPSW and refusal to boot a partial bundle.
 The portable suite and Linux guard passed under Ubuntu 24.04 x86-64 WSL2
 using Swift 6.0.3 in Swift 5 language mode. The full Mac sources passed
 Swift frontend parsing. The macOS SDK type check, signing, actual restore,
-Recovery startup, guest share mounting, automatic display resizing,
+Recovery startup, guest share mounting, ScreenCaptureKit restore preview, automatic display resizing,
 guest interface enumeration and desktop connection remain
 unverified. On a Mac, check the guest version using `sw_vers`, confirm
 keyboard and pointer input, verify a second boot fails while the first

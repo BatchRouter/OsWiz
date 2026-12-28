@@ -1,3 +1,4 @@
+mod control;
 mod runner;
 mod view;
 use eframe::egui::*;
@@ -55,6 +56,13 @@ struct Setup {
     auto: bool,
     linked: Option<std::os::unix::net::UnixStream>,
     allow_disk: bool,
+    persistent: bool,
+    resume: bool,
+    can_control: bool,
+    controlling: bool,
+    check_profile: bool,
+    mac_feed: bool,
+    mac_texture: Option<TextureHandle>,
 }
 
 impl Setup {
@@ -77,13 +85,19 @@ impl Setup {
         self.number = 0;
         self.step = Step::Run;
         self.stop_confirm = false;
-        let profile = if self.disk {
-            json!({"mode":"disposable","name":self.name.trim(),"locale":REGIONS[self.region].1,
+        let profile = if self.resume {
+            json!({"mode":"resume"})
+        } else if self.disk {
+            json!({"mode":if self.persistent {"persistent"} else {"disposable"},"name":self.name.trim(),"locale":REGIONS[self.region].1,
                 "keyboard":REGIONS[self.keyboard].1,"timezone":ZONES[self.zone].1})
         } else {
             json!({"mode":"preview"})
         };
-        self.record(if self.disk {
+        self.record(if self.resume {
+            "Reopening the saved Windows VM"
+        } else if self.disk && self.persistent {
+            "New saved Windows VM requested"
+        } else if self.disk {
             "Disposable Windows session requested"
         } else {
             "Read-only boot requested"
@@ -106,9 +120,10 @@ impl Setup {
             self.auto = false;
             self.begin(ctx);
         }
-        if self
-            .last_poll
-            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+        if !self.mac_feed
+            && self
+                .last_poll
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
         {
             let mac = runner::mac_status();
             if self.mac.as_ref().map(|m| m.status) != mac.as_ref().map(|m| m.status)
@@ -121,6 +136,37 @@ impl Setup {
         }
         while let Some(event) = self.runner.as_ref().and_then(|r| r.rx.try_recv().ok()) {
             match event {
+                Event::Apple(meta) => {
+                    if !meta.restoring {
+                        self.mac_texture = None;
+                    }
+                    if self.mac.as_ref().map(|m| m.status) != Some(meta.status) {
+                        self.record(meta.status);
+                    }
+                    self.mac = Some(meta);
+                }
+                Event::AppleFrame(frame) => {
+                    if self.mac.as_ref().is_some_and(|m| m.restoring) {
+                        match &mut self.mac_texture {
+                            Some(texture) => texture.set(frame, TextureOptions::LINEAR),
+                            None => {
+                                self.mac_texture = Some(ctx.load_texture(
+                                    "mac-restore",
+                                    frame,
+                                    TextureOptions::LINEAR,
+                                ))
+                            }
+                        }
+                    }
+                }
+                Event::CheckTab => {
+                    if self.check_profile && self.texture.is_some() {
+                        self.send_console(b"C");
+                        self.send_console(&control::key_packet(Key::Tab, Modifiers::NONE).unwrap());
+                        self.send_console(b"Z");
+                        self.record("Tested keyboard focus with Tab");
+                    }
+                }
                 Event::Frame(frame) => {
                     if self.last_frame.is_none() {
                         eprintln!("KWL_SETUP_VIDEO");
@@ -144,12 +190,13 @@ impl Setup {
                     self.status = message;
                 }
                 Event::End(success) => {
+                    self.controlling = false;
                     self.runner = None;
                     self.texture = None;
                     if !self.error {
                         self.error = !success;
                         self.status = if success {
-                            "VM stopped. Temporary session closed."
+                            "Windows shut down. You can return to ShellWiz."
                         } else {
                             "The Windows session has ended."
                         }
@@ -178,8 +225,10 @@ fn main() -> eframe::Result {
     eprintln!("KWL_SETUP_START flags={flags}");
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size([1024., 630.])
+            .with_inner_size([1152., 720.])
             .with_min_inner_size([830., 560.])
+            .with_decorations(false)
+            .with_position([0., 0.])
             .with_fullscreen(true)
             .with_title("OsWiz Setup"),
         ..Default::default()
@@ -193,6 +242,25 @@ fn main() -> eframe::Result {
             cc.egui_ctx.set_visuals(Visuals::light());
             Ok(Box::new(Setup {
                 linked,
+                disk: flags & (8 | 64) != 0,
+                name: if flags & 64 != 0 {
+                    "OsWiz Lab".into()
+                } else {
+                    String::new()
+                },
+                keyboard: if flags & 64 != 0 { 2 } else { 0 },
+                region: if flags & 64 != 0 { 2 } else { 0 },
+                zone: if flags & 64 != 0 { 1 } else { 0 },
+                persistent: flags & 4 != 0,
+                resume: flags & 8 != 0,
+                can_control: flags & 16 != 0,
+                mac_feed: flags & 32 != 0,
+                check_profile: flags & 64 != 0,
+                step: if flags & 8 != 0 {
+                    Step::Review
+                } else {
+                    Step::Profile
+                },
                 allow_disk: flags & 1 != 0,
                 auto: flags & 2 != 0,
                 ..Default::default()

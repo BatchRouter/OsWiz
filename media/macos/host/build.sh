@@ -13,8 +13,15 @@ cd "$(dirname "$0")"
 output=$1
 mkdir -m 700 "$output"
 bin="$output/oswiz-mac"
+video=()
+sdk=$(xcrun --sdk macosx --show-sdk-version)
+if [[ $sdk =~ ^([0-9]+)\.([0-9]+) ]] &&
+   (( BASH_REMATCH[1] > 14 || (BASH_REMATCH[1] == 14 && BASH_REMATCH[2] >= 4) )); then
+    video=(-D MAC_INSTALLER_VIDEO -framework ScreenCaptureKit)
+fi
 xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 \
-    -framework AppKit -framework Virtualization Portable.swift Bundle.swift Host.swift -o "$bin"
+    -framework AppKit -framework Virtualization ${video[@]+"${video[@]}"} \
+    Portable.swift Bundle.swift Feed.swift InstallerVideo.swift Host.swift -o "$bin"
 codesign --force --sign - --entitlements Virtualization.entitlements "$bin"
 codesign --verify --strict "$bin"
 guest="$output/oswiz-guest-ip"

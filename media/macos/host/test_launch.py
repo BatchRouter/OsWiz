@@ -24,6 +24,14 @@ case ${0##*/} in
         [[ -s $4/Contents/MacOS/WindowSample && -s $4/Contents/Info.plist ]]
         echo sample > "$5" ;;
     xcrun)
+        if [[ $3 == --show-sdk-version ]]; then echo "$SDK"; exit 0; fi
+        if [[ $* == *" InstallerVideo.swift "* ]]; then
+            if [[ $SDK == 14.0 ]]; then
+                [[ $* != *MAC_INSTALLER_VIDEO* && $* != *ScreenCaptureKit* ]]
+            else
+                [[ $* == *MAC_INSTALLER_VIDEO* && $* == *ScreenCaptureKit* ]]
+            fi
+        fi
         while [[ $1 != -o ]]; do shift; done
         cp "$0" "$2"
         chmod +x "$2" ;;
@@ -91,10 +99,10 @@ class LaunchTest(unittest.TestCase):
             program.write_text(TOOL)
             program.chmod(0o700)
 
-    def launch(self, *args, answers="", expected="", success=False, fail="", tty=True):
+    def launch(self, *args, answers="", expected="", success=False, fail="", tty=True, sdk="14.4"):
         self.log.write_text("")
         env = dict(PATH=f"{self.root}:/usr/bin:/bin", HOME=str(self.root), TMPDIR=str(self.root),
-                   ISO=str(self.iso), VM=str(self.vm), LOG=str(self.log), SHA=SHA, FAIL=fail)
+                   ISO=str(self.iso), VM=str(self.vm), LOG=str(self.log), SHA=SHA, FAIL=fail, SDK=sdk)
         # Source the trusted script so only this test process has the mock PATH.
         argv = ["/bin/bash", "-c", 'source "$1"; shift; launch_main "$@"',
                 "mock-launch", str(LAUNCHER), *args]
@@ -119,7 +127,7 @@ class LaunchTest(unittest.TestCase):
         self.launch("setup", self.vm, self.iso, SHA)
         self.iso.unlink()
         self.cache.unlink()
-        self.launch("boot", self.vm, expected="capabilities check boot", success=True, tty=False)
+        self.launch("boot", self.vm, expected="capabilities check boot", success=True, tty=False, sdk="14.0")
         self.launch("boot", self.vm, "--recovery", expected="capabilities check boot recovery", success=True)
         self.launch("boot", self.vm, "--unexpected")
         self.launch("boot", self.vm, fail="check", expected="capabilities check")

@@ -47,7 +47,8 @@ starts on the host's hardware virtualization service only after review.
 It reads the original byte range from the same disc. Windows has no network
 interface, shared folders, host disks or visible VM window of its own.
 
-* **Preview only** boots the Windows DVD without an installation disk.
+* **Preview only** boots the Windows DVD without an installation disk. This
+  is the default choice on the first screen.
 * **Use a temporary virtual disk** creates a fresh sparse 64 GiB file and
   an answer USB in the private session directory. The settings specify a
   registered owner, regional format, keyboard and time zone. They do not
@@ -57,36 +58,69 @@ interface, shared folders, host disks or visible VM window of its own.
 * **Use ShellWiz** dismisses setup and leaves the RAM-only desktop running.
   Booting the ISO alone without the host's private console is also possible
   on the supported simulated CPU. The Windows test is then unavailable.
-* **macOS** is skipped when there is no Mac restore log. The separate
-  [Apple host workflow](../macos/host/README.md) requires compatible Apple
-  silicon. A connected guest can read an explicitly supplied local log
-  via `OSWIZ_MAC_EVENTS`. The VM harness does not mount host files or forward
-  this log automatically. Apple displays its own video locally on that Mac.
+* **macOS** requires a [separate Apple silicon host](../macos/host/README.md).
+  The default lab has no Mac feed. An IPSW on the ISO is restore media and
+  does not produce a running Mac by itself.
 
-This is a live VM test, with no persistent installer for a physical machine.
-A license, account or other interactive Windows screen is a stopping point
-in the current read-only preview. Closing the preview is safe. Powering
-off the VM or host abruptly may leave local temporary files.
+## Keep a Windows disk
+
+Append `--control --state F:\Private\Windows01` to the launch command. Use
+a local fixed disk and a new folder under an existing, trusted parent. In
+SetupWiz select **Install on a new saved disk**, review the name and regional
+settings, then choose **Start installation**. The disk and firmware become
+persistent at this point. Only this first start attaches a temporary answer
+USB. See [settings](../windows/setup_profile.md) and
+[storage](../windows/setup_state.md) for the exact limits.
+
+Use **Windows controls** to interact with prompts on the in-guest Windows
+display. F12 returns to the progress view. The operator must review terms
+and complete any required account steps. There is no network adapter. Shut
+down from inside Windows before closing OsWiz. If the console disconnects
+the helper requests shutdown, waits up to 60 seconds and can end QEMU
+forcibly, risking data loss.
+
+To reopen, use the same command with `--resume`. Choose **Resume Windows**.
+The helper checks the file identities, media and firmware, locks the state,
+and boots disk first without sending boot keys or setup answers. This is a
+cold start. Interrupting Setup before the installed disk can boot may require
+a new directory. No old disk is automatically replaced. The separate
+[installed apps experiment](../windows/installed_apps.md) requires a finished
+guest and manual guest driver setup.
+
+This is a live VM test. There is no installer for a physical machine.
 
 ## OWS1 private console
 
 The guest talks only to `/run/wiz/windows.sock`. KernelWiz routes its bytes
 through the existing virtio console. The Windows helper connects to QEMU's
 AF_UNIX socket in a private temporary directory. The greeting is `OWS1` and
-one byte of flags. Bit 0 allows a fresh disk, bit 1 starts the diskless test
-automatically. Evidence runs never permit a disk. The guest sends one JSON
-line of at most 4096 bytes. Only the preview or temporary profile schema is
-accepted. The helper supplies no path or command from the guest to QEMU.
+one byte of flags. Bits 0 to 6 signal disk support, automatic evidence,
+saved disk support, resume, manual controls, a Mac feed and the disposable
+navigation check. The guest sends one JSON line of at most 4096 bytes.
+The helper validates the selected mode and supplies no guest-selected path
+or command to QEMU.
 
 Replies consist of a type byte, a little-endian 32-bit length and a body.
 `S` is a bounded stage event and `P` is a PNG of the Windows framebuffer.
-At most one image awaits an `F` acknowledgment. `X` ends the session. No
-keyboard or mouse input is forwarded. Only the initial UEFI DVD boot
-prompt receives F9. The boot progress counts four real checks. It does
-not estimate a percentage of the Windows installation.
+At most one image awaits an `F` acknowledgment. `X` ends the session and `H`
+requests powerdown of a saved VM. Only `--control` permits interactive input.
+The host validates fixed keyboard and pointer events and converts them to
+QMP requests. New DVD sessions receive F9 during the initial boot prompt.
+The progress bar counts verified boot stages, not Windows file copy progress.
 
-For automated evidence, pass `--evidence NEW_DIRECTORY`. This starts the
-diskless preview headlessly, saves both displays and a serial transcript,
-and requires a decoded frame in the guest. Use `--dvd FILE` only as an
-explicit control when comparing a desktop-only ISO to the combined one.
-Inspect the display captures to identify which OS screens were reached.
+With `--mac-feed`, supply a trusted local binary pipe on standard input.
+The [Mac sender](../macos/host/README.md) emits an opt-in feed on descriptor
+3 during restore. The host checks event types, bounds and PNG dimensions
+before sending `M` events and `A` frames to the guest. The feed is view-only.
+No transport between computers or remote account setup is provided here.
+
+## Evidence runs
+
+Pass `--evidence NEW_DIRECTORY` to run a diskless preview headlessly, save
+both displays and a serial transcript, and require a decoded frame in the
+guest. Use `--dvd FILE` only as an explicit control for desktop-only images.
+Adding `--check-profile` instead exercises the combined ISO with a disposable
+disk and sample settings. The guest responds to one host request with Tab.
+The host accepts only that navigation key in this test. Evidence mode rejects
+saved disks, interactive input and Mac video. Inspect both captures to tell
+which prompts were reached. No test accepts terms or signs in.

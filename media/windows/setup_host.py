@@ -1,4 +1,8 @@
 """Host transports for the in-guest SetupWiz app. No host GUI or network listeners."""
+from contextlib import ExitStack
+import hashlib
+import subprocess
+import sys
 import ctypes
 import os
 import select
@@ -7,6 +11,9 @@ import socket
 import time
 
 from setup_monitor import Monitor, read_profile
+from setup_input import Controls
+from setup_mac import MacFeed
+import setup_state
 
 
 def cable(path):
@@ -47,34 +54,98 @@ def request(pipe, desktop):
     return None
 
 
+def validate_options(args):
+    if args.resume and not args.state:
+        raise ValueError("Select the saved VM directory with --state")
+    if args.state and (args.dvd or args.evidence or not args.control):
+        raise ValueError("A saved Windows VM needs --control and the combined image outside evidence mode")
+    if args.state:
+        if not args.state.is_absolute() or not args.state.parent.is_dir():
+            raise ValueError("Use an absolute VM directory with an existing parent")
+        if args.resume != args.state.exists() or args.state.is_symlink():
+            raise ValueError("Select a new VM directory, or use --resume with an existing VM")
+    if args.check_profile and (not args.evidence or args.dvd):
+        raise ValueError("The temporary profile test requires --evidence and the combined image")
+    if args.evidence and (args.control or args.mac_feed):
+        raise ValueError("Disable interactive input and Mac video when recording evidence")
+
+
+def session_flags(args, embedded):
+    # Bits 0-1 retain diskless/disposable compatibility. The remaining flags are opt-in.
+    disk = embedded and (not args.evidence or args.check_profile)
+    return (int(disk) | (2 if args.evidence else 0) | (4 if args.state else 0)
+            | (8 if args.resume else 0) | (16 if args.control else 0)
+            | (32 if args.mac_feed else 0) | (64 if args.check_profile else 0))
+
+
+def saved_session(args, folder):
+    return setup_state.session(
+        args.state, resume=args.resume, variables=(folder / "vars.fd").read_bytes(),
+        iso_sha256=args.iso_sha256.lower(), dvd_sha256=args.dvd_sha256.lower(),
+        code_sha256=hashlib.sha256((folder / "code.fd").read_bytes()).hexdigest())
+
+
+def disconnect_saved(vm):
+    """The desktop closed unexpectedly. Give Windows time to shut down before QEMU exits."""
+    if vm.poll() is not None:
+        return
+    try:
+        # Do not block on a QMP reply from a dying guest.
+        vm.stdin.write(b'{"execute":"system_powerdown"}\n')
+        vm.stdin.flush()
+        vm.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        print("Windows did not shut down after the console closed. Ending the VM.", flush=True)
+        try:
+            vm.stdin.write(b'{"execute":"quit"}\n')
+            vm.stdin.flush()
+            vm.wait(timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    except OSError:
+        pass
+
+
 def serve(args, desktop, desktop_timer, folder, serial, qemu, dvd, offset, length, opts):
     import whpx
     if not args.evidence:
         desktop_timer.cancel()
+    feed = MacFeed() if args.mac_feed else None
+    if feed:
+        feed.start(sys.stdin.buffer)
     with cable(folder / "windows.sock") as pipe:
-        allow_disk = opts is not None and not args.evidence
-        pipe.sendall(b"OWS1" + bytes([int(allow_disk) | (2 if args.evidence else 0)]))
+        flags = session_flags(args, opts is not None)
+        pipe.sendall(b"OWS1" + bytes([flags]))
         print("SetupWiz connected inside OsWiz.", flush=True)
         line = request(pipe, desktop)
         if line is None:
             return wait_shell(desktop)
         monitor = Monitor(None, pipe)
         try:
-            monitor.profile = read_profile(line)
-            if monitor.profile and not allow_disk:
+            monitor.profile = read_profile(line, save=bool(args.state), resume=args.resume)
+            if monitor.profile and not flags & 1:
                 raise ValueError("Read-only media")
             monitor.report(1, "Verified OsWiz image and Windows DVD")
             monitor.report(2, "KernelWiz and ShellWiz running")
             command = whpx.setup(qemu, dvd, offset, length)
-            # OWS1 sends screenshots over the existing console. Never start a VNC viewer.
             del command[command.index("-vnc"):]
-            if monitor.profile:
-                monitor.configure(command, folder, opts)
-            with whpx.process(command, folder, serial, "Windows") as (windows, timer):
+            with ExitStack() as stack:
+                state = None
+                if monitor.profile or args.resume:
+                    if args.state:
+                        state = stack.enter_context(saved_session(args, folder))
+                    monitor.configure(command, folder, opts, state=state, resume=args.resume)
+                if args.control or args.check_profile:
+                    if "qemu-xhci" not in command:
+                        command.extend(["-device", "qemu-xhci"])
+                    command.extend(["-device", "usb-tablet"])
+                windows, timer = stack.enter_context(whpx.process(command, folder, serial, "Windows"))
                 if not args.evidence:
                     timer.cancel()
+                if state:
+                    stack.callback(disconnect_saved, windows.vm)
                 monitor.report(3, "Hardware-accelerated Windows VM running")
-                watch(args, monitor, desktop, windows, folder)
+                watch(args, monitor, desktop, windows, folder, feed, state is not None)
         except Exception as exc:
             try:
                 monitor.report(-1, f"{type(exc).__name__} during {monitor.stage}")
@@ -94,49 +165,87 @@ def serve(args, desktop, desktop_timer, folder, serial, qemu, dvd, offset, lengt
 
 
 def wait_shell(desktop):
-    # Closing the installer returns to the real ShellWiz desktop.
     while desktop.vm.poll() is None:
         time.sleep(0.5)
 
 
-def watch(args, monitor, desktop, windows, folder):
+def watch(args, monitor, desktop, windows, folder, feed, saved):
     pipe = monitor.stream
     frame = folder / "frame.png"
     start = time.monotonic()
-    waiting = False
-    confirmed = False
+    key_at = start + 1
+    capture_at = start + 1
+    waiting = confirmed = tab_sent = False
     last = None
-    samples = [15, 45, 90, 130]
+    controls = Controls(allowed=args.control, navigation_test=args.check_profile)
+    samples = [15, 45, 90, 130, 165] if args.check_profile else [15, 45, 90, 130]
     while desktop.vm.poll() is None and windows.vm.poll() is None:
         if "KWL_SETUP_EXIT" in desktop.transcript():
             return
-        if select.select([pipe], [], [], 1)[0]:
-            response = pipe.recv(1)
-            if response != b"F":
+        now = time.monotonic()
+        if feed:
+            feed.flush(monitor)
+        if select.select([pipe], [], [], max(0, min(0.25, capture_at - now)))[0]:
+            data = pipe.recv(1024)
+            if not data:
                 return
-            waiting = False
-            if not confirmed:
-                monitor.report(4, "Windows display connected. This preview is read-only.")
-                confirmed = True
-        elapsed = time.monotonic() - start
-        if elapsed <= 15:
+            for event in controls.parse(data):
+                if event == b"X":
+                    return
+                if event == b"H":
+                    if not saved:
+                        raise ValueError("Power controls require a saved machine")
+                    windows.request("system_powerdown")
+                    monitor.report(4, "Shutdown requested. If Windows is still open, shut down from its menu.")
+                elif event == b"F":
+                    if not waiting:
+                        raise ValueError("Unexpected video acknowledgement")
+                    waiting = False
+                    if not confirmed:
+                        monitor.report(4, "Windows connected. Open controls to handle prompts." if args.control
+                                       else "Windows display connected. This preview is read-only.")
+                        confirmed = True
+                elif event == b"a" and feed:
+                    feed.waiting = False
+                elif isinstance(event, list) and confirmed:
+                    windows.request("input-send-event", events=event)
+                    if args.check_profile:
+                        tab_sent = True
+                        print("Verified guest navigation request (Tab only).", flush=True)
+                    capture_at = time.monotonic() + 0.1
+                else:
+                    raise ValueError("Unexpected console response")
+        now = time.monotonic()
+        elapsed = now - start
+        # The Windows disk always boots first on resume. Never send keys into an existing installation.
+        if not args.resume and now >= key_at and elapsed <= 15 and not controls.engaged:
             windows.request("send-key", keys=[{"type": "qcode", "data": "f9"}])
-        if not waiting:
-            windows.request("screendump", filename=str(frame), format="png")
-            with frame.open("rb") as f:
-                data = f.read((8 << 20) + 1)
-            frame.unlink()
-            if data != last:
-                monitor.send(b"P", data)
-                waiting = True
-                last = data
+            key_at = now + 1
+        if now >= capture_at:
+            capture_at = now + (0.25 if controls.engaged else 1)
+            if not waiting:
+                windows.request("screendump", filename=str(frame), format="png")
+                with frame.open("rb") as f:
+                    data = f.read((8 << 20) + 1)
+                frame.unlink()
+                if data != last:
+                    monitor.send(b"P", data)
+                    waiting = True
+                    last = data
         if args.evidence and elapsed >= samples[0]:
             second = samples.pop(0)
             for name, guest in (("windows", windows), ("desktop", desktop)):
                 path = args.evidence / f"{name}-{second}.png"
                 guest.request("screendump", filename=str(path), format="png")
             print(f"Captured both displays after {second}s", flush=True)
+            if args.check_profile and second == 90:
+                # The guest exercises its own control encoder. Only Tab is valid on this session.
+                monitor.send(b"T", b"")
             if not samples:
+                if not confirmed or args.check_profile and not tab_sent:
+                    raise RuntimeError("Missing video or navigation acknowledgement")
                 return
     if windows.vm.poll() is not None and desktop.vm.poll() is None:
-        raise RuntimeError("Windows VM stopped")
+        if args.evidence or windows.vm.returncode:
+            raise RuntimeError("Windows VM stopped")
+        monitor.send(b"E", b"")

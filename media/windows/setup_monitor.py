@@ -26,14 +26,18 @@ def sparse_disk(path):
             raise OSError("Could not create the sparse test disk")
 
 
-def read_profile(line):
+def read_profile(line, *, save=False, resume=False):
     data = json.loads(line)
+    if resume:
+        if not save or data != {"mode": "resume"}:
+            raise ValueError("A resumed VM must not have a setup profile")
+        return None
     if data == {"mode": "preview"}:
         return None
     if (not isinstance(data, dict) or set(data) != {"mode", "name", "locale", "keyboard", "timezone"}
-            or data.pop("mode") != "disposable"):
+            or data.pop("mode") != ("persistent" if save else "disposable")):
         raise ValueError("Invalid request")
-    setup_profile.validate_profile(**data, fresh_disposable=True, media_locale="en-US", tiny11=True)
+    setup_profile.validate_profile(**data, fresh_blank_vm=True, media_locale="en-US", tiny11=True)
     return data
 
 
@@ -52,20 +56,35 @@ class Monitor:
         self.stage = message
         self.send(b"S", json.dumps({"step": step, "message": message}).encode())
 
-    def configure(self, command, folder, opts):
-        if opts.get("profile") != "tiny11" or not self.profile:
+    def configure(self, command, folder, opts, *, state=None, resume=False):
+        if opts.get("profile") != "tiny11" or (not self.profile and not resume):
             raise ValueError("Expected reviewed Tiny11 media")
-        sparse_disk(folder / "test.raw")
-        answer = setup_profile.profile_volume(**self.profile, fresh_disposable=True, tiny11=True,
+        if resume and (state is None or self.profile):
+            raise ValueError("Resume requires an existing disk without setup answers")
+        if state is not None and state.resumed is not resume:
+            raise ValueError("The VM disk and setup mode do not match")
+        # Refuse stale setup answers before editing a launch command. The new
+        # volume is also created exclusively, so a later collision is safe.
+        if (folder / "answer.img").exists() or (folder / "answer.img").is_symlink():
+            raise FileExistsError("Refusing to reuse a previous settings volume")
+        if state is None:
+            sparse_disk(folder / "test.raw")
+            disk = "if=none,id=test,file=test.raw,format=raw"
+        else:
+            disk = state.drive("disk")
+            command[command.index("if=pflash,unit=1,format=raw,file=vars.fd")] = state.drive("variables")
+        command.remove("-no-reboot")
+        command[command.index("-boot") + 1] = "order=cd" if resume else "order=c,once=d"
+        command.extend(["-drive", disk, "-device", "ide-hd,bus=ide.0,drive=test", "-device", "qemu-xhci"])
+        if resume:
+            self.report(2, "Reopened the saved Windows disk and firmware")
+            return
+        answer = setup_profile.profile_volume(**self.profile, fresh_blank_vm=True, tiny11=True,
                                               media_locale=opts["locale"], index=opts["index"],
                                               slim=opts["slim"])
         with (folder / "answer.img").open("xb") as f:
             f.write(answer)
-        command.remove("-no-reboot")
-        command[command.index("-boot") + 1] = "order=c,once=d"
-        command.extend(["-drive", "if=none,id=test,file=test.raw,format=raw",
-                        "-device", "ide-hd,bus=ide.0,drive=test",
-                        "-device", "qemu-xhci",
-                        "-drive", "if=none,id=profile,file=answer.img,format=raw",
+        command.extend(["-drive", "if=none,id=profile,file=answer.img,format=raw",
                         "-device", "usb-storage,drive=profile,removable=on"])
-        self.report(2, "Attached temporary settings USB and blank virtual disk")
+        self.report(2, "Attached temporary settings USB and a new " +
+                    ("saved" if state else "temporary") + " virtual disk")

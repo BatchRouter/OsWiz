@@ -57,6 +57,12 @@ def process(command, folder, serial, name):
 
 
 def run(args):
+    if getattr(args, "setupwiz", False):
+        from setup_host import validate_options
+        validate_options(args)
+    elif any(getattr(args, name, False) for name in
+             ("state", "resume", "control", "mac_feed", "check_profile")):
+        raise ValueError("Guest session options require --setupwiz")
     if sys.platform != "win32":
         raise ValueError("This preview requires a Windows WHPX host")
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64.exe"))
@@ -67,7 +73,7 @@ def run(args):
         args.evidence.mkdir(mode=0o700)
     print("Checking desktop CD and installer media…", flush=True)
     with Disc(args.iso) as cd, tempfile.TemporaryDirectory(prefix="oswiz-whpx-") as tmp:
-        if args.iso_sha256.lower() != cd.verify_image():
+        if args.iso_sha256.lower() != cd.verify_image(lambda k: print(f"Checking {k}", flush=True)):
             raise ValueError("Unexpected desktop ISO digest")
         if args.dvd:
             dvd = pinned(args.dvd, args.dvd_sha256)
@@ -141,6 +147,11 @@ def main():
     parser.add_argument("--dvd-sha256", required=True)
     parser.add_argument("--ovmf", type=Path, required=True)
     parser.add_argument("--setupwiz", action="store_true", help="use the SetupWiz guest CD and private preview channel")
+    parser.add_argument("--state", type=Path, help="host-selected private directory for a new saved Windows VM")
+    parser.add_argument("--resume", action="store_true", help="reuse --state without attaching an answer USB")
+    parser.add_argument("--control", action="store_true", help="let the user open Windows controls inside SetupWiz")
+    parser.add_argument("--mac-feed", action="store_true", help="read the Mac installer's private feed from standard input")
+    parser.add_argument("--check-profile", action="store_true", help="disposable test profile with evidence and no approvals")
     parser.add_argument("--evidence", type=Path, help="capture both displays headlessly to a new directory and exit")
     try:
         run(parser.parse_args())

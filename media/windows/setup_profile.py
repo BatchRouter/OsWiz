@@ -1,4 +1,4 @@
-"""Generate a private answer USB in memory for a newly created disposable VM only."""
+"""Generate a private answer USB in memory for a newly created VM with an empty disk only."""
 import re
 from xml.etree import ElementTree as ET
 
@@ -14,11 +14,11 @@ TIMEZONES = ("UTC", "W. Europe Standard Time", "GMT Standard Time", "Romance Sta
 NS = "urn:schemas-microsoft-com:unattend"
 
 
-def validate_profile(*, name, locale, timezone, keyboard, media_locale, fresh_disposable,
+def validate_profile(*, name, locale, timezone, keyboard, media_locale, fresh_blank_vm,
                      tiny11=False, index=1, slim=False):
     """Check user choices and the pinned image settings before creating VM state."""
-    if fresh_disposable is not True:
-        raise ValueError("Setup profiles require a fresh disposable Windows VM")
+    if fresh_blank_vm is not True:
+        raise ValueError("Setup profiles require a fresh Windows VM with a blank disk")
     if (not isinstance(name, str) or not name or not name.isprintable() or name.strip() != name
             or len(name.encode("utf-16le")) > 512):
         raise ValueError("Enter a printable Windows owner name of at most 256 UTF-16 units")
@@ -32,7 +32,7 @@ def validate_profile(*, name, locale, timezone, keyboard, media_locale, fresh_di
         raise ValueError("Tiny11 requires its single exported image and no second app cleanup")
 
 
-def profile_volume(*, name, locale, timezone, keyboard, media_locale, fresh_disposable,
+def profile_volume(*, name, locale, timezone, keyboard, media_locale, fresh_blank_vm,
                    tiny11=False, index=1, slim=False):
     """Return answer.img bytes. The caller must enforce VM isolation and a new blank disk.
 
@@ -40,7 +40,7 @@ def profile_volume(*, name, locale, timezone, keyboard, media_locale, fresh_disp
     Name is RegisteredOwner only. Account creation and credentials stay in OOBE.
     """
     validate_profile(name=name, locale=locale, timezone=timezone, keyboard=keyboard,
-                     media_locale=media_locale, fresh_disposable=fresh_disposable,
+                     media_locale=media_locale, fresh_blank_vm=fresh_blank_vm,
                      tiny11=tiny11, index=index, slim=slim)
     # Keep the existing non-wiping VM partition layout and edition selection.
     root = ET.fromstring(answer(index, media_locale, slim))

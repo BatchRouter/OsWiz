@@ -9,6 +9,10 @@ struct PortableTests {
     }
 
     static func run(_ root: URL) throws {
+        try reject("unknown packet type") { _ = try FeedPacket.encode(0, Data([1])) }
+        try reject("oversized event") { _ = try FeedPacket.encode(77, Data(count: 513)) }
+        try reject("oversized PNG") { _ = try FeedPacket.encode(80, Data(count: (4 << 20) + 1)) }
+        try reject("empty frame") { _ = try FeedPacket.encode(80, Data()) }
         let prefix = Data("OSWIZ_MAC_EVENT ".utf8)
         for stage: MacEvent.Stage in [.installing, .installed, .setup, .running, .stopped, .failed] {
             let line = try MacEvent(stage, fraction: 0.12345).line()
@@ -151,6 +155,18 @@ struct PortableTests {
     }
 
     static func main() {
+        if CommandLine.arguments.dropFirst().first == "--feed-fixture" {
+            signal(SIGPIPE, SIG_IGN)
+            let feed = InstallerFeed.shared
+            // A single synthetic RGB pixel, never captured from a machine.
+            let pixel = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQTl4IAAHsATARCAPIAAAAAElFTkSuQmCC")!
+            feed.event(MacEvent(.installing, fraction: 0.125))
+            feed.frame(pixel)
+            for stage: MacEvent.Stage in [.installed, .setup, .running, .stopped, .failed] {
+                feed.event(MacEvent(stage, fraction: 0.125))
+            }
+            return
+        }
         do {
             let files = FileManager.default
             let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)

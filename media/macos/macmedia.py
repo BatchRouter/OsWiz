@@ -41,11 +41,14 @@ def manifest(stream):
 def inspect(path, expected=None):
     if expected is not None and not re.fullmatch("[0-9a-fA-F]{64}", expected):
         raise ValueError("Expected 64 hexadecimal digits for SHA-256")
-    if not stat.S_ISREG(path.lstat().st_mode):
+    source = path.lstat()
+    if not stat.S_ISREG(source.st_mode):
         raise ValueError("Supply a regular file, not a symlink or device")
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+             | getattr(os, "O_BINARY", 0))
+    with os.fdopen(os.open(path, flags), "rb") as stream:
         before = os.fstat(stream.fileno())
-        if not stat.S_ISREG(before.st_mode):
+        if not stat.S_ISREG(before.st_mode) or not os.path.samestat(source, before):
             raise ValueError("Expected a regular file")
         try:
             version, build = manifest(stream)

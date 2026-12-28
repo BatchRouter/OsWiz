@@ -1,0 +1,118 @@
+"""Temporary synthetic files only. No VM, real firmware or installer."""
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import setup_state
+
+
+class StateTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.path = self.root / "private, VM"
+        self.opts = dict(variables=b"fixture", iso_sha256="A" * 64, dvd_sha256="b" * 64,
+                         code_sha256="c" * 64)
+        self.enterContext(patch.object(setup_state, "DISK_BYTES", 4096))
+        self.create = self.enterContext(patch.object(setup_state, "_disk",
+                                                      side_effect=lambda p: setup_state._write(p, bytes(4096))))
+
+    def open(self, resume=True, **changes):
+        return setup_state.session(self.path, resume=resume, **{**self.opts, **changes})
+
+    def test_resume_keeps_guest_writes_and_escapes_paths(self):
+        with self.open(False) as state:
+            self.assertEqual(state.variables.read_bytes(), self.opts["variables"])
+            self.assertIn("private,, VM", state.drive("variables"))
+            self.assertTrue(state.drive("disk").startswith("if=none,id=test,format=raw,file="))
+            with self.assertRaises(ValueError):
+                state.drive("answer")
+            state.variables.write_bytes(b"changed")
+            with state.disk.open("r+b") as f:
+                f.write(b"vm")
+        with self.open(iso_sha256="a" * 64) as state:
+            self.assertEqual(state.variables.read_bytes(), b"changed")
+            self.assertEqual(state.disk.read_bytes()[:2], b"vm")
+            self.assertEqual({p.name for p in self.path.iterdir()}, {"test.raw", "vars.fd", "state.json", "lock"})
+        self.create.assert_called_once()
+
+    def test_exclusion_and_release_on_exception(self):
+        with self.assertRaisesRegex(RuntimeError, "guest stopped"):
+            with self.open(False):
+                with self.assertRaises(OSError), self.open():
+                    self.fail("overlapping session")
+                raise RuntimeError("guest stopped")
+        with self.open() as state:
+            disk = state.disk
+        with setup_state._exclusive(disk), self.assertRaises(OSError), self.open():
+            self.fail("active disk")
+        with self.open():
+            pass
+
+    def test_no_overwrite_and_invalid_parameters(self):
+        for changes in (dict(iso_sha256="no"), dict(dvd_sha256=None), dict(variables=b""),
+                        dict(variables=42), dict(resume="yes")):
+            with self.subTest(changes), self.assertRaises(ValueError), self.open(**{"resume": False, **changes}):
+                self.fail("invalid inputs")
+        self.assertFalse(self.path.exists())
+        self.path.mkdir()
+        (self.path / "vars.fd").write_bytes(b"keep")
+        for resume in (True, False):
+            with self.assertRaises((ValueError, OSError)), self.open(resume):
+                self.fail("reused a directory")
+        self.assertEqual((self.path / "vars.fd").read_bytes(), b"keep")
+
+    def test_reject_different_media_or_damaged_state(self):
+        with self.open(False) as state:
+            pass
+        for key in self.opts:
+            value = b"another" if key == "variables" else "0" * 64
+            with self.subTest(key), self.assertRaises(ValueError), self.open(**{key: value}):
+                self.fail("unexpected pins")
+        state.disk.write_bytes(b"x")
+        with self.assertRaises(ValueError), self.open():
+            self.fail("truncated disk")
+
+    def test_refuse_linked_or_replaced_files(self):
+        with self.open(False) as state:
+            pass
+        linked = self.root / "another"
+        os.link(state.disk, linked)
+        with self.assertRaises(ValueError), self.open():
+            self.fail("hardlinked disk")
+        linked.unlink()
+        state.disk.rename(linked)
+        setup_state._write(state.disk, bytes(4096))
+        with self.assertRaises(ValueError), self.open():
+            self.fail("substituted disk")
+
+    def test_reject_symlink_parent(self):
+        real = self.root / "real"
+        real.mkdir()
+        try:
+            self.path.symlink_to(real, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("symlinks unavailable")
+            raise
+        self.path /= "vm"
+        with self.assertRaises(ValueError), self.open(False):
+            self.fail("followed symlink")
+        self.assertFalse((real / "vm").exists())
+
+    def test_refuse_extra_files_and_incomplete_creation(self):
+        self.create.side_effect = OSError("no sparse support")
+        with self.assertRaises(OSError), self.open(False):
+            self.fail("created regular disk")
+        with self.assertRaises(OSError), self.open():
+            self.fail("incomplete")
+        self.path = self.root / "fresh"
+        self.create.side_effect = lambda p: setup_state._write(p, bytes(4096))
+        with self.open(False):
+            pass
+        (self.path / "answer.img").touch()
+        with self.assertRaises(ValueError), self.open():
+            self.fail("unexpected setup image")

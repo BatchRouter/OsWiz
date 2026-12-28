@@ -1,10 +1,19 @@
 # OsWiz boot media
 
-[Create an ISO and boot SetupWiz](setupwiz/README.md). The optional Linux
-installer runs inside ShellWiz and displays live Windows Setup frames. The
-separate PC tool, `builder.py`, only packages media. The WHPX lab still runs
-Windows in a separate guest on the host. A Mac restore image on the CD
-requires the [Apple silicon host](macos/host/README.md) to run.
+[Create an ISO and boot SetupWiz](setupwiz/README.md). The Linux installer
+runs inside ShellWiz. It displays Windows Setup, with optional controls and
+a [restartable Windows disk](windows/setup_state.md). The WHPX lab runs
+Windows in a separate guest on the host. The Mac image on the disc requires
+an [Apple silicon host](macos/host/README.md) for restore. A local pipe can
+carry restore events and optional view-only video to the installer.
+
+The separate PC tool, `builder.py`, only packages media. On Windows set
+`OSWIZ_NATIVE_PACK=1` for Tiny11 builds to verify and copy large payloads
+directly on the PC. WSL still supplies xorriso and the bootable layout.
+Use a new output name on local NTFS. The builder checks the Tiny11 report,
+copies the selected IPSW or reuses the pinned source's IPSW, then verifies
+the payloads and publishes the completed ISO with a hard link. It needs
+space for the entire new disc. Source images remain unchanged.
 
 **KernelWiz remains the first OS kernel.** A BIOS CD starts GRUB, which loads the Rust KernelWiz monitor and one data module. KernelWiz checks SVM and nested paging, runs an I/O probe, checks the guest memory boundary, owns the display and input devices, and starts a RAM-only Linux guest. Linux runs the real ShellWiz session. The monitor continues to handle I/O each time the guest presents a frame or polls for input.
 

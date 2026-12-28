@@ -89,6 +89,25 @@ class BuilderTests(unittest.TestCase):
                 for flag, path in (("--tiny11-iso", args.tiny11_iso), ("--tiny11-report", args.tiny11_report)):
                     self.assertEqual(argv[argv.index(flag) + 1], str(path))
 
+    def test_native_tiny11_avoids_translating_private_payloads(self):
+        args = self.select_tiny11()
+        with patch.object(builder, "os", wraps=os) as platform, patch.object(builder, "translate") as convert:
+            platform.name = "nt"
+            platform.environ = {"OSWIZ_NATIVE_PACK": "1"}
+            for refresh in (False, True):
+                args.refresh = refresh
+                args.require_all = not refresh
+                if refresh:
+                    args.source, args.source_sha256 = args.macos, args.macos_sha256
+                    args.macos = args.macos_sha256 = None
+                argv = builder.command(args)
+                self.assertIn(str(builder.HERE / "pack_windows.py"), argv)
+                self.assertEqual("--require-all" in argv, not refresh)
+                self.assertEqual("--source" in argv, refresh)
+                self.assertEqual("--macos-image" in argv, not refresh)
+                self.assertEqual(argv[argv.index("--tiny11-report") + 1], str(args.tiny11_report))
+            convert.assert_not_called()
+
     def test_tiny11_private_dependencies(self):
         args = self.select_tiny11()
         with patch.dict(os.environ, OSWIZ_BUILD_MODULES="/private/python modules", OSWIZ_BUILD_TOOLS="/tools"), \

@@ -63,6 +63,10 @@ fn mark(ui: &mut Ui) {
 
 impl Setup {
     pub fn draw(&mut self, ui: &mut Ui) {
+        if self.controlling {
+            self.control_panel(ui);
+            return;
+        }
         let style = ui.style_mut();
         style.visuals.override_text_color = Some(INK);
         style.visuals.extreme_bg_color = WHITE;
@@ -160,7 +164,7 @@ impl Setup {
                     ui.radio_value(
                         &mut self.disk,
                         true,
-                        text("Use a temporary virtual disk", 15., INK),
+                        text(if self.persistent {"Install on a new saved disk"} else {"Use a temporary virtual disk"}, 15., INK),
                     );
                 });
             });
@@ -169,10 +173,12 @@ impl Setup {
                     "No Windows VM is attached. Start with the OsWiz setup launcher or continue to ShellWiz."
                 } else if !self.allow_disk {
                     "Read-only preview. No installation disk is attached."
+                } else if self.disk && self.persistent {
+                    "The new 64 GiB virtual disk and its firmware stay on this PC between sessions."
                 } else if self.disk {
                     "The test disk and your settings are deleted when you leave this session."
                 } else {
-                    "No disk is attached. Choose a temporary disk to test your settings."
+                    "No disk is attached. Choose a virtual disk to apply these settings."
                 },
                 14.,
                 SUB,
@@ -245,13 +251,17 @@ impl Setup {
             );
             item(
                 "Windows 11",
-                if self.disk {
+                if self.resume {
+                    "Start from your saved disk. No setup answers will be attached."
+                } else if self.persistent && self.disk {
+                    "Install Tiny11 on a new 64 GiB virtual disk and keep it for later."
+                } else if self.disk {
                     "Tiny11 with a blank 64 GiB sparse disk, deleted on exit"
                 } else {
                     "Read-only DVD preview with no installation disk"
                 },
             );
-            if self.disk {
+            if self.disk && !self.resume {
                 item("Owner", self.name.trim());
                 item("Region", REGIONS[self.region].0);
                 item("Keyboard", REGIONS[self.keyboard].0);
@@ -259,7 +269,9 @@ impl Setup {
             }
             item(
                 "macOS",
-                if self.mac.is_some() {
+                if self.mac_feed {
+                    "Waiting for an Apple silicon host to report restore progress."
+                } else if self.mac.is_some() {
                     "Monitoring the Mac host log only"
                 } else {
                     "Skipped. No Apple silicon host log is connected."
@@ -267,12 +279,16 @@ impl Setup {
             );
         });
         ui.add_space(14.);
-        ui.label(text("The viewer is read-only. You may reach a license or account screen that needs your attention. No answers are entered for you.",14.,SUB));
+        ui.label(text(if self.can_control{"Choose Windows controls when you need to review terms or sign in. Return here with F12."}else{"This preview is read-only. No answers are entered for you."},14.,SUB));
         ui.add_space(18.);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if button(
                 ui,
-                if self.disk {
+                if self.resume {
+                    "Resume Windows"
+                } else if self.persistent && self.disk {
+                    "Start installation"
+                } else if self.disk {
                     "Start test"
                 } else {
                     "Start preview"
@@ -281,8 +297,12 @@ impl Setup {
             ) {
                 self.begin(ui.ctx());
             }
-            if button(ui, "Back", false) {
-                self.step = Step::Profile;
+            if button(ui, if self.resume { "Use ShellWiz" } else { "Back" }, false) {
+                if self.resume {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                } else {
+                    self.step = Step::Profile;
+                }
             }
         });
     }
@@ -290,7 +310,11 @@ impl Setup {
     fn progress(&mut self, ui: &mut Ui) {
         Self::title(
             ui,
-            if self.disk {
+            if self.resume {
+                "Resuming Windows"
+            } else if self.disk && self.persistent {
+                "Setting up Windows"
+            } else if self.disk {
                 "Testing your setup"
             } else {
                 "Previewing OsWiz"
@@ -319,8 +343,12 @@ impl Setup {
                                     "Stopped"
                                 } else if win {
                                     "Waiting"
+                                } else if self.mac_texture.is_some() {
+                                    "Restore video"
                                 } else if self.mac.is_some() {
                                     "Host log"
+                                } else if self.mac_feed {
+                                    "Waiting"
                                 } else {
                                     "Skipped"
                                 };
@@ -342,7 +370,11 @@ impl Setup {
                         );
                         let p = ui.painter();
                         p.rect_filled(r, 8, DARK);
-                        if win && let Some(tex) = &self.texture {
+                        if let Some(tex) = if win {
+                            &self.texture
+                        } else {
+                            &self.mac_texture
+                        } {
                             let sz = tex.size_vec2();
                             let sc = (r.width() / sz.x).min(r.height() / sz.y);
                             p.image(
@@ -368,7 +400,14 @@ impl Setup {
                                     ),
                                 )
                             } else {
-                                ("No Mac connected", "Requires an Apple silicon host".into())
+                                if self.mac_feed {
+                                    (
+                                        "Waiting for restore",
+                                        "No frames received from the Mac yet".into(),
+                                    )
+                                } else {
+                                    ("No Mac connected", "Requires an Apple silicon host".into())
+                                }
                             };
                             p.text(
                                 r.center() - vec2(0., 13.),
@@ -388,7 +427,17 @@ impl Setup {
                     });
             }
         });
-        ui.add_space(14.);
+        if let Some(mac) = &self.mac
+            && mac.restoring
+        {
+            ui.label(text(
+                format!("macOS restore   {:.0}%", mac.fraction * 100.),
+                14.,
+                SUB,
+            ));
+            ui.add(ProgressBar::new(mac.fraction).fill(BLUE).desired_height(5.));
+        }
+        ui.add_space(9.);
         ui.horizontal(|ui| {
             ui.label(text("Boot progress", 15., INK).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -422,9 +471,19 @@ impl Setup {
             ) {
                 self.drawer = !self.drawer;
             }
+            if self.can_control && live && button(ui, "Windows controls", true) {
+                self.controlling = true;
+                self.send_console(b"C");
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some(r) = &mut self.runner {
-                    if r.input.is_none() {
+                    if self.persistent && self.disk {
+                        if button(ui, "Shut down VM", false)
+                            && let Some(out) = &mut r.input
+                        {
+                            let _ = out.write_all(b"H");
+                        }
+                    } else if r.input.is_none() {
                         ui.label(text("Stopping the VM…", 14., SUB));
                     } else if button(
                         ui,

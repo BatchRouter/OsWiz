@@ -2,6 +2,14 @@
 # No downloads, restore operations, VM starts, or privileged commands.
 set -euo pipefail
 cd "$(dirname "$0")"
+if [[ ${1:-} == --feed-fixture ]]; then
+    scratch=$(mktemp -d)
+    trap 'rm -rf -- "$scratch"' EXIT
+    swiftc -swift-version 5 -parse-as-library -module-cache-path "$scratch/modules" \
+        Portable.swift Feed.swift PortableTests.swift -o "$scratch/portable-tests"
+    OSWIZ_MAC_FEED=1 "$scratch/portable-tests" --feed-fixture 3>&1 | cat
+    exit 0
+fi
 bash -n build.sh
 bash -n launch.sh
 python3 -B test_launch.py
@@ -17,12 +25,13 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 if command -v swiftc >/dev/null; then
     swiftc -frontend -parse -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 \
-        Portable.swift Bundle.swift Host.swift
+        -D MAC_INSTALLER_VIDEO Portable.swift Bundle.swift Feed.swift InstallerVideo.swift Host.swift
     swiftc -frontend -parse -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 Import.swift
     swiftc -frontend -parse -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 GuestAddress.swift
     swiftc -swift-version 5 -parse-as-library -module-cache-path "$scratch/modules" \
-        Portable.swift PortableTests.swift -o "$scratch/portable-tests"
+        Portable.swift Feed.swift PortableTests.swift -o "$scratch/portable-tests"
     "$scratch/portable-tests"
+    python3 -B test_feed.py "$scratch/portable-tests"
     swiftc -swift-version 5 -parse-as-library -module-cache-path "$scratch/modules" \
         -D GUEST_ADDRESS_TESTS Portable.swift GuestAddress.swift GuestAddressTests.swift -o "$scratch/guest-ip-tests"
     "$scratch/guest-ip-tests"
