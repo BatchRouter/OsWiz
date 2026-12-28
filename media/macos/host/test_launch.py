@@ -12,6 +12,7 @@ SHA = hashlib.sha256(b"synthetic restore").hexdigest()
 
 # These files replace platform probes, compiler, signing and VM operations.
 # The launcher still runs the actual build.sh, argument handling and prompts.
+# Bash 3.2 needs explicit exits after failed conditional commands in the mocks.
 TOOL = r"""#!/bin/bash
 set -eu
 case ${0##*/} in
@@ -20,16 +21,16 @@ case ${0##*/} in
     xcode-select|codesign) exit 0 ;;
     stat) echo 700 ;;
     ditto)
-        [[ $FAIL != archive && $1 == -c && $2 == -k && $3 == --keepParent ]]
-        [[ -s $4/Contents/MacOS/WindowSample && -s $4/Contents/Info.plist ]]
+        [[ $FAIL != archive && $1 == -c && $2 == -k && $3 == --keepParent ]] || exit 7
+        [[ -s $4/Contents/MacOS/WindowSample && -s $4/Contents/Info.plist ]] || exit 7
         echo sample > "$5" ;;
     xcrun)
         if [[ $3 == --show-sdk-version ]]; then echo "$SDK"; exit 0; fi
         if [[ $* == *" InstallerVideo.swift "* ]]; then
             if [[ $SDK == 14.0 ]]; then
-                [[ $* != *MAC_INSTALLER_VIDEO* && $* != *ScreenCaptureKit* ]]
+                [[ $* != *MAC_INSTALLER_VIDEO* && $* != *ScreenCaptureKit* ]] || exit 7
             else
-                [[ $* == *MAC_INSTALLER_VIDEO* && $* == *ScreenCaptureKit* ]]
+                [[ $* == *MAC_INSTALLER_VIDEO* && $* == *ScreenCaptureKit* ]] || exit 7
             fi
         fi
         while [[ $1 != -o ]]; do shift; done
@@ -37,8 +38,8 @@ case ${0##*/} in
         chmod +x "$2" ;;
     oswiz-import)
         echo import >> "$LOG"
-        [[ $1 == "$ISO" && $2 == "$VM.ipsw" && $3 == --sha256 && $4 == "$SHA" ]]
-        [[ $FAIL != import ]]
+        [[ $1 == "$ISO" && $2 == "$VM.ipsw" && $3 == --sha256 && $4 == "$SHA" ]] || exit 7
+        [[ $FAIL != import ]] || exit 7
         printf 'synthetic restore' > "$2" ;;
     oswiz-mac)
         echo "$1" >> "$LOG"
@@ -46,31 +47,31 @@ case ${0##*/} in
         case $1 in
             capabilities) [[ $# == 1 ]] ;;
             inspect)
-                [[ $# == 2 && $2 == "$VM.ipsw" && -s $2 ]]
+                [[ $# == 2 && $2 == "$VM.ipsw" && -s $2 ]] || exit 7
                 if [[ $FAIL == swap ]]; then echo changed > "$2"; fi ;;
             install)
-                [[ $# == 3 && $2 == "$VM.ipsw" && $3 == "$VM" ]]
+                [[ $# == 3 && $2 == "$VM.ipsw" && $3 == "$VM" ]] || exit 7
                 mkdir "$3"
                 [[ $FAIL != partial ]] || exit 4
                 echo ok > "$3/Installed.plist" ;;
             check) [[ $# == 2 && $2 == "$VM" && -f $2/Installed.plist ]] ;;
             boot)
-                [[ $2 == "$VM" && -f $2/Installed.plist ]]
+                [[ $2 == "$VM" && -f $2/Installed.plist ]] || exit 7
                 if grep -qx install "$LOG"; then
-                    [[ $OSWIZ_MAC_FIRST_BOOT == 1 ]]
+                    [[ $OSWIZ_MAC_FIRST_BOOT == 1 ]] || exit 7
                 else
-                    [[ $OSWIZ_MAC_FIRST_BOOT == 0 ]]
+                    [[ $OSWIZ_MAC_FIRST_BOOT == 0 ]] || exit 7
                 fi
                 tools="${0%/*}/OsWiz Tools"
                 if [[ ${3:-} == --guest-tools ]]; then
-                    [[ $# == 3 && -x "$tools/oswiz-guest-ip" && -x "$tools/oswiz-windows" ]]
-                    [[ -s "$tools/WindowSample.zip" ]]
+                    [[ $# == 3 && -x "$tools/oswiz-guest-ip" && -x "$tools/oswiz-windows" ]] || exit 7
+                    [[ -s "$tools/WindowSample.zip" ]] || exit 7
                     shopt -s dotglob
                     files=("$tools"/*)
-                    [[ ${#files[@]} == 3 ]]
+                    [[ ${#files[@]} == 3 ]] || exit 7
                     echo tools >> "$LOG"
                 elif [[ $# == 3 ]]; then
-                    [[ ! -e $tools ]]
+                    [[ ! -e $tools ]] || exit 7
                     case "$3" in
                         --recovery) echo recovery >> "$LOG" ;;
                         --app-windows) echo windows >> "$LOG" ;;
@@ -78,7 +79,7 @@ case ${0##*/} in
                         *) exit 5 ;;
                     esac
                 else
-                    [[ $# == 2 && ! -e $tools ]]
+                    [[ $# == 2 && ! -e $tools ]] || exit 7
                 fi ;;
             *) exit 5 ;;
         esac ;;

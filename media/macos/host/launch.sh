@@ -38,7 +38,7 @@ verify_cache() {
 }
 
 launch_main() (
-    local src action vm cache iso digest boot_mode parent version mode scratch host tools
+    local src action vm cache iso digest boot_mode parent version mode host tools
     src=$(cd -P -- "$(dirname -- "$BASH_SOURCE")" && pwd)
     action=${1:-}
     boot_mode=
@@ -101,7 +101,10 @@ launch_main() (
         fi
     fi
 
-    scratch=$(mktemp -d "${TMPDIR:-/tmp}/oswiz-launch.XXXXXXXX")
+    # macOS Bash 3.2 unwinds function locals before the EXIT trap on
+    # failure. Keep scratch in this function's subshell for its lifetime.
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/oswiz-launch.XXXXXXXX") || stop 'Could not create a temporary build directory.'
+    [[ -d $scratch && ! -L $scratch && -O $scratch ]] || stop 'Invalid temporary build directory.'
     trap 'rm -rf -- "$scratch"' EXIT
     /bin/bash "$src/build.sh" "$scratch/bin"
     host="$scratch/bin/oswiz-mac"
@@ -113,7 +116,8 @@ launch_main() (
         tools="$scratch/bin/OsWiz Tools"
         mkdir -m 700 "$tools"
         cp "$scratch/bin/oswiz-guest-ip" "$scratch/windows/oswiz-windows" "$tools/"
-        ditto -c -k --keepParent "$scratch/windows/WindowSample.app" "$tools/WindowSample.zip"
+        ditto -c -k --keepParent "$scratch/windows/WindowSample.app" "$tools/WindowSample.zip" ||
+            stop 'Could not package the guest sample.'
         chmod 444 "$tools/WindowSample.zip"
         chmod 555 "$tools/oswiz-guest-ip" "$tools/oswiz-windows"
         chmod 755 "$tools"

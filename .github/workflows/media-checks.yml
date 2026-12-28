@@ -22,7 +22,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
-          bash media/macos/host/test.sh
           bash media/macos/host/build.sh "$RUNNER_TEMP/mac-host"
           bin="$RUNNER_TEMP/mac-host/oswiz-mac"
           codesign --verify --strict "$bin"
@@ -31,11 +30,15 @@ jobs:
           if "$bin" inspect "$RUNNER_TEMP/nonexistent.ipsw" >"$RUNNER_TEMP/inspect" 2>&1; then exit 1; fi
           grep -F 'nonempty regular file' "$RUNNER_TEMP/inspect"
       - name: Compile the selected-window provider and verify its synthetic stream
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           file="$RUNNER_TEMP/synthetic.wzm"
           bash media/macos/windows/test.sh --fixture "$file"
           test "$(shasum -a 256 "$file" | cut -d' ' -f1)" = 22b7a99a8b88fcb0ea13aedd53c3fe894806b1674bc3bf2fec397b6125f77fa3
+      - name: Check launcher behavior, native Mac tools and host guards
+        if: ${{ !cancelled() }}
+        run: bash media/macos/host/test.sh
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 6
