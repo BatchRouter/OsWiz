@@ -152,7 +152,8 @@ static int apply(struct record *r, const unsigned char *pixels) {
 #endif
             XSelectInput(display, s->window, events);
 #ifdef OSWIZ_WIZ_HEADER
-            snprintf(title, sizeof title, "Mac window %u%s", s->id, buttons >= 0 ? " · Input" : "");
+            // Put the opt-in mode before the ID so a narrow title cannot hide it.
+            snprintf(title, sizeof title, buttons >= 0 ? "Mac · Buttons %u" : "Mac window %u", s->id);
             if (wiz_init(&s->bar, display, s->window, title, s->image)) return -1;
 #endif
         }

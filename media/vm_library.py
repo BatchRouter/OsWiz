@@ -256,9 +256,21 @@ def mac_only_command():
             "--mac-apps", "--inside-oswiz"]
 
 
-def connect_mac(window, cmd, *, apps):
-    from tkinter import simpledialog
-    if apps:
+def connect_mac(window, cmd, *, apps, buttons=False):
+    from tkinter import messagebox, simpledialog
+    if buttons:
+        if not apps:
+            raise ValueError("The installer preview is view only.")
+        from macos.transport.control import start_viewer
+        title, kind = "Connect selected Mac buttons", "button session"
+        if not messagebox.askyesno(
+                title, "Send clicks to enabled buttons in the selected, focused Mac windows?\n\n"
+                "A button can change or delete data on the Mac. Use a disposable guest. "
+                "Changes on the Mac can persist even when Windows changes are discarded. "
+                "The Mac must also approve this session.",
+                parent=window, default="no"):
+            return None
+    elif apps:
         from macos.transport.receive import start_viewer
         title, kind = "View selected Mac windows", "window sharing"
     else:
@@ -273,10 +285,10 @@ def connect_mac(window, cmd, *, apps):
     return start_viewer(cmd, alias, session) if session else None
 
 
-def view_mac_only(parent, button):
+def view_mac_only(parent, button, *, buttons=False):
     from tkinter import messagebox
     try:
-        vm = connect_mac(parent, mac_only_command(), apps=True)
+        vm = connect_mac(parent, mac_only_command(), apps=True, buttons=buttons)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         messagebox.showerror("Could not start the Mac viewer", str(exc), parent=parent)
         return
@@ -317,13 +329,17 @@ def picker(parent, root, preferred=None):
     preview_button.pack(side="left")
     preview_both = ttk.Button(preview_row, text="Windows + Mac apps…", command=lambda: start(preview=True, mac=True))
     preview_both.pack(side="left", padx=8)
-    ttk.Label(box, text="Both previews discard Windows changes. Shared Mac windows are view only.").grid(
+    ttk.Label(box, text="Both previews discard Windows changes. Mac windows open view only by default.").grid(
         sticky="w", pady=(6, 0))
+    mac_buttons = tk.BooleanVar(master=window, value=False)
+    allow = ttk.Checkbutton(box, text="Request Mac button access for the next app connection",
+                            variable=mac_buttons)
+    allow.grid(sticky="w", pady=(6, 0))
     ttk.Separator(box).grid(sticky="ew", pady=(12, 0))
     details = tk.StringVar()
     ttk.Label(box, textvariable=details, wraplength=560, justify="left").grid(sticky="w", pady=12)
     include_apps = tk.BooleanVar(master=window, value=False)
-    include = ttk.Checkbutton(box, text="Show approved Mac windows during the app test (view only)",
+    include = ttk.Checkbutton(box, text="Show approved Mac windows during the app test",
                               variable=include_apps)
     include.grid(sticky="w", pady=(0, 12))
     temporary = tk.BooleanVar(master=window, value=False)
@@ -334,6 +350,8 @@ def picker(parent, root, preferred=None):
     buttons.grid(sticky="e")
     def start(apps=False, mac=False, preview=False):
         build = builds[menu.current()]
+        request = mac and (apps or preview) and mac_buttons.get()
+        mac_buttons.set(False)
         try:
             if preview:
                 cmd = preview_command(root, build.iso, mac=mac)
@@ -343,7 +361,7 @@ def picker(parent, root, preferred=None):
             else:
                 cmd = command(root, build.iso, apps=apps, mac=mac, temporary=apps and temporary.get())
             if mac:
-                vm = connect_mac(window, cmd, apps=apps or preview)
+                vm = connect_mac(window, cmd, apps=apps or preview, buttons=request)
                 if vm is None:
                     return
             else:
@@ -355,6 +373,7 @@ def picker(parent, root, preferred=None):
         boot.state(["disabled"])
         preview_button.state(["disabled"])
         preview_both.state(["disabled"])
+        allow.state(["disabled"])
         link.state(["disabled"])
         apps_button.state(["disabled"])
         include.state(["disabled"])
@@ -379,6 +398,8 @@ def picker(parent, root, preferred=None):
     boot.pack(side="left")
     def select(_event=None):
         build = builds[menu.current()]
+        mac_buttons.set(False)
+        allow.state(["!disabled"])
         preview_button.state(["!disabled"])
         preview_both.state(["!disabled"])
         try:

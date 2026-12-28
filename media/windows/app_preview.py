@@ -20,6 +20,8 @@ def arguments(argv=None):
                         help="First create a separate blank virtual disk and deploy Tiny11 to it")
     parser.add_argument("--mac-apps", action="store_true",
                         help="View approved WZM1 app windows from a dedicated binary pipe")
+    parser.add_argument("--mac-buttons", action="store_true",
+                        help="Use a separate one-use Mac button offer from the launcher")
     parser.add_argument("--inside-oswiz", action="store_true",
                         help="Route the optional Mac feed to ShellWiz alongside the Windows apps")
     for option in ("state", "iso", "tools", "ovmf"):
@@ -30,7 +32,7 @@ def arguments(argv=None):
         parser.add_argument("--" + option, type=Path)
     parser.add_argument("--helper-sha256")
     args = parser.parse_args(argv)
-    if args.mac_apps != args.inside_oswiz:
+    if args.mac_apps != args.inside_oswiz or (args.mac_buttons and not args.mac_apps):
         parser.error("Mac app viewing requires both --mac-apps and --inside-oswiz")
     inputs = (args.source, args.helper, args.driver, args.helper_sha256)
     if args.prepare and not all(inputs):
@@ -62,8 +64,16 @@ def prepare(args):
 def run(args):
     if not args.preview:
         raise ValueError("Choose --preview to use the offline test environment")
+    if args.mac_buttons:
+        # Reject a failed handshake before creating a new preview disk.
+        with installed_apps.authorized_buttons(args) as link:
+            return launch(args, button_link=link)
     if args.mac_apps:
         installed_apps.check_mac_pipe(False)
+    launch(args)
+
+
+def launch(args, *, button_link=None):
     if args.prepare:
         prepare(args)
     print("Preview only. Windows will start in Audit Mode as Administrator in an offline VM.\n"
@@ -73,7 +83,7 @@ def run(args):
         state=args.state, dvd_sha256=args.dvd_sha256, ovmf=args.ovmf,
         tools=args.tools, tools_sha256=args.tools_sha256, display="gtk",
         temporary=True, inside_oswiz=True, mac_apps=args.mac_apps, mac_console=False)
-    installed_apps.run(session, preview=True)
+    installed_apps.run(session, preview=True, button_link=button_link)
 
 
 if __name__ == "__main__":

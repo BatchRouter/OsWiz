@@ -32,7 +32,8 @@ class PreviewTests(unittest.TestCase):
             for bad in (self.argv[1:], self.argv[:-2], self.argv + self.install[:-2],
                         self.argv + self.install[1:], self.argv + ["--prepare"],
                         self.argv + ["--mac-console"], self.argv + ["--command", "calc"],
-                        self.argv + ["--mac-apps"], self.argv + ["--inside-oswiz"]):
+                        self.argv + ["--mac-apps"], self.argv + ["--inside-oswiz"],
+                        self.argv + ["--mac-buttons"]):
                 with self.subTest(bad), self.assertRaises(SystemExit):
                     preview.arguments(bad)
         args = preview.arguments(self.argv + self.install)
@@ -57,13 +58,29 @@ class PreviewTests(unittest.TestCase):
         self.assertTrue(session.mac_apps and session.temporary and session.inside_oswiz)
         self.assertFalse(session.mac_console)
 
+    def test_mac_button_handshake_precedes_any_disk_preparation(self):
+        args = preview.arguments(self.argv + self.install + ["--mac-apps", "--inside-oswiz", "--mac-buttons"])
+        link = (Mock(), Mock())
+        with patch.object(preview.installed_apps, "authorized_buttons",
+                          side_effect=ValueError("Mac offer")) as auth, patch.object(preview, "prepare") as prep:
+            with self.assertRaisesRegex(ValueError, "Mac offer"):
+                preview.run(args)
+            prep.assert_not_called()
+            self.launch.assert_not_called()
+            auth.side_effect = None
+            auth.return_value = nullcontext(link)
+            preview.run(args)
+            prep.assert_called_once_with(args)
+            self.assertIs(self.launch.call_args.kwargs["button_link"], link)
+            self.assertTrue(self.launch.call_args.args[0].mac_apps)
+
     def test_resume_never_redeploys(self):
         args = preview.arguments(self.argv)
         with patch.object(deploy, "run") as prepare:
             preview.run(args)
             prepare.assert_not_called()
         session, = self.launch.call_args.args
-        self.assertEqual(self.launch.call_args.kwargs, {"preview": True})
+        self.assertEqual(self.launch.call_args.kwargs, {"preview": True, "button_link": None})
         self.assertTrue(session.temporary and session.inside_oswiz)
         self.assertFalse(session.mac_apps or session.mac_console)
         for key in ("state", "tools", "tools_sha256", "iso", "iso_sha256", "install_sha256",

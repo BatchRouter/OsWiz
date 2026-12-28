@@ -46,6 +46,7 @@ class CommandTests(unittest.TestCase):
     def test_no_mixed_or_invalid_viewer(self):
         with patch.object(subprocess, "Popen") as start:
             for args, alias, session in ((["--mac-feed"], "mac", "a"*32),
+                                         (["--mac-apps", "--inside-oswiz", "--mac-buttons"], "mac", "a"*32),
                                          (["--mac-apps"], "mac", "a"*32),
                                          (["--mac-apps", "--inside-oswiz"], "bad alias", "a"*32),
                                          (["--mac-apps", "--inside-oswiz"], "mac", "bad")):

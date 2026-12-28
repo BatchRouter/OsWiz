@@ -188,7 +188,7 @@ class LibraryTests(unittest.TestCase):
         with patch.dict(sys.modules, tkinter=tk), patch.object(lib, "connect_mac") as connect:
             connect.return_value = None
             lib.view_mac_only(parent, button)
-            connect.assert_called_once_with(parent, lib.mac_only_command(), apps=True)
+            connect.assert_called_once_with(parent, lib.mac_only_command(), apps=True, buttons=False)
             button.state.assert_not_called()
             connect.return_value = vm = Mock()
             vm.poll.side_effect = [None, 0]
@@ -198,6 +198,29 @@ class LibraryTests(unittest.TestCase):
             parent.after.call_args.args[1]()
             button.state.assert_called_with(["!disabled"])
             tk.messagebox.showerror.assert_not_called()
+
+    def test_button_prompt_is_separate_and_defaults_to_no(self):
+        from macos.transport import control, receive
+        tk, parent = Mock(), Mock()
+        cmd = lib.mac_only_command()
+        with patch.dict(sys.modules, tkinter=tk), patch.object(control, "start_viewer") as active, \
+                patch.object(receive, "start_viewer") as passive:
+            tk.messagebox.askyesno.return_value = False
+            self.assertIsNone(lib.connect_mac(parent, cmd, apps=True, buttons=True))
+            self.assertEqual(tk.messagebox.askyesno.call_args.kwargs["default"], "no")
+            tk.simpledialog.askstring.assert_not_called()
+            with self.assertRaises(ValueError):
+                lib.connect_mac(parent, cmd, apps=False, buttons=True)
+            active.assert_not_called()
+            passive.assert_not_called()
+            tk.messagebox.askyesno.return_value = True
+            tk.simpledialog.askstring.side_effect = ["mac", "2"*32, "mac", "1"*32]
+            lib.connect_mac(parent, cmd, apps=True, buttons=True)
+            active.assert_called_once_with(cmd, "mac", "2"*32)
+            self.assertEqual(tk.simpledialog.askstring.call_args.kwargs["show"], "*")
+            lib.connect_mac(parent, cmd, apps=True)
+            passive.assert_called_once_with(cmd, "mac", "1"*32)
+            self.assertEqual(tk.messagebox.askyesno.call_count, 2)
 
     def test_preview_cli_allows_only_a_window_feed(self):
         self.register()

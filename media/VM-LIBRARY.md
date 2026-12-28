@@ -28,7 +28,10 @@ overwrite that directory.
 
 Choose **Windows + Mac apps…** to view selected Mac windows in the same
 ShellWiz session. The Windows preview still runs offline and discards all
-changes. The PC receives the separate [one-use Mac feed](macos/transport/README.md)
+Windows changes. Mac windows default to view only. For the optional
+**Request Mac button access** checkbox, follow the
+[dedicated button guide](macos/transport/BUTTONS.md). Buttons can change
+data on the Mac. Ordinary viewing uses a separate [one-use Mac feed](macos/transport/README.md)
 and passes only window pixels and geometry to Linux. Wait for the
 viewer-ready message in the terminal before sharing on the Mac.
 Choose **View Mac apps…** on the media builder itself to open a diskless

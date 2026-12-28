@@ -1,6 +1,6 @@
 """Run an installed Windows lab VM and publish guest app windows to the OsWiz desktop."""
 import argparse
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 import hashlib
 import os
 from pathlib import Path
@@ -80,8 +80,10 @@ def mac_ready(desktop):
 
 
 @contextmanager
-def mac_view(desktop, folder, source, *, console=False):
-    """A trusted, view-only P6 or WZM1 pipe can coexist with Windows app windows."""
+def mac_view(desktop, folder, source, *, console=False, buttons=None):
+    """Keep the Mac transport on its own channel, separate from the Windows guest."""
+    if buttons is not None and (source is None or console):
+        raise ValueError("Buttons require a selected-window feed")
     if source is None:
         yield
         return
@@ -96,7 +98,9 @@ def mac_view(desktop, folder, source, *, console=False):
     errors = []
     with channel as peer:
         peer.settimeout(120)
-        if not console:
+        if buttons is not None:
+            print("Mac button viewer ready. Review the selected windows before approving on the Mac.", flush=True)
+        elif not console:
             print("Mac app viewer ready. Approve window sharing on the Mac.", flush=True)
 
         def display():
@@ -104,6 +108,8 @@ def mac_view(desktop, folder, source, *, console=False):
                 with source:
                     if console:
                         mac_console.display(desktop, peer, source)
+                    elif buttons is not None:
+                        mac_apps.forward_frames(desktop, peer, source, update)
                     else:
                         mac.stream(desktop, peer, source, check=False, evidence=None)
                 print(f"{label} stream ended.", flush=True)
@@ -121,17 +127,25 @@ def mac_view(desktop, folder, source, *, console=False):
         # A silent writer can block a read. Use a dedicated pipe handle,
         # never the interpreter's shared stdin buffer. The process owns the
         # reader for one VM session. Closing the reader cannot end Windows.
-        worker = threading.Thread(target=display, daemon=True)
-        worker.start()
-        try:
-            yield
-        finally:
-            stopping.set()
+        if buttons is not None:
+            import mac_apps
+            session = mac_apps.button_session(peer, buttons, desktop=desktop)
+        else:
+            session = nullcontext()
+        # Stop return traffic before the caller can release the SSH pipe,
+        # even if the display worker still waits for the next image.
+        with session as update:
+            worker = threading.Thread(target=display, daemon=True)
+            worker.start()
             try:
-                peer.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            worker.join(1)
+                yield
+            finally:
+                stopping.set()
+                try:
+                    peer.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                worker.join(1)
         if errors:
             raise RuntimeError(f"The {label} pipe failed") from errors[0]
 
@@ -290,7 +304,15 @@ def wait_shutdown(windows):
         raise RuntimeError(f"Windows VM exited with status {windows.vm.returncode}")
 
 
-def run(args, *, preview=False):
+def authorized_buttons(args):
+    from macos.transport import control
+    if (not args.mac_buttons or not args.mac_apps or not args.inside_oswiz
+            or getattr(args, "mac_console", False)):
+        raise ValueError("Mac buttons require --mac-apps and --inside-oswiz")
+    return control.attach(sys.stdin.buffer)
+
+
+def run(args, *, preview=False, button_link=None):
     if sys.platform != "win32":
         raise ValueError("Use a Windows WHPX host")
     console = getattr(args, "mac_console", False)
@@ -298,7 +320,10 @@ def run(args, *, preview=False):
     if preview and (not args.temporary or not args.inside_oswiz or console or
                     not args.tools or not args.tools_sha256 or not args.install_sha256):
         raise ValueError("Preview requires a temporary, offline OsWiz session with pinned media")
-    if mac_enabled:
+    if button_link is not None:
+        if not args.mac_apps or console or not args.inside_oswiz:
+            raise ValueError("Mac buttons require an app session inside ShellWiz")
+    elif mac_enabled:
         check_mac_pipe(console)
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64.exe"))
     if not qemu:
@@ -350,8 +375,11 @@ def run(args, *, preview=False):
                     print("Temporary app session. Windows disk and firmware changes will be discarded.", flush=True)
                 command = windows_command(qemu, state, tools, "none" if inside else args.display,
                                           temporary_folder=folder if temporary else None)
-                source = mac_source(mac_enabled, console=console)
-                with mac_view(desktop, folder, source, console=console):
+                if button_link is not None:
+                    source, buttons = button_link
+                else:
+                    source, buttons = mac_source(mac_enabled, console=console), None
+                with mac_view(desktop, folder, source, console=console, buttons=buttons):
                     with whpx.process(command, folder, serial, "installed Windows") as (windows, timer):
                         timer.cancel()
                         if preview:
@@ -381,10 +409,17 @@ def main():
                        help="Also show approved Mac app windows from a private WZM1 stdin pipe")
     apple.add_argument("--mac-console", action="store_true",
                        help="View an already running Intel Mac VM from a private binary P6 stdin pipe")
+    parser.add_argument("--mac-buttons", action="store_true",
+                        help="Use a separate one-use Mac button offer from the launcher")
     parser.add_argument("--display", choices=["sdl", "gtk"], default="gtk",
                         help="local QEMU windows only (default: gtk)")
     try:
-        run(parser.parse_args())
+        args = parser.parse_args()
+        if args.mac_buttons:
+            with authorized_buttons(args) as link:
+                run(args, button_link=link)
+        else:
+            run(args)
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))
 

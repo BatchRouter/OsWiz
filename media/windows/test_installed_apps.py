@@ -484,6 +484,23 @@ class InstalledAppsTests(unittest.TestCase):
         self.process.assert_not_called()
         self.session.assert_not_called()
 
+    def test_opt_in_only_uses_the_dedicated_mac_channel(self):
+        args = self.preview_session()
+        link = (Mock(), Mock())
+        with self.assertRaisesRegex(ValueError, "Mac buttons"):
+            apps.run(args, preview=True, button_link=link)
+        self.process.assert_not_called()
+        args.mac_apps = True
+        with patch.object(apps, "mac_source") as source, patch.object(apps, "mac_view") as view:
+            apps.run(args, preview=True, button_link=link)
+        source.assert_not_called()
+        view.assert_called_once_with(self.desktop, self.embedded.call_args.args[2],
+                                     link[0], console=False, buttons=link[1])
+        first, second = [call.args[0] for call in self.process.call_args_list]
+        self.assertIn("macos.sock", " ".join(first))
+        self.assertNotIn("macos.sock", " ".join(second))
+        self.assertNotIn("--mac-buttons", first + second)
+
     def test_preview_mac_windows_use_only_the_desktop_viewer(self):
         args = self.preview_session()
         args.mac_apps = True
@@ -496,7 +513,7 @@ class InstalledAppsTests(unittest.TestCase):
                 apps.run(args, preview=True)
             source.assert_called_once_with(True, console=False)
             view.assert_called_once_with(self.desktop, self.embedded.call_args.args[2], source.return_value,
-                                         console=False)
+                                         console=False, buttons=None)
         desktop, guest = (call.args[0] for call in self.process.call_args_list)
         for name in ("windows.sock", "macos.sock", "surfaces.sock"):
             self.assertIn(name, " ".join(desktop))

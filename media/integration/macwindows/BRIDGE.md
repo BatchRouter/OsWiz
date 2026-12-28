@@ -9,6 +9,10 @@ clipboard, host share, writable VM disk or network adapter.
 
 ## Button return pipe
 
+The Windows media builder can connect the same viewer through the
+[one-use button offer](../../macos/transport/BUTTONS.md). The following
+manual pipe setup is for a Linux host.
+
 Use the fresh CD build below with an explicitly authorized
 [Mac button provider](../../macos/windows/README.md#try-a-button-in-an-individual-window).
 The bridge requires live WZM1 input on a pipe and a separate write-only

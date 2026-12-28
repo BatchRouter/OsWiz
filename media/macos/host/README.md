@@ -311,7 +311,9 @@ these descriptors to files.
 bash "$launcher" boot "$vm" --app-buttons 4> "$FRAME_PIPE" 5< "$BUTTON_PIPE"
 ```
 
-This connects the macOS guest **to its physical Mac**. Running the
+This connects the macOS guest **to its physical Mac**. For a Windows PC,
+the [dedicated Mac button offer](../transport/BUTTONS.md) creates both
+pipes and connects them to an explicitly selected SSH session. Running the
 [Linux bridge](../../integration/macwindows/BRIDGE.md#button-return-pipe)
 on another computer still needs a trusted connection between computers.
 Do not expose these unauthenticated pipes publicly. The same guest's

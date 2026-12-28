@@ -118,9 +118,12 @@ described below. The host receives one session per boot.
 
 ## Try a button in an individual window
 
-The optional `capture-buttons` pipe mode requires a **trusted duplex transport**
-and a [new Linux viewer and bridge](../../integration/macwindows/BRIDGE.md#button-return-pipe).
-No transport between machines is bundled. Use only a disposable guest
+Use the [Mac button offer](../transport/BUTTONS.md) for a Windows PC running
+ShellWiz. It supplies both private pipes, the SSH handoff and a separate
+confirmation step. The manual `capture-buttons` procedure below requires a
+**trusted duplex transport** and the
+[Linux viewer and bridge](../../integration/macwindows/BRIDGE.md#button-return-pipe).
+Use only a disposable guest
 and an app without sensitive data. A button can modify or delete data.
 Grant Accessibility permission in guest Privacy & Security only if you
 trust the helper and its launching terminal. This permission can affect

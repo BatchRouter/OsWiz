@@ -62,7 +62,7 @@ def receive(alias, session, output):
 def start_viewer(argv, alias, session):
     """Show only approved app windows from a Mac already running its guest."""
     endpoint(session)
-    if "--mac-apps" not in argv or "--inside-oswiz" not in argv:
+    if "--mac-apps" not in argv or "--inside-oswiz" not in argv or "--mac-buttons" in argv:
         raise ValueError("Choose the ShellWiz app session to view Mac apps.")
     return linked_viewer.start(argv, command(alias), session, transfer)
 

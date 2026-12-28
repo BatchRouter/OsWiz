@@ -1,6 +1,10 @@
 # View selected Mac apps on another OsWiz computer
 
-This optional path carries the [Mac host's WZM1 output](../host/README.md#selected-app-windows-over-virtio)
+For opt-in button presses from ShellWiz on a Windows PC, use the
+[separate Mac button offer](BUTTONS.md). It requires a different reader,
+a fresh offer, explicit approval and a compatible provider.
+
+The viewing path below carries the [Mac host's WZM1 output](../host/README.md#selected-app-windows-over-virtio)
 through one explicitly started SSH session to a Windows or Linux viewer.
 It is **view-only**. The guest operator selects windows and approves
 sharing. The remote viewer can see and save the selected pixels. No guest

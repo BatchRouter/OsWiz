@@ -3,8 +3,9 @@
 This viewer boots one diskless ShellWiz desktop under QEMU TCG. It needs
 the standalone OsWiz desktop ISO and its trusted SHA-256 digest. It does
 not start Windows or macOS guests. The Mac app must already be running
-on the sharing side. You can move its local view in ShellWiz. Keyboard
-and mouse input stay local.
+on the sharing side. You can move its local view in ShellWiz. The default
+viewer keeps input local. The [separate button offer](../macos/transport/BUTTONS.md)
+can send one press per displayed window revision after explicit approval.
 
 Prepare the [one-use Mac window offer](../macos/transport/README.md)
 and keep the sharing prompt open. On the Windows receiver, set `ISO`
