@@ -1,0 +1,53 @@
+"""Exercise the handoff initramfs overlay with synthetic bytes only."""
+import gzip
+import struct
+import unittest
+
+import direct
+
+
+class HandoffTest(unittest.TestCase):
+    def setUp(self):
+        self.binary = bytearray(176)
+        self.binary[:7] = b"\x7fELF\x02\x01\x01"
+        struct.pack_into("<HH", self.binary, 16, 2, 62)
+        struct.pack_into("<Q", self.binary, 32, 64)
+        struct.pack_into("<HH", self.binary, 54, 56, 2)
+        struct.pack_into("<I", self.binary, 64, 1)
+        self.session = b"#!/bin/sh\necho OW_DIRECT_READY\n"
+        self.archive = gzip.compress(bytes(range(140)))
+        self.image = b"K" * 4097
+        self.source = (b"OSWIZL2\x04" + struct.pack("<II", len(self.image), len(self.archive))
+                       + self.image + self.archive)
+
+    def test_alignment_and_existing_payload_preserved(self):
+        out = direct.payload(self.source, self.binary, self.session)
+        self.assertEqual(out[:8], b"OSWIZL2\x08")
+        n, size = struct.unpack_from("<II", out, 8)
+        self.assertEqual(n, len(self.image))
+        self.assertEqual(out[16:len(self.source)], self.source[16:])
+        initrd = out[16+n:]
+        self.assertEqual(len(initrd), size)
+        pos = (len(self.archive) + 3) & ~3
+        for name, body in [(b"session", self.session), (b"usr/local/bin/wiz-ports", self.binary),
+                           (b"TRAILER!!!", b"")]:
+            self.assertEqual(initrd[pos:pos+6], b"070701")
+            pos += 110
+            self.assertEqual(initrd[pos:pos+len(name)+1], name+b"\0")
+            pos = (pos + len(name) + 4) & ~3
+            self.assertEqual(initrd[pos:pos+len(body)], body)
+            pos = (pos + len(body) + 3) & ~3
+        self.assertEqual(pos, size)
+
+    def test_wrong_profile_truncation_or_interpreter_rejected(self):
+        for value in (self.source[:7]+b"\x08"+self.source[8:], self.source[:-1],
+                      self.source+b"x", self.source[:8], b""):
+            with self.assertRaises(ValueError):
+                direct.payload(value, self.binary, self.session)
+        for offset, value in [(0, 0), (18, 3), (32, 192), (54, 16), (56, 0), (64, 2), (120, 3)]:
+            malformed = self.binary.copy()
+            malformed[offset] = value
+            with self.assertRaises(ValueError):
+                direct.payload(self.source, malformed, self.session)
+        with self.assertRaises(ValueError):
+            direct.payload(self.source, self.binary, b"#!/bin/sh\n")

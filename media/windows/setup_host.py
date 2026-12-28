@@ -1,5 +1,5 @@
 """Host transports for the in-guest SetupWiz app. No host GUI or network listeners."""
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import hashlib
 import json
 import subprocess
@@ -118,14 +118,14 @@ def disconnect_saved(vm):
         pass
 
 
-def serve(args, desktop, desktop_timer, folder, serial, qemu, dvd, offset, length, opts):
+def serve(args, desktop, desktop_timer, folder, serial, qemu, dvd, offset, length, opts, *, panel=None):
     import whpx
-    if not args.evidence:
+    if not args.evidence and desktop_timer is not None:
         desktop_timer.cancel()
     feed = MacFeed() if args.mac_feed else None
     if feed:
         feed.start(sys.stdin.buffer)
-    with cable(folder / "windows.sock") as pipe:
+    with (nullcontext(panel) if panel is not None else cable(folder / "windows.sock")) as pipe:
         disk_only = getattr(args, "disk_only", False)
         flags = session_flags(args, opts is not None or disk_only)
         pipe.sendall(b"OWS1" + bytes([flags]))
@@ -139,7 +139,8 @@ def serve(args, desktop, desktop_timer, folder, serial, qemu, dvd, offset, lengt
             if monitor.profile and not flags & 1:
                 raise ValueError("Read-only media")
             monitor.report(1, "Verified OsWiz boot media" if disk_only else "Verified OsWiz image and Windows DVD")
-            monitor.report(2, "KernelWiz and ShellWiz running")
+            monitor.report(2, "KernelWiz started Linux and ShellWiz" if panel is not None
+                           else "KernelWiz and ShellWiz running")
             if not disk_only:
                 command = whpx.setup(qemu, dvd, offset, length)
                 del command[command.index("-vnc"):]

@@ -24,7 +24,10 @@ def arguments(argv=None):
                         help="Start ShellWiz first. Prepare or boot Windows only when a Windows app is opened")
     parser.add_argument("--preload", action="store_true",
                         help="Boot a previously prepared offline Windows preview as ShellWiz opens")
-    parser.add_argument("--fast", action="store_true",
+    desktop = parser.add_mutually_exclusive_group()
+    desktop.add_argument("--handoff", action="store_true",
+                         help="Boot KernelWiz and hand off to Linux with WHPX acceleration")
+    desktop.add_argument("--fast", action="store_true",
                         help="Use the WSL2 GPU desktop with --on-demand or --preload")
     parser.add_argument("--prepare-warm", action="store_true",
                         help="Advance a new private copy to the first Windows Setup restart, then stop")
@@ -42,10 +45,11 @@ def arguments(argv=None):
         parser.add_argument("--" + option, type=Path)
     parser.add_argument("--helper-sha256")
     args = parser.parse_args(argv)
-    if args.preload and (not args.fast or args.on_demand or args.prepare or args.prepare_warm):
-        parser.error("--preload requires --fast and an existing preview, without --on-demand")
-    if args.fast and not (args.on_demand or args.preload):
-        parser.error("--fast requires --on-demand or --preload")
+    accelerated = args.fast or args.handoff
+    if args.preload and (not accelerated or args.on_demand or args.prepare or args.prepare_warm):
+        parser.error("--preload needs an existing accelerated preview without --on-demand")
+    if accelerated and not (args.on_demand or args.preload):
+        parser.error("--fast or --handoff requires --on-demand or --preload")
     if args.prepare_warm and (not args.fast or args.prepare or args.mac_apps):
         parser.error("--prepare-warm requires --fast with an existing Windows-only preview")
     if args.mac_apps != args.inside_oswiz or (args.mac_buttons and not args.mac_apps):
@@ -143,7 +147,8 @@ class Demand(setup_host.Monitor):
             return False
         if not self.args.preload:
             print("ShellWiz requested an offline Windows application.", flush=True)
-        self.report(1, "ShellWiz is running on WSL2" if self.args.fast else "KernelWiz and ShellWiz are running")
+        status = "ShellWiz is running on WSL2" if self.args.fast else "KernelWiz and ShellWiz are running"
+        self.report(1, "KernelWiz started Linux and ShellWiz" if self.args.handoff else status)
         if self.args.prepare:
             self.report(2, "Verifying the Tiny11 installation media")
             try:
@@ -182,7 +187,8 @@ def launch(args, *, button_link=None):
         iso=args.iso, iso_sha256=args.iso_sha256, install_sha256=args.install_sha256,
         state=args.state, dvd_sha256=args.dvd_sha256, ovmf=args.ovmf,
         tools=args.tools, tools_sha256=args.tools_sha256, display="gtk",
-        temporary=True, inside_oswiz=True, mac_apps=args.mac_apps, mac_console=False, fast=args.fast)
+        temporary=True, inside_oswiz=True, mac_apps=args.mac_apps, mac_console=False,
+        fast=args.fast, handoff=args.handoff)
     if args.on_demand or args.preload:
         installed_apps.run(session, preview=True, button_link=button_link, demand=Demand(args))
     else:

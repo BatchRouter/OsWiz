@@ -11,6 +11,12 @@ if [[ -n ${EFI_LAB:-} && ${UEFI_PROBE:-} != 1 ]]; then
     exit 2
 fi
 feature=svm-media
+if [[ ${DIRECT_MEDIA:-0} == 1 ]]; then
+    [[ ${UEFI_PROBE:-0} != 1 && -z ${EFI_LAB:-} ]] || exit 2
+    feature=direct-media
+    out="$out/direct"
+    mkdir -p "$out"
+fi
 if [[ ${UEFI_PROBE:-0} == 1 ]]; then
     feature=svm-uefi
     out="$out/uefi-probe"

@@ -367,6 +367,31 @@ class LibraryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             lib.preview_command(self.root, self.key, prepare_warm=True, **options)
 
+    def test_handoff_has_its_own_pin_and_reuses_only_an_exact_preview(self):
+        self.register()
+        flags = dict(handoff=True, on_demand=True, auto_warm=True, mac=True)
+        with patch.dict(os.environ, OSWIZ_HANDOFF_SHA256=""):
+            with self.assertRaisesRegex(ValueError, "HANDOFF"):
+                lib.preview_command(self.root, self.key, **flags)
+        with patch.dict(os.environ, OSWIZ_HANDOFF_SHA256="4"*64):
+            cmd = lib.preview_command(self.root, self.key, **flags)
+            self.assertIn("--prepare", cmd)
+            self.assertIn("--handoff", cmd)
+            self.assertIn("--mac-apps", cmd)
+            self.assertNotIn("--fast", cmd)
+            self.assertEqual(cmd[cmd.index("--iso-sha256")+1], "4"*64)
+            self.assertEqual(cmd[cmd.index("--install-sha256")+1], self.key)
+            self.assertEqual(Path(cmd[cmd.index("--iso")+1]), lib.KIT / "Advanced/KernelWiz-Handoff.iso")
+            for choices in (dict(fast=True), dict(prepare_warm=True), dict(on_demand=False)):
+                with self.assertRaises(ValueError):
+                    lib.preview_command(self.root, self.key, **(flags | choices))
+            ready = self.root / ("Ready-Preview-" + self.key + "-" + "d"*64)
+            lib.setup_state._mkdir(ready)
+            lib.setup_state._write(ready / "state.json", b"fixture")
+            cmd = lib.preview_command(self.root, self.key, **flags)
+            self.assertEqual(cmd[cmd.index("--state")+1], str(ready))
+            self.assertNotIn("--prepare", cmd)
+
     def test_fast_cli_optional_mac_and_prepared_disk(self):
         self.register()
         argv = ["vm_library.py", "--library", str(self.root), "--preview-apps", self.key, "--fast"]

@@ -1,0 +1,121 @@
+"""Build a diskless KernelWiz-to-Linux handoff CD from a pinned ShellWiz base."""
+import argparse
+import hashlib
+import io
+import json
+from pathlib import Path
+import stat
+import struct
+import sys
+
+from disc import Disc, SECTOR
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from image import Archive
+
+KERNEL = "boot/kernel.bin"
+GUEST = "boot/guest.bin"
+CONFIG = "boot/grub/grub.cfg"
+MODE = "kernelwiz-handoff-v1"
+
+
+def static_relay(data):
+    """Require a bounded x86-64 executable without a dynamic loader."""
+    if not 64 <= len(data) <= 4 << 20 or data[:7] != b"\x7fELF\x02\x01\x01":
+        return False
+    kind, machine = struct.unpack_from("<HH", data, 16)
+    start, = struct.unpack_from("<Q", data, 32)
+    stride, count = struct.unpack_from("<HH", data, 54)
+    if (kind not in (2, 3) or machine != 62 or start < 64 or stride != 56 or
+            not 1 <= count <= 128 or start + count * stride > len(data)):
+        return False
+    types = {struct.unpack_from("<I", data, start + i*stride)[0] for i in range(count)}
+    return 1 in types and 3 not in types  # PT_LOAD, no PT_INTERP
+
+
+def payload(source, ports, session):
+    if len(source) < 16 or len(source) > 320 << 20 or source[:8] != b"OSWIZL2\x04":
+        raise ValueError("Expected the standalone nested Linux desktop payload")
+    n, r = struct.unpack_from("<II", source, 8)
+    if n < 4096 or r < 110 or n + r + 16 != len(source) or source[16+n:19+n] != b"\x1f\x8b\x08":
+        raise ValueError("Invalid kernel or archive lengths")
+    if not static_relay(ports):
+        raise ValueError("Expected a static x86-64 Linux wiz-ports binary")
+    if not session.startswith(b"#!/bin/sh\n") or b"OW_DIRECT_READY" not in session:
+        raise ValueError("Expected the handoff-aware OsWiz desktop script")
+    # newc alignment is relative to the initramfs, independent of bzImage size.
+    target = io.BytesIO()
+    padding = -r % 4
+    overlay = Archive(target)
+    overlay.add("session", session, mode=stat.S_IFREG | 0o755)
+    overlay.add("usr/local/bin/wiz-ports", ports, mode=stat.S_IFREG | 0o755)
+    overlay.add("TRAILER!!!", mode=0)
+    extra = b"\0" * padding + target.getvalue()
+    if len(source) + len(extra) > 320 << 20:
+        raise ValueError("Handoff payload too large")
+    return source[:7] + struct.pack("<BII", 8, n, r + len(extra)) + source[16:] + extra
+
+
+def assemble(base, digest, kernel, ports, target):
+    import pycdlib
+    from pycdlib.pycdlibexception import PyCdlibException
+    if not kernel.startswith(struct.pack("<II", 0x1badb002, 0x10003)) or b"KW_HANDOFF_LINUX" not in kernel:
+        raise ValueError("Build KernelWiz with DIRECT_MEDIA=1 first")
+    if target.suffix.lower() != ".iso" or target.exists() or target.is_symlink():
+        raise ValueError("Use a new private .iso path")
+    with Disc(base) as original:
+        meta = original.meta
+        if meta["profile"] != "ShellWiz" or original.verify_image() != digest or set(meta["files"]) != {KERNEL, GUEST, CONFIG} or any(
+                meta.get(k) is not None for k in ("windows", "macos", "desktop_mode")):
+            raise ValueError("Use a pinned standalone ShellWiz ISO without guest media")
+        script = (ROOT / "media/desktop/session").read_bytes().replace(b"\r\n", b"\n")
+        guest = payload(original.read(original.section(GUEST)[0], 320 << 20), ports, script)
+        meta["desktop_mode"] = MODE
+        files = {KERNEL: kernel, GUEST: guest}
+        for name, data in files.items():
+            meta["files"][name] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        files["manifest.json"] = json.dumps(meta, indent=2).encode()
+        image = pycdlib.PyCdlib()
+        try:
+            original.stream.seek(0)
+            image.open_fp(original.stream)
+            try:
+                for name, data in files.items():
+                    entry = image.get_record(rr_path="/" + name)
+                    parent, _, filename = name.rpartition("/")
+                    root = "/" + parent + "/" if parent else "/"
+                    image.rm_file(iso_path=root + entry.file_identifier().decode("ascii"))
+                    image.add_fp(io.BytesIO(data), len(data), iso_path=root + filename.upper() + ";1", rr_name=filename)
+                with target.open("xb") as out:
+                    image.write_fp(out, blocksize=4 << 20)
+            finally:
+                image.close()
+            original.unchanged()
+            with Disc(target) as product:
+                if product.meta != meta:
+                    raise ValueError("Optical manifest changed during assembly")
+                result = product.verify_image()
+                product.stream.seek(0)
+                check = pycdlib.PyCdlib()
+                check.open_fp(product.stream)
+                try:
+                    entry = check.eltorito_boot_catalog.initial_entry
+                    if entry.load_rba * SECTOR != product.locate("boot/grub/bios.img").start:
+                        raise ValueError("Invalid GRUB boot catalog")
+                finally:
+                    check.close()
+                return result
+        except PyCdlibException as exc:
+            raise ValueError("Unable to author handoff CD") from exc
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("base", type=Path)
+    parser.add_argument("sha256")
+    parser.add_argument("kernelwiz", type=Path)
+    parser.add_argument("ports", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    print(assemble(args.base, args.sha256.lower(), args.kernelwiz.read_bytes(), args.ports.read_bytes(), args.output))

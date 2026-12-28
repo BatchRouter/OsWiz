@@ -25,6 +25,7 @@ codegen-units = 1
 desktop = []
 svm-lab = []
 svm-media = ["svm-lab"]
+direct-media = ["svm-media"]
 svm-uefi = ["svm-media"]
 svm-reader = ["svm-lab"]
 svm-handoff = ["svm-reader"]

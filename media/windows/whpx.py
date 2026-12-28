@@ -132,11 +132,30 @@ def run(args):
         if not standalone and (not length or length % 2048):
             raise ValueError("Expected an optical image")
         folder = Path(tmp)
+        handoff = cd.meta.get("desktop_mode") == "kernelwiz-handoff-v1"
+        if handoff:
+            if not getattr(args, "setupwiz", False) or args.evidence:
+                raise ValueError("Use the interactive SetupWiz launcher for a handoff CD")
+            import setup_state
+            folder = folder / "vm"
+            setup_state._mkdir(folder)
+            if not setup_state._private(folder, True) or len(str(folder / "windows.sock").encode()) >= 108:
+                raise ValueError("Use a short, private local temporary directory")
         flash = uefi.firmware(args.ovmf, reader="preview")
         split = uefi.READER_FIRMWARE[0][1]
         (folder / "vars.fd").write_bytes(flash[:split])
         (folder / "code.fd").write_bytes(flash[split:])
         serial = folder / "desktop.log"
+        if handoff:
+            import direct_desktop
+            from setup_host import serve
+            with direct_desktop.process(str(Path(qemu).absolute()), cd, folder, serial,
+                                        installer=True) as (desktop, _):
+                serve(args, desktop, None, folder, serial, qemu, dvd, offset, length,
+                      opts, panel=desktop.panel)
+            # Closing the viewer can interrupt a pending SetupWiz request.
+            # Always finish here, even if the context handled a pipe reset.
+            return
         cmd = boot.machine(qemu, cd.path, Path("windows.sock"), headless=args.evidence is not None)
         cmd[cmd.index("-serial") + 1] = "file:desktop.log"
         with process(cmd, folder, serial, "desktop") as (desktop, desktop_timer):

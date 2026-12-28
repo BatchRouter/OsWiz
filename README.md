@@ -4,6 +4,8 @@ Keep personal data, setup answers, VM disks, Windows media and Apple restore ima
 
 The [bootable desktop CD](media/README.md) starts KernelWiz first. Its RAM-only Linux guest runs the upstream ShellWiz and FileWiz. The [private media builder](media/VM-LIBRARY.md) combines the desktop, a user-supplied Windows DVD and an optional macOS restore archive.
 
+The [accelerated KernelWiz boot](media/windows/HANDOFF.md) gives Linux control of the VM after KernelWiz validates the boot payload. The Windows host runs both Linux and Tiny11 with WHPX. The desktop uses software rendering. The original nested monitor remains available for KernelWiz experiments.
+
 On the Windows lab host, SetupWiz deployed Tiny11 to a new virtual disk. The [app session](media/windows/installed_apps.md) uses one host display. Windows runs as a separate WHPX guest. An [offline preview](media/VM-LIBRARY.md#preview-windows-apps) connects to the Windows app launcher automatically using a temporary Audit Mode session. The [ShellWiz header integration](media/setupwiz/README.md) keeps guest app controls separate from the local window frame. A [diskless diagnostic](media/windows/setup_diagnostic.md) verified typing in two Windows PE editors while the Mac viewer replayed synthetic frames. An everyday Windows account, a live Mac and bare-metal installation remain unverified.
 
 [Two guests under KernelWiz](docs/paired-guests.md) covers two independent Linux boots, eight cross-guest worker requests and a separate desktop test that enters UEFI in slot two and resumes the real ShellWiz environment. The [UEFI and DVD experiment](docs/firmware-dvd.md) reaches the DXE driver phase and independently reads the Windows x64 EFI file through KernelWiz.

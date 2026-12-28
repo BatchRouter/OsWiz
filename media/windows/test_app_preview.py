@@ -87,6 +87,19 @@ class PreviewTests(unittest.TestCase):
                 panel.start()
             prepare.assert_not_called()
 
+    def test_handoff_needs_offline_panel_and_separate_desktop(self):
+        with patch.object(preview.sys, "stderr", io.StringIO()):
+            for invalid in ([], ["--fast", "--on-demand"], ["--on-demand", "--prepare-warm"],
+                            ["--preload", "--on-demand"], ["--preload"] + self.install):
+                with self.assertRaises(SystemExit):
+                    preview.arguments(self.argv + ["--handoff"] + invalid)
+        for mode in ("--on-demand", "--preload"):
+            preview.run(preview.arguments(self.argv + ["--handoff", mode]))
+            args = self.launch.call_args.args[0]
+            self.assertTrue(args.handoff and args.temporary and args.inside_oswiz and not args.fast)
+            self.assertTrue(self.launch.call_args.kwargs["preview"])
+            self.assertIsInstance(self.launch.call_args.kwargs["demand"], preview.Demand)
+
     def test_fast_mac_feed_still_requires_a_private_pipe(self):
         flags = ["--fast", "--on-demand", "--mac-apps", "--inside-oswiz"]
         with patch.object(preview.installed_apps, "check_mac_pipe", side_effect=ValueError("WZM1")) as check:

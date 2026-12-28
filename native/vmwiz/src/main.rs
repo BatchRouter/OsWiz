@@ -276,9 +276,9 @@ fn pipe(stream: impl AsHandle + AsRawHandle) -> io::Result<File> {
     Ok(stream.as_handle().try_clone_to_owned()?.into())
 }
 
-fn fast_stdio() -> io::Result<()> {
+fn fast_stdio(profile: &str) -> io::Result<()> {
     let reader = BufReader::with_capacity(64 * 1024, pipe(io::stdin())?);
-    view("fast-stdio", reader, pipe(io::stdout())?)
+    view(profile, reader, pipe(io::stdout())?)
 }
 
 fn view(
@@ -287,7 +287,7 @@ fn view(
     mut writer: impl Write + Send + 'static,
 ) -> io::Result<()> {
     let shell = profile != "kernelwiz";
-    let fast = profile == "fast-stdio";
+    let fast = matches!(profile, "fast-stdio" | "handoff-stdio");
     let dims = rfb::handshake(&mut reader, &mut writer).map_err(|error| {
         if profile == "shellwiz-whp" {
             io::Error::other(format!(
@@ -331,7 +331,9 @@ fn view(
         if RegisterClassW(&wc) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let title = if fast {
+        let title = if profile == "handoff-stdio" {
+            w!("OsWiz  |  ShellWiz  |  KernelWiz handoff  |  WHPX")
+        } else if fast {
             w!("OsWiz  |  ShellWiz  |  GPU preview")
         } else if profile == "kernelwiz-session" {
             w!("OsWiz  |  ShellWiz session on KernelWiz  |  WHP  |  Softpipe  |  X11 via WSL 2")
@@ -410,10 +412,15 @@ fn view(
     Ok(())
 }
 fn main() {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--fast-stdio")) {
+    let argument = std::env::args_os().nth(1);
+    if let Some(profile @ ("fast-stdio" | "handoff-stdio")) = argument
+        .as_deref()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_prefix("--"))
+    {
         // Headless launcher owns diagnostics. EOF and rejected handshakes
         // must never leave a modal dialog waiting for a click.
-        if std::env::args_os().len() != 2 || fast_stdio().is_err() {
+        if std::env::args_os().len() != 2 || fast_stdio(profile).is_err() {
             std::process::exit(1);
         }
         return;

@@ -55,6 +55,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Check the KernelWiz handoff and private desktop ports
+        run: |
+          set -euo pipefail
+          rustup target add x86_64-unknown-none
+          cargo test --locked --offline --lib --features direct-media
+          DIRECT_MEDIA=1 OUT="$RUNNER_TEMP" bash media/build-kernel.sh
+          rustc --edition 2021 --test media/desktop/ports.rs -o "$RUNNER_TEMP/ports-test"
+          "$RUNNER_TEMP/ports-test"
       - name: Install X11 headers and an isolated display for the window tests
         run: |
           sudo apt-get -o Acquire::Retries=3 update
@@ -79,6 +87,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Check both VMWiz display modes with synthetic pipes
+        run: cargo test --locked --manifest-path native/vmwiz/Cargo.toml
       - name: Exercise the builder and Windows setup handoff with synthetic files
         shell: pwsh
         run: |

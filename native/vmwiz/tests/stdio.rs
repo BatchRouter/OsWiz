@@ -7,6 +7,12 @@ use std::{
 
 #[test]
 fn stdio_handshake_is_binary_and_truncated_streams_exit_quietly() {
+    for mode in ["--fast-stdio", "--handoff-stdio"] {
+        test_pipe(mode);
+    }
+}
+
+fn test_pipe(mode: &str) {
     let banner = b"RFB 003.008\n";
     for (input, response) in [
         (&b""[..], &b""[..]),
@@ -16,7 +22,7 @@ fn stdio_handshake_is_binary_and_truncated_streams_exit_quietly() {
         (b"RFB 003.008\n\x01\x01\0\0\0\0", b"RFB 003.008\n\x01\x01"),
     ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_vmwiz"))
-            .arg("--fast-stdio")
+            .arg(mode)
             .current_dir(std::env::temp_dir())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -133,8 +133,8 @@ class Display:
         self.last = frame
 
 
-def show_both(qemu, cd, folder, flash, region, desktop, display):
-    with setup_host.cable(folder / "windows.sock") as pipe:
+def show_both(qemu, cd, folder, flash, region, desktop, display, *, panel=None):
+    with (nullcontext(panel) if panel is not None else setup_host.cable(folder / "windows.sock")) as pipe:
         # Auto-start only a diskless preview. Even a compromised desktop
         # cannot request persistence, a profile or access to the other guest.
         pipe.sendall(b"OWS1\x82")
@@ -169,17 +169,27 @@ def run(args):
             raise ValueError("Use a short, private local temporary directory")
         link = Path("windows.sock") if args.with_windows else None
         mac_link = None if args.with_windows else Path("macos.sock")
-        command = whpx.boot.machine(qemu, cd.path, link, mac_link=mac_link, mac_apps=bool(mac_link))
-        command[command.index("-serial") + 1] = "file:desktop.log"
-        with whpx.process(command, folder, folder / "desktop.log", "desktop") as (desktop, timer):
-            marker = "KWL_CONSOLE_OPEN windows" if args.with_windows else "KWL_MAC_VIEWER_WZM1"
-            bridge.wait_for(desktop, marker, 450)
-            text = bridge.wait_for(desktop, "KWL_DESKTOP_DONE", 120)
-            whpx.boot.verify(text.splitlines())
-            if mac_link:
-                bridge.wait_for(desktop, "KWL_CONSOLE_OPEN macos", 60)
-            timer.cancel()
-            connection = setup_host.cable(folder / mac_link) if mac_link else nullcontext()
+        handoff = cd.meta.get("desktop_mode") == "kernelwiz-handoff-v1"
+        if handoff:
+            import direct_desktop
+            runtime = direct_desktop.process(qemu, cd, folder, folder / "desktop.log",
+                                             mac_apps=bool(mac_link), installer=True)
+        else:
+            command = whpx.boot.machine(qemu, cd.path, link, mac_link=mac_link, mac_apps=bool(mac_link))
+            command[command.index("-serial") + 1] = "file:desktop.log"
+            runtime = whpx.process(command, folder, folder / "desktop.log", "desktop")
+        with runtime as (desktop, timer):
+            if handoff:
+                connection = nullcontext(desktop.mac)
+            else:
+                marker = "KWL_CONSOLE_OPEN windows" if args.with_windows else "KWL_MAC_VIEWER_WZM1"
+                bridge.wait_for(desktop, marker, 450)
+                text = bridge.wait_for(desktop, "KWL_DESKTOP_DONE", 120)
+                whpx.boot.verify(text.splitlines())
+                if mac_link:
+                    bridge.wait_for(desktop, "KWL_CONSOLE_OPEN macos", 60)
+                timer.cancel()
+                connection = setup_host.cable(folder / mac_link) if mac_link else nullcontext()
             with connection as channel, guest(
                     qemu, cd, folder / "intel", flash, "Intel EFI disc", intel,
                     compact=args.with_windows) as vm:
@@ -190,15 +200,16 @@ def run(args):
                       "Close the outer OsWiz window to stop the diskless test.", flush=True)
                 try:
                     if args.with_windows:
-                        show_both(qemu, cd, folder, flash, windows, desktop, display)
+                        show_both(qemu, cd, folder, flash, windows, desktop, display,
+                                  panel=desktop.panel if handoff else None)
                     else:
                         while desktop.vm.poll() is None:
                             display.tick()
                             time.sleep(.2)
                 except (OSError, EOFError, RuntimeError, subprocess.SubprocessError):
-                    if desktop.vm.poll() != 0:
+                    if desktop.vm.poll() != 0 and not (handoff and desktop.closed.is_set()):
                         raise
-                if desktop.vm.poll() not in (0, None):
+                if desktop.vm.poll() not in (0, None) and not (handoff and desktop.closed.is_set()):
                     raise RuntimeError("The OsWiz desktop exited unexpectedly")
                 cd.unchanged()
             if args.with_windows:

@@ -244,7 +244,9 @@ extern "C" fn kmain(boot_info: usize) -> ! {
     line!("OsWiz  /  KernelWiz 0.1.0  /  x86-64");
     #[cfg(feature = "desktop")]
     line!("Standalone kernel   |   lab desktop   |   one CPU");
-    #[cfg(not(feature = "desktop"))]
+    #[cfg(feature = "direct-media")]
+    line!("KernelWiz handoff   |   Linux desktop   |   q35");
+    #[cfg(not(any(feature = "desktop", feature = "direct-media")))]
     line!("Standalone kernel   |   serial lab   |   one CPU");
     #[cfg(feature = "svm-lab")]
     if boot_info != 0 {

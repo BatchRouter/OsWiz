@@ -277,7 +277,14 @@ def serve_embedded(desktop, windows, folder, *, preview=False, active_panel=None
                     print("In SetupWiz, open controls, sign in manually and run SHOWAPPS.CMD "
                           "from the tools CD. Choose L to link apps, then press F12. "
                           "Shut down Windows before closing OsWiz.", flush=True)
-                setup_host.watch(args, monitor, desktop, windows, folder, None, saved=True)
+                try:
+                    setup_host.watch(args, monitor, desktop, windows, folder, None, saved=True)
+                except ConnectionError:
+                    # The WHPX desktop exits as soon as its viewer closes. A
+                    # pending panel read can finish after the last poll.
+                    closed = getattr(desktop, "closed", None)
+                    if not preview or closed is None or not closed.is_set():
+                        raise
             finally:
                 stopping.set()
                 for peer in (surfaces, provider):
@@ -332,7 +339,9 @@ def run(args, *, preview=False, button_link=None, demand=None):
     if demand is not None and not preview:
         raise ValueError("Windows on demand requires the offline preview profile")
     fast = getattr(args, "fast", False) is True
-    if fast and (demand is None or console):
+    handoff = getattr(args, "handoff", False) is True
+    accelerated = fast or handoff
+    if accelerated and (demand is None or console or (fast and handoff)):
         raise ValueError("The fast desktop requires a preview panel without a Mac console")
     if preview and (not args.temporary or not args.inside_oswiz or console or
                     not args.tools or not args.tools_sha256 or not args.install_sha256):
@@ -381,14 +390,17 @@ def run(args, *, preview=False, button_link=None, demand=None):
             if demand is None:
                 state = session.enter_context(lock())
             inside = getattr(args, "inside_oswiz", False)
-            if fast:
+            if handoff:
+                import direct_desktop
+                runtime = direct_desktop.process(qemu, cd, folder, serial, mac_apps=mac_enabled)
+            elif fast:
                 import fast_desktop
                 runtime = fast_desktop.process(cd.path, args.iso_sha256, mac_apps=mac_enabled)
             else:
                 cmd = desktop_command(qemu, cd.path, args.display, mac_apps=mac_enabled, inside_oswiz=inside)
                 runtime = whpx.process(cmd, folder, serial, "desktop")
             with runtime as (desktop, desktop_timer):
-                if not fast:
+                if not accelerated:
                     markers = ["KWL_CONSOLE_OPEN windows", "KWL_SURFACE_STARTED"]
                     if inside:
                         markers.extend(["KWL_CONSOLE_OPEN surfaces", "KWL_SETUP_LAUNCHED"])
@@ -399,7 +411,7 @@ def run(args, *, preview=False, button_link=None, demand=None):
                 if demand is not None:
                     # The guest waits only 30s for the initial greeting. Connect
                     # before the Mac stream, and keep both alive beyond Windows.
-                    pipe = desktop.panel if fast else session.enter_context(cable(folder / "windows.sock"))
+                    pipe = desktop.panel if accelerated else session.enter_context(cable(folder / "windows.sock"))
                     demand.greet(desktop, pipe)
                 if tools:
                     tools_image(tools, args.tools_sha256)
@@ -410,7 +422,7 @@ def run(args, *, preview=False, button_link=None, demand=None):
                     source, buttons = button_link
                 else:
                     source, buttons = mac_source(mac_enabled, console=console), None
-                channel = {"app_channel": desktop.mac} if fast and mac_enabled else {}
+                channel = {"app_channel": desktop.mac} if accelerated and mac_enabled else {}
                 with mac_view(desktop, folder, source, console=console, buttons=buttons, **channel):
                     if demand is not None and not demand.start():
                         return setup_host.wait_shell(desktop)
@@ -423,12 +435,12 @@ def run(args, *, preview=False, button_link=None, demand=None):
                                 return
                         command = windows_command(qemu, state, tools, "none" if inside else args.display,
                                                   temporary_folder=folder if temporary else None)
-                        options = {"interactive": True} if fast else {}
+                        options = {"interactive": True} if accelerated else {}
                         with whpx.process(command, folder, serial, "installed Windows", **options) as (windows, timer):
                             timer.cancel()
                             if demand is not None:
                                 serve_embedded(desktop, windows, folder, preview=True, active_panel=demand,
-                                               surface_channel=desktop.surfaces if fast else None)
+                                               surface_channel=desktop.surfaces if accelerated else None)
                             elif preview:
                                 serve_embedded(desktop, windows, folder, preview=True)
                             elif inside:

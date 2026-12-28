@@ -208,21 +208,24 @@ def preview_state(root, build, tools):
 
 
 def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=False,
-                    prepare_warm=False, auto_warm=False, preload=False):
-    if preload and (not fast or on_demand or prepare_warm):
-        raise ValueError("Preloading requires an existing GPU preview without on-demand startup")
-    if fast and not (on_demand or preload):
-        raise ValueError("Choose on-demand or preloaded Windows apps for the WSL2 GPU preview")
+                    prepare_warm=False, auto_warm=False, preload=False, handoff=False):
+    accelerated = fast or handoff
+    if fast and handoff:
+        raise ValueError("Choose one preview desktop")
+    if preload and (not accelerated or on_demand or prepare_warm):
+        raise ValueError("Preloading requires an existing accelerated preview without on-demand startup")
+    if accelerated and not (on_demand or preload):
+        raise ValueError("Choose on-demand or preloaded Windows apps for the accelerated preview")
     if prepare_warm and mac:
         raise ValueError("--prepare-warm cannot connect to Mac windows")
-    if (warm or prepare_warm) and (not fast or warm == prepare_warm):
-        raise ValueError("Choose one prepared-disk option with --fast")
+    if (warm and not accelerated) or (prepare_warm and (not fast or warm)):
+        raise ValueError("Choose one prepared-disk option. Preparing a copy requires --fast")
     build = read(root, key)
     tools = kit_pin("TOOLS")
     # The picker may reuse only an exact build/tools pair, never a legacy
     # ISO-only copy. The normal state checks below also validate its marker.
     ready = root / f"Ready-Preview-{build.iso}-{tools}"
-    if auto_warm and fast and not prepare_warm and os.path.lexists(ready):
+    if auto_warm and accelerated and not prepare_warm and os.path.lexists(ready):
         setup_state._check(ready, directory=True)
         if os.path.lexists(ready / "state.json"):
             warm = True
@@ -233,9 +236,10 @@ def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=F
         if warm:
             state = state.with_name("Ready-" + state.name)
     advanced = KIT / "Advanced"
+    desktop = advanced / "KernelWiz-Handoff.iso" if handoff else KIT / "OsWiz.iso"
     args = [sys.executable, "-B", "-u", str(KIT / "media/windows/app_preview.py"),
-            "--preview", "--state", str(state), "--iso", str(KIT / "OsWiz.iso"),
-            "--iso-sha256", kit_pin("BASE"), "--install-sha256", build.iso,
+            "--preview", "--state", str(state), "--iso", str(desktop),
+            "--iso-sha256", kit_pin("HANDOFF" if handoff else "BASE"), "--install-sha256", build.iso,
             "--dvd-sha256", build.dvd, "--ovmf", str(KIT / "firmware"),
             "--tools", str(advanced / "OsWiz-Tools.iso"), "--tools-sha256", tools]
     if on_demand:
@@ -244,6 +248,8 @@ def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=F
         args.append("--preload")
     if fast:
         args.append("--fast")
+    if handoff:
+        args.append("--handoff")
     if prepare_warm:
         args.append("--prepare-warm")
     if mac:
@@ -407,13 +413,22 @@ def picker(parent, root, preferred=None, *, standalone=False):
                              command=lambda: start(preview=True, on_demand=True))
         desktop.pack(side="left")
         previews.append(desktop)
-    gpu = None
+    gpu = handoff = None
+    if os.environ.get("OSWIZ_HANDOFF_PREVIEW") == "1":
+        handoff = tk.BooleanVar(master=window, value=True)
+        boot_preview = ttk.Checkbutton(
+            box, text="Boot KernelWiz and hand off to Linux (WHPX CPU, software graphics)", variable=handoff)
+        boot_preview.grid(sticky="w", pady=(6, 0))
+        previews.append(boot_preview)
     if os.environ.get("OSWIZ_FAST_PREVIEW") == "1":
         gpu = tk.BooleanVar(master=window, value=False)
         fast_preview = ttk.Checkbutton(
             box, text="Use WSL2 GPU for previews (Windows on demand, without KernelWiz)", variable=gpu)
         fast_preview.grid(sticky="w", pady=(6, 0))
         previews.append(fast_preview)
+        if handoff is not None:
+            fast_preview.configure(command=lambda: handoff.set(False) if gpu.get() else None)
+            boot_preview.configure(command=lambda: gpu.set(False) if handoff.get() else None)
     intel_row = ttk.Frame(box)
     intel_row.grid(sticky="w", pady=(8, 0))
     intel_actions = []
@@ -459,9 +474,10 @@ def picker(parent, root, preferred=None, *, standalone=False):
                     return
             elif preview:
                 fast = gpu is not None and gpu.get()
-                on_demand = on_demand or fast
+                direct = handoff is not None and handoff.get()
+                on_demand = on_demand or fast or direct
                 cmd = preview_command(root, build.iso, mac=mac, on_demand=on_demand,
-                                      fast=fast, auto_warm=fast)
+                                      fast=fast, handoff=direct, auto_warm=fast or direct)
                 if "--prepare" in cmd and not messagebox.askyesno(
                         "Preview Windows apps", ON_DEMAND_NOTICE if on_demand else PREVIEW_NOTICE,
                         parent=window, default="no"):
@@ -584,9 +600,12 @@ def main():
     parser.add_argument("--on-demand", action="store_true",
                         help="With --preview-apps, defer Windows preparation and boot until a Windows app is selected in ShellWiz")
     parser.add_argument("--preload", action="store_true",
-                        help="With --preview-apps and --fast, boot an existing offline preview as ShellWiz opens")
+                        help="With --preview-apps and --fast or --handoff, start Windows as ShellWiz opens")
     parser.add_argument("--temporary", action="store_true", help="Discard Windows changes after --apps")
-    parser.add_argument("--fast", action="store_true",
+    desktop = parser.add_mutually_exclusive_group()
+    desktop.add_argument("--handoff", action="store_true",
+                         help="Boot the KernelWiz handoff CD under WHPX for an offline app preview")
+    desktop.add_argument("--fast", action="store_true",
                         help="With --on-demand or --preload, run ShellWiz on WSL2 with GPU rendering and optional --mac windows")
     prepared = parser.add_mutually_exclusive_group()
     prepared.add_argument("--warm", action="store_true", help="Use a preview copy at the first Setup restart")
@@ -602,12 +621,13 @@ def main():
             raise ValueError("Select --library and provide --iso-sha256 only with --register")
         if args.on_demand and not args.preview_apps:
             raise ValueError("--on-demand requires --preview-apps")
-        if args.preload and not (args.preview_apps and args.fast):
-            raise ValueError("--preload requires --preview-apps and --fast")
-        if args.fast and not (args.on_demand or args.preload):
-            raise ValueError("--fast requires --on-demand or --preload")
-        if (args.warm or args.prepare_warm) and not args.fast:
-            raise ValueError("Prepared-disk options require --fast")
+        accelerated = args.fast or args.handoff
+        if args.preload and not (args.preview_apps and accelerated):
+            raise ValueError("--preload requires --preview-apps with --fast or --handoff")
+        if accelerated and not (args.on_demand or args.preload):
+            raise ValueError("--fast or --handoff requires --on-demand or --preload")
+        if (args.warm and not accelerated) or (args.prepare_warm and not args.fast):
+            raise ValueError("--warm requires an accelerated preview. --prepare-warm requires --fast")
         if args.mac_console and not args.apps:
             raise ValueError("Mac console input requires --apps")
         if args.temporary and not args.apps:
@@ -628,7 +648,8 @@ def main():
         elif args.preview_apps is not None:
             sys.exit(subprocess.call(preview_command(args.library, args.preview_apps, mac=args.mac,
                                                      on_demand=args.on_demand, fast=args.fast, warm=args.warm,
-                                                     prepare_warm=args.prepare_warm, preload=args.preload)))
+                                                     prepare_warm=args.prepare_warm, preload=args.preload,
+                                                     handoff=args.handoff)))
         else:
             cmd = command(args.library, args.boot or args.apps, apps=bool(args.apps),
                           mac=args.mac, mac_console=args.mac_console, temporary=args.temporary)

@@ -55,6 +55,9 @@ def send_cache(path, pipe):
 
 
 class Desktop:
+    ready_marker = "OW_FAST_READY"
+    viewer_option = "--fast-stdio"
+
     def __init__(self, vm, peers):
         self.vm = vm
         self.display, self.panel, self.surfaces = peers[:3]
@@ -67,10 +70,11 @@ class Desktop:
         self._mac_ack = ""
         self._mac_ended = False
 
-    def read_log(self):
-        for raw in iter(self.vm.stderr.readline, b""):
+    def read_log(self, source=None):
+        source = self.vm.stderr if source is None else source
+        for raw in iter(source.readline, b""):
             line = raw.decode("utf-8", "replace")
-            if line.startswith(("OpenGL renderer string:", "OW_FAST_")):
+            if line.startswith(("OpenGL renderer string:", "OW_FAST_", "OW_DIRECT_", "KW_HANDOFF_")):
                 print(line.strip(), flush=True)
             if line.startswith("KWL_MAC_WINDOW "):
                 # The sender waits for one receipt before sending another
@@ -78,14 +82,14 @@ class Desktop:
                 with self._lock:
                     self._mac_ack = line
                     self._lock.notify_all()
-            elif line.startswith(("KWL_", "OW_FAST_")) or not self.ready.is_set():
+            elif line.startswith(("KWL_", "OW_FAST_", "OW_DIRECT_")) or not self.ready.is_set():
                 with self._lock:
                     if len(self._log) < (1 << 20):
                         self._log += line
-                    if line.strip() in ("OW_FAST_MAC_FAILED", "OW_FAST_MAC_CLOSED"):
+                    if line.strip() in ("OW_FAST_MAC_FAILED", "OW_FAST_MAC_CLOSED", "OW_DIRECT_CLOSED macos"):
                         self._mac_ended = True
                         self._lock.notify_all()
-            if line.strip() == "OW_FAST_READY":
+            if line.strip() == self.ready_marker:
                 self.ready.set()
 
     def transcript(self):
@@ -112,7 +116,7 @@ class Desktop:
                 self.vm.stdin.close()
 
     def launch_viewer(self, exe):
-        with subprocess.Popen([exe, "--fast-stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        with subprocess.Popen([exe, self.viewer_option], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               bufsize=0, creationflags=subprocess.ABOVE_NORMAL_PRIORITY_CLASS) as viewer:
             for pair in ((self.display, viewer.stdin), (viewer.stdout, self.display)):
                 threading.Thread(target=pump, args=pair, daemon=True).start()

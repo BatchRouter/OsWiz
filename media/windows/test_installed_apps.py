@@ -345,6 +345,24 @@ class InstalledAppsTests(unittest.TestCase):
             apps.serve_embedded(self.desktop, self.guest, self.folder)
         self.disconnect.assert_called_once_with(self.guest.vm)
 
+    def test_panel_reset_ignored_only_when_preview_viewer_closed(self):
+        console, _, _ = self.embedded_peers()
+        console.sendall(b'{"mode":"resume"}\n')
+        self.desktop.closed = threading.Event()
+        self.desktop.closed.set()
+        with patch.object(apps.setup_host, "watch", side_effect=ConnectionResetError):
+            apps.serve_embedded(self.desktop, self.guest, self.folder, preview=True)
+        self.disconnect.assert_called_once_with(self.guest.vm)
+
+    def test_panel_reset_on_a_live_preview_is_an_error(self):
+        console, _, _ = self.embedded_peers()
+        console.sendall(b'{"mode":"resume"}\n')
+        self.desktop.closed = threading.Event()
+        with patch.object(apps.setup_host, "watch", side_effect=ConnectionResetError), \
+                self.assertRaises(ConnectionResetError):
+            apps.serve_embedded(self.desktop, self.guest, self.folder, preview=True)
+        self.disconnect.assert_called_once_with(self.guest.vm)
+
     def test_bad_application_stream_leaves_console_available_for_shutdown(self):
         console, _, provider = self.embedded_peers()
         console.sendall(b'{"mode":"resume"}\n')

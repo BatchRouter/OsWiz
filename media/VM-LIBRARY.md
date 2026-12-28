@@ -16,6 +16,12 @@ installation disk. The Mac app sharing actions use an independent host.
 
 ## Preview Windows apps
 
+Kits with `OSWIZ_HANDOFF_PREVIEW=1` start with **Boot KernelWiz and hand
+off to Linux** checked. This [accelerated boot](windows/HANDOFF.md) uses the
+pinned handoff CD and a separate, temporary Windows session. Choosing WSL2
+turns this option off. Clearing both restores the nested desktop. The boot
+mode of a new combined installer comes from its own verified base CD.
+
 To open the build picker directly with the kit environment set, run
 `python -B media/vm_library.py --picker`. In a kit with
 `OSWIZ_FAST_PREVIEW=1`, **Use WSL2 GPU for previews** switches the

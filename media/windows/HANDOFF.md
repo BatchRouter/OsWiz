@@ -1,0 +1,63 @@
+# Accelerated KernelWiz boot
+
+Choose **Boot KernelWiz and hand off to Linux** in **Test in VM**, select a registered Tiny11 build and click **Preview Windows apps**. Leave the terminal open. Open Notepad from the Windows apps panel to start the guest. The panel can queue the request while Windows boots. Shut down Windows from that panel before closing the viewer.
+
+The preview uses a temporary offline Windows Audit Mode Administrator session. Use test data only. On the first run the launcher may ask to create a separate Windows preview disk. The [VM library](../VM-LIBRARY.md) explains disk use, locking, preparation and saved installations. Closing VMWiz ends the RAM-only Linux session.
+
+## What boots
+
+1. QEMU boots a GRUB BIOS CD on a q35 machine under Windows Hypervisor Platform (WHPX). The host checks the entire CD against the supplied digest, including the manifest and payloads.
+2. The Rust KernelWiz entry point consumes the Multiboot memory map. It checks the mode-8 desktop payload, Linux boot protocol, memory limits, entry offset and placement of the compressed kernel and initramfs. It builds the Linux boot parameters and identity mapping, then transfers execution to the x86-64 decompressor.
+3. Linux owns the four virtual CPUs and the machine after that transfer. KernelWiz does not stay resident. The original mode-4 CD still runs Linux under the KernelWiz monitor using software CPU emulation.
+4. The upstream ShellWiz and FileWiz programs run inside the diskless Linux desktop. Mesa llvmpipe performs software rendering. The launcher waits for the real ShellWiz desktop and taskbar before connecting VMWiz. Windows runs in a separate WHPX VM with a virtual VGA adapter.
+5. The viewer, SetupWiz panel, individual Windows apps and optional Mac windows have distinct virtio serial ports. The host connects the requested ports in a private local directory before the VM starts. There is no TCP listener, network adapter or shared host folder.
+
+| Mode | Linux display | Windows panel | App surfaces | Fourth port |
+| --- | --- | --- | --- | --- |
+| Windows preview | Yes | Yes | Yes | Optional approved Mac stream |
+| Installer or dual optical test | Yes | Yes | No | Unused |
+| Single Intel EFI test | Yes | No | No | Read-only EFI display |
+
+The host orchestrates the VMs. The CD needs the matching launcher and ports for a usable display. Generic VirtualBox boot, bare-metal installation, Windows graphics passthrough and game compatibility are unverified. For Linux GPU rendering the separate [WSL2 preview](FAST.md) skips this boot sequence.
+
+## Build a standalone CD
+
+Start from an independently verified, desktop-only OsWiz mode-4 CD containing SetupWiz, the app renderers, the Linux virtio console driver and the X11 session. Use a recent stable Rust toolchain, GNU binutils, Python 3.11 or later and pycdlib in the build environment. On Linux, run from the source root with `BASE` and `BASE_SHA256` set to the trusted base and its expected digest.
+
+```sh
+rustup target add x86_64-unknown-none x86_64-unknown-linux-musl
+DIRECT_MEDIA=1 bash media/build-kernel.sh
+rustc --edition 2021 --target x86_64-unknown-linux-musl -C opt-level=3 \
+  -C strip=symbols -C panic=abort media/desktop/ports.rs -o out/media/direct/wiz-ports
+python3 -B media/direct.py "$BASE" "$BASE_SHA256" out/media/direct/kernelwiz.bin \
+  out/media/direct/wiz-ports out/media/direct/KernelWiz-Handoff.iso
+```
+
+The author appends a small initramfs overlay and keeps the original applications. It refuses to overwrite a file. Save the verified product digest separately. Build the matching native Windows viewer with `cargo build --release --locked --manifest-path native/vmwiz/Cargo.toml` on Windows.
+
+## Configure the Windows kit
+
+Keep the existing verified firmware, tools, deployment driver, helper, base CD and library configuration. Place the new CD and viewer in `Advanced/KernelWiz-Handoff.iso` and `Advanced/vmwiz.exe` beside the kit's `media` directory. Pin these files in `OSWIZ_HANDOFF_SHA256` and `OSWIZ_VIEWER_SHA256`. Set `OSWIZ_HANDOFF_PREVIEW=1` to enable the picker. Use a Windows QEMU build with WHPX and local AF_UNIX support.
+
+With the kit environment set, replace `BUILD_DIGEST` with the registered combined ISO SHA-256. These commands start distinct sessions. Use one at a time.
+
+```powershell
+python -B media/vm_library.py --preview-apps BUILD_DIGEST --handoff --on-demand
+python -B media/vm_library.py --preview-apps BUILD_DIGEST --handoff --preload --warm
+```
+
+The second command requires an existing prepared copy keyed by the exact build and tools hashes. The picker can reuse it automatically. Preloading never prepares a new disk.
+
+For a new private installer, enable the Windows native Tiny11 builder with `OSWIZ_NATIVE_PACK=1` and `OSWIZ_OPTICAL_LAYOUT=python`. Pass the handoff CD and its pin explicitly.
+
+```powershell
+python -B media/builder.py --base-iso Advanced/KernelWiz-Handoff.iso --base-sha256 $env:OSWIZ_HANDOFF_SHA256
+```
+
+Select a **regular Tiny11** ISO, the matching Builder report and optionally a [verified Intel EFI ISO](../macos/INTEL.md) or an Apple silicon restore image. Choose a fresh local output path. Never publish the combined ISO. The launcher detects handoff media after verification. **Boot installer in VM** opens SetupWiz. **Test both discs** boots read-only guests for a build containing an Intel EFI ISO. Existing saved installations keep their original resume path.
+
+## Test boundaries
+
+A local WHPX trial reached the native VMWiz window in about 12 seconds. The first Windows Notepad frame arrived about 34 seconds after the on-demand request with a prepared evaluation disk. Timing from key dispatch to the next Linux surface receipt excludes display scanout. Host load, storage and guest setup state affect these measurements.
+
+The dual optical test displayed Windows Setup and a small synthetic Intel EFI program. Separate synthetic Mac window tests exercised the private stream and button replies while Windows Notepad remained responsive. Neither test booted macOS. An IPSW still needs the [Mac companion](../macos/host/README.md) on a compatible Apple silicon Mac. All test media and captures stay private.

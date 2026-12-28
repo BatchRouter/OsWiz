@@ -15,6 +15,8 @@ use super::Serial;
 mod bridge;
 #[cfg(feature = "svm-media")]
 mod console;
+#[cfg(feature = "direct-media")]
+mod direct;
 #[cfg(feature = "svm-media")]
 mod media;
 #[cfg(not(feature = "svm-media"))]
@@ -231,6 +233,12 @@ impl Machine {
 }
 
 pub(super) fn run(info: usize) -> bool {
+    #[cfg(feature = "direct-media")]
+    if info != 0 {
+        direct::start(info);
+        line!("KW_HANDOFF_REJECT expected=direct-media");
+        return false;
+    }
     if !model() {
         line!("SVM_UNAVAILABLE require=QEMU-TCG-SVM-NPT-4LEVEL");
         return false;
