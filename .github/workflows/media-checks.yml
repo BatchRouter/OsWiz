@@ -46,12 +46,14 @@ jobs:
       - name: Exercise synthetic media, sockets, launch contracts and the Mac host guard
         run: |
           set -euo pipefail
-          for path in tests media media/macos media/windows media/windows/slim media/integration media/integration/macwindows; do
+          for path in tests media media/macos media/macos/installer_link media/macos/transport media/windows media/windows/slim media/integration media/integration/macwindows; do
             python3 -B -m unittest discover -s "$path" -v
           done
           bash media/macos/host/test.sh
           cc -Wall -Wextra -Werror -O2 media/display/console.c -o "$RUNNER_TEMP/wiz-console"
           cc -std=c11 -Wall -Wextra -Werror -O2 media/integration/macwindows/viewer.c -lX11 -o "$RUNNER_TEMP/mac-viewer"
+          cc -std=c11 -Wall -Wextra -Werror -O2 media/integration/surfaces.c -lX11 -o "$RUNNER_TEMP/wiz-surfaces"
+          python3 -B media/integration/check_surfaces.py "$RUNNER_TEMP/wiz-surfaces" "$(command -v Xvfb)"
   windows:
     runs-on: windows-2025
     timeout-minutes: 6
@@ -63,6 +65,10 @@ jobs:
         shell: pwsh
         run: |
           python -B -m unittest discover -s media -p test_builder.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -m unittest discover -s media -p test_vm_library.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -m unittest discover -s media/macos/installer_link -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B -m unittest discover -s media/windows -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
