@@ -221,9 +221,13 @@ fn main() -> io::Result<()> {
     if args.is_empty() {
         return run(io::stdin().lock(), io::stdout().lock());
     }
-    if args.len() != 1 || (args[0] != "--guest-port" && args[0] != "--guest-notepad") {
+    if args.len() != 1
+        || !["--guest-port", "--guest-notepad", "--guest-pe-notepad"]
+            .iter()
+            .any(|arg| args[0] == *arg)
+    {
         return Err(io::Error::other(
-            "usage: oswiz-controls [--guest-port | --guest-notepad]",
+            "usage: oswiz-controls [--guest-port | --guest-notepad | --guest-pe-notepad]",
         ));
     }
     // A named virtserialport in a disposable Windows guest. No COM fallback,
@@ -234,8 +238,8 @@ fn main() -> io::Result<()> {
         .write(true)
         .share_mode(0)
         .open(r"\\.\org.oswiz.windows.0")?;
-    if args[0] == "--guest-notepad" {
-        return notepad::publish(&port, PortWriter(&port));
+    if args[0] != "--guest-port" {
+        return notepad::publish(&port, PortWriter(&port), args[0] == "--guest-pe-notepad");
     }
     run(&port, PortWriter(&port))
 }

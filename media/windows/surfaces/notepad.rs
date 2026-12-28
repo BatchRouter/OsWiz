@@ -67,7 +67,46 @@ fn allow_launch(hash: &str, status: i32, count: u32) -> bool {
     cfg!(target_arch = "x86_64") && hash == PIN && status == 0 && count == 0
 }
 
-fn verify(path: &[u16]) -> io::Result<std::fs::File> {
+#[link(name = "advapi32")]
+extern "system" {
+    fn RegOpenKeyExW(
+        root: Handle,
+        name: *const u16,
+        reserved: u32,
+        access: u32,
+        result: *mut Handle,
+    ) -> i32;
+    fn RegCloseKey(key: Handle) -> i32;
+}
+
+fn mini_nt() -> bool {
+    let mut key = 0;
+    let name = wide(r"SYSTEM\CurrentControlSet\Control\MiniNT");
+    unsafe {
+        // HKEY_LOCAL_MACHINE. Read the marker only, never modify guest setup.
+        if RegOpenKeyExW(
+            0x80000002u32 as i32 as Handle,
+            name.as_ptr(),
+            0,
+            1,
+            &mut key,
+        ) != 0
+        {
+            return false;
+        }
+        RegCloseKey(key);
+        true
+    }
+}
+
+fn allow_pe(hash: &str, path: &[u16], marker: bool) -> bool {
+    cfg!(target_arch = "x86_64")
+        && marker
+        && hash == PIN
+        && String::from_utf16_lossy(path).eq_ignore_ascii_case(r"X:\Windows\System32\notepad.exe")
+}
+
+fn verify(path: &[u16], winpe: bool) -> io::Result<std::fs::File> {
     use std::os::windows::{ffi::OsStringExt, fs::OpenOptionsExt};
     // Keep an open read-only share through CreateProcessW.
     let mut file = std::fs::OpenOptions::new()
@@ -79,6 +118,17 @@ fn verify(path: &[u16]) -> io::Result<std::fs::File> {
     }
     let mut bytes = vec![0; 360448];
     file.read_exact(&mut bytes)?;
+    let hash = digest(&bytes)?;
+    if winpe {
+        // Setup's RAM image has no installed Store catalog. This diagnostic
+        // is opt-in and cannot be selected by a failed desktop package query.
+        if !allow_pe(&hash, path, mini_nt()) {
+            return Err(io::Error::other(
+                "expected pinned Windows PE Notepad on X: and MiniNT",
+            ));
+        }
+        return Ok(file);
+    }
     let mut count = 0;
     let mut length = 0;
     let status = unsafe {
@@ -90,7 +140,7 @@ fn verify(path: &[u16]) -> io::Result<std::fs::File> {
             null_mut(),
         )
     };
-    if !allow_launch(&digest(&bytes)?, status, count) {
+    if !allow_launch(&hash, status, count) {
         return Err(io::Error::other(
             "requires pinned x64 LTSC Notepad and no registered Store Notepad",
         ));
@@ -139,6 +189,12 @@ extern "system" {
     fn SetThreadDesktop(h: Handle) -> i32;
     fn FindWindowExW(parent: Handle, after: Handle, class: *const u16, title: *const u16)
         -> Handle;
+    fn GetDC(hwnd: Handle) -> Handle;
+    fn ReleaseDC(hwnd: Handle, dc: Handle) -> i32;
+    fn GetParent(hwnd: Handle) -> Handle;
+    fn GetForegroundWindow() -> Handle;
+    fn SetForegroundWindow(hwnd: Handle) -> i32;
+    fn RedrawWindow(hwnd: Handle, rect: *const i32, region: Handle, flags: u32) -> i32;
     fn IsWindowVisible(hwnd: Handle) -> i32;
     fn GetWindowThreadProcessId(hwnd: Handle, pid: *mut u32) -> u32;
     fn SendMessageTimeoutW(
@@ -188,7 +244,7 @@ impl Drop for Process {
     }
 }
 
-fn launch(desktop: &mut [u16]) -> io::Result<Process> {
+fn launch(desktop: Option<&mut [u16]>) -> io::Result<Process> {
     let mut system = vec![0u16; 32768];
     unsafe {
         let n = GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) as usize;
@@ -197,12 +253,13 @@ fn launch(desktop: &mut [u16]) -> io::Result<Process> {
         }
         let mut path = system[..n].to_vec();
         path.extend(wide(r"\notepad.exe"));
-        let _verified = verify(&path[..path.len() - 1])?;
+        let winpe = desktop.is_none();
+        let _verified = verify(&path[..path.len() - 1], winpe)?;
         let mut startup: Startup = zeroed();
         startup.size = size_of::<Startup>() as u32;
-        startup.desktop = desktop.as_mut_ptr();
+        startup.desktop = desktop.map_or(null_mut(), |name| name.as_mut_ptr());
         startup.flags = 1; // STARTF_USESHOWWINDOW
-        startup.show = 4; // SW_SHOWNOACTIVATE on the isolated desktop only
+        startup.show = if winpe { 1 } else { 4 };
         let mut info: Process = zeroed();
         if CreateProcessW(
             path.as_ptr(),
@@ -294,7 +351,12 @@ fn stream(
     }
 }
 
-fn session(input: impl Read, mut output: impl Write, process: Process) -> io::Result<()> {
+fn session(
+    input: impl Read,
+    mut output: impl Write,
+    process: Process,
+    winpe: bool,
+) -> io::Result<()> {
     let until = Instant::now() + Duration::from_secs(8);
     let edit = loop {
         if unsafe { WaitForSingleObject(process.process, 0) } != 258 || Instant::now() >= until {
@@ -309,6 +371,17 @@ fn session(input: impl Read, mut output: impl Write, process: Process) -> io::Re
     };
     if message(edit, 0x000e, 0)? != 0 {
         return Err(io::Error::other("expected a blank document"));
+    }
+    if winpe {
+        let parent = unsafe { GetParent(edit) };
+        if !owns(parent, process.pid) {
+            return Err(io::Error::other("expected an owned WinPE window"));
+        }
+        unsafe {
+            SetWindowPos(parent, 0, 40, 40, 640, 420, 0x40);
+            SetForegroundWindow(parent);
+        }
+        std::thread::sleep(Duration::from_millis(450));
     }
     stream(input, &mut output, |key| {
         if unsafe { WaitForSingleObject(process.process, 0) } != 258 || !owns(edit, process.pid) {
@@ -334,12 +407,7 @@ fn session(input: impl Read, mut output: impl Write, process: Process) -> io::Re
                 size_edit(edit)?;
             }
             // Space, Enter and Backspace can all produce a genuinely blank viewport.
-            render_dib(true, |dc| {
-                if unsafe { PrintWindow(edit, dc, 1) } == 0 {
-                    return Err(io::Error::other("Notepad client print failed"));
-                }
-                Ok(())
-            })
+            render_dib(true, |dc| paint_edit(edit, dc, process.pid, winpe))
         })
     })?;
     drop(process);
@@ -347,8 +415,67 @@ fn session(input: impl Read, mut output: impl Write, process: Process) -> io::Re
     output.flush()
 }
 
-pub(super) fn publish(input: &std::fs::File, output: PortWriter<&std::fs::File>) -> io::Result<()> {
-    private_desktop(|name| session(input, output, launch(name)?))
+#[link(name = "gdi32")]
+extern "system" {
+    fn BitBlt(
+        dst: Handle,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        src: Handle,
+        u: i32,
+        v: i32,
+        op: u32,
+    ) -> i32;
+}
+
+fn paint_edit(edit: Handle, dc: Handle, pid: u32, winpe: bool) -> io::Result<()> {
+    if !winpe {
+        if unsafe { PrintWindow(edit, dc, 1) } == 0 {
+            return Err(io::Error::other("Notepad client print failed"));
+        }
+        return Ok(());
+    }
+    // Only the foreground child EDIT on a diskless Windows setup guest.
+    // Never use a desktop DC or fall back to another window.
+    unsafe {
+        let parent = GetParent(edit);
+        let ready = || {
+            owns(edit, pid)
+                && owns(parent, pid)
+                && IsWindowVisible(edit) != 0
+                && GetForegroundWindow() == parent
+        };
+        if !ready() || RedrawWindow(edit, null(), 0, 0x105) == 0 {
+            return Err(io::Error::other("WinPE editor is not foreground"));
+        }
+        let mut size = [0; 4];
+        if GetClientRect(edit, &mut size) == 0 || size[2] < i32::from(W) || size[3] < i32::from(H) {
+            return Err(io::Error::other("WinPE editor too small"));
+        }
+        let src = GetDC(edit);
+        if src == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let ok = BitBlt(dc, 0, 0, W.into(), H.into(), src, 0, 0, 0x00cc0020);
+        ReleaseDC(edit, src);
+        if ok == 0 || !ready() {
+            return Err(io::Error::other("WinPE client capture failed"));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn publish(
+    input: &std::fs::File,
+    output: PortWriter<&std::fs::File>,
+    winpe: bool,
+) -> io::Result<()> {
+    if winpe {
+        return session(input, output, launch(None)?, true);
+    }
+    private_desktop(|name| session(input, output, launch(Some(name))?, false))
 }
 
 fn private_desktop(action: impl FnOnce(&mut [u16]) -> io::Result<()> + Send) -> io::Result<()> {
@@ -397,6 +524,12 @@ mod tests {
         assert!(!allow_launch(PIN, 0, 1));
         assert!(!allow_launch(PIN, 5, 0));
         assert!(!allow_launch("other", 0, 0));
+        let path: Vec<u16> = r"X:\windows\system32\notepad.exe".encode_utf16().collect();
+        assert!(allow_pe(PIN, &path, true));
+        assert!(!allow_pe(PIN, &path, false));
+        assert!(!allow_pe("other", &path, true));
+        let wrong: Vec<u16> = r"C:\windows\system32\notepad.exe".encode_utf16().collect();
+        assert!(!allow_pe(PIN, &wrong, true));
         assert_eq!(size_of::<Startup>(), 104);
         assert_eq!(size_of::<Process>(), 24);
     }

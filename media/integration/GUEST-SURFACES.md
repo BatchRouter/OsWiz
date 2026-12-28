@@ -14,7 +14,9 @@ are discarded on close or a detected stream error. Use synthetic text only.
   Windows client at boot. Reserve its app channel for surfaces.
   Never connect this channel to VNC, RDP or a network.
 - Use an already prepared, isolated Windows x64 lab VM with a disposable
-  profile and the trusted virtio-win vioserial driver. The reviewed Windows
+  profile and the trusted virtio-win vioserial driver. For a diskless
+  deployment check see [the Setup diagnostic](../windows/setup_diagnostic.md).
+  The reviewed Windows
   11 Enterprise LTSC 2024 image has System32 Notepad 10.0.26100.1, 360448
   bytes, SHA-256 `f8f6599de9b8a27f4dbabd996b9d2a02a55640f87ee523338c43cfbe74cd9443`.
   A different executable, registered Store Notepad or package lookup error
@@ -57,8 +59,9 @@ python3 -B media/boot.py "$ISO" --windows-app-socket "$STATE/windows-wzf.sock"
 After `WZF1_BRIDGE_READY`, launch `OSWIZ.EXE --guest-notepad` from the tools
 CD **inside the disposable guest**. The Linux runner connects the serial
 channel only after the surfaces client starts. The controls mode is still
-available for transport testing. The preview has no installed disk or
-driver, so this path needs a completed Windows installation.
+available for transport testing. This installed-app path needs a completed
+Windows installation. The deployment diagnostic has its own boot options,
+runtime checks and temporary settings USB.
 
 ## Manual launch
 
@@ -113,5 +116,6 @@ Run the Windows Rust tests from CONTROLS.md. On Linux, run
 Under WSL, set OSWIZ_WIN32_FIXTURE to the trusted compiled fixture for a
 live control round trip over both sockets. Tests use synthetic inputs,
 including a private Win32 EDIT and synthetic WZN1 frames. They do not
-launch Microsoft Notepad. Live LTSC execution, driver transport and the
-two-VM display still require verification.
+launch Microsoft Notepad. The deployment diagnostic has demonstrated the
+driver and two-VM link with the pinned editor in the Windows setup environment.
+The installed LTSC private desktop path still needs its own live test.

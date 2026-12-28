@@ -116,6 +116,11 @@ No transport between computers or remote account setup is provided here.
 
 ## Evidence runs
 
+For an automatic, diskless test of the **individual guest window** connection,
+see the [Windows Setup diagnostic](../windows/setup_diagnostic.md).
+That test routes the Windows console to the application viewer instead of
+the normal installer. It cannot install Windows or access an existing VM.
+
 Pass `--evidence NEW_DIRECTORY` to run a diskless preview headlessly, save
 both displays and a serial transcript, and require a decoded frame in the
 guest. Use `--dvd FILE` only as an explicit control for desktop-only images.
