@@ -8,7 +8,8 @@ usage() {
 Usage on Apple silicon, using absolute paths:
   bash launch.sh setup NEW_BUNDLE PRIVATE_ISO IPSW_SHA256
   bash launch.sh resume NEW_BUNDLE IPSW_SHA256
-  bash launch.sh boot EXISTING_BUNDLE [--recovery]
+  bash launch.sh boot EXISTING_BUNDLE [--recovery | --guest-tools]
+Guest tools attaches a temporary read-only share with the IP and window tools.
 Setup caches NEW_BUNDLE.ipsw. Resume rechecks that file before provisioning.
 Existing bundles are never overwritten. Only boot can start an existing VM.
 EOF
@@ -36,17 +37,17 @@ verify_cache() {
 }
 
 launch_main() (
-    local src action vm cache iso digest recovery parent version mode scratch host
+    local src action vm cache iso digest boot_mode parent version mode scratch host tools
     src=$(cd -P -- "$(dirname -- "$BASH_SOURCE")" && pwd)
     action=${1:-}
-    recovery=
+    boot_mode=
     case "$action" in
         -h|--help) usage; exit 0 ;;
         setup) [[ $# == 4 ]] || { usage >&2; exit 2; }; iso=$3; digest=$4 ;;
         resume) [[ $# == 3 ]] || { usage >&2; exit 2; }; digest=$3 ;;
         boot)
-            if [[ $# == 3 && ${3:-} == --recovery ]]; then
-                recovery=--recovery
+            if [[ $# == 3 && ( ${3:-} == --recovery || ${3:-} == --guest-tools ) ]]; then
+                boot_mode=$3
             elif [[ $# != 2 ]]; then
                 usage >&2; exit 2
             fi ;;
@@ -118,8 +119,19 @@ launch_main() (
         confirm BOOT
     fi
     printf 'Guest IP helper available during this session at %s\n' "$scratch/bin/oswiz-guest-ip"
-    if [[ -n $recovery ]]; then
-        "$host" boot "$vm" --recovery
+    if [[ $boot_mode == --guest-tools ]]; then
+        /bin/bash "$src/../windows/build.sh" "$scratch/windows"
+        tools="$scratch/bin/OsWiz Tools"
+        mkdir -m 700 "$tools"
+        cp "$scratch/bin/oswiz-guest-ip" "$scratch/windows/oswiz-windows" "$tools/"
+        ditto -c -k --keepParent "$scratch/windows/WindowSample.app" "$tools/WindowSample.zip"
+        chmod 444 "$tools/WindowSample.zip"
+        chmod 555 "$tools/oswiz-guest-ip" "$tools/oswiz-windows"
+        chmod 755 "$tools"
+        echo 'Guest tools are shared read-only for this boot. Copy the three files from the shared volume in Finder.'
+    fi
+    if [[ -n $boot_mode ]]; then
+        "$host" boot "$vm" "$boot_mode"
     else
         "$host" boot "$vm"
     fi

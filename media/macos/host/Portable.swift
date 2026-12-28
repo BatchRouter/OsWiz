@@ -5,12 +5,18 @@ import Darwin
 import Glibc
 #endif
 
+enum BootMode: String {
+    case standard = ""
+    case recovery = "--recovery"
+    case guestTools = "--guest-tools"
+}
+
 enum Command {
     case capabilities
     case inspect(URL)
     case install(URL, URL)
     case check(URL)
-    case boot(URL, recovery: Bool)
+    case boot(URL, mode: BootMode)
 
     init(_ args: [String]) throws {
         if args == ["capabilities"] {
@@ -22,14 +28,14 @@ enum Command {
             self = .check(URL(fileURLWithPath: args[1]))
             return
         }
-        if args.first == "boot", args.count == 2 || (args.count == 3 && args[2] == "--recovery"),
-           !args[1].hasPrefix("--") {
-            self = .boot(URL(fileURLWithPath: args[1]), recovery: args.count == 3)
+        if args.first == "boot", (2...3).contains(args.count), !args[1].hasPrefix("--"),
+           let mode = BootMode(rawValue: args.count == 3 ? args[2] : "") {
+            self = .boot(URL(fileURLWithPath: args[1]), mode: mode)
             return
         }
         guard (args.count == 2 && args[0] == "inspect") ||
               (args.count == 3 && args[0] == "install") else {
-            throw HostError("Usage: oswiz-mac capabilities | inspect IMAGE.ipsw | install IMAGE.ipsw NEW_BUNDLE | check BUNDLE | boot BUNDLE [--recovery]")
+            throw HostError("Usage: oswiz-mac capabilities | inspect IMAGE.ipsw | install IMAGE.ipsw NEW_BUNDLE | check BUNDLE | boot BUNDLE [--recovery | --guest-tools]")
         }
         let image = URL(fileURLWithPath: args[1])
         guard image.pathExtension.lowercased() == "ipsw" else {
@@ -61,6 +67,23 @@ func checkFile(_ url: URL, privateFile: Bool = false) throws -> off_t {
         throw HostError("Expected a privately owned file without hard links at \(url.path)")
     }
     return info.st_size
+}
+
+// The launcher stages these files beside its temporary host executable.
+// Never expose the build directory, VM bundle or a caller-selected folder.
+func guestToolsDirectory(for executable: URL) throws -> URL {
+    let folder = executable.deletingLastPathComponent().appendingPathComponent("OsWiz Tools", isDirectory: true)
+    let expected: Set<String> = ["oswiz-guest-ip", "oswiz-windows", "WindowSample.zip"]
+    var info = stat()
+    guard lstat(folder.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR,
+          info.st_uid == geteuid(), info.st_mode & 0o022 == 0,
+          Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)) == expected else {
+        throw HostError("Missing or unexpected guest tools. Use launch.sh boot BUNDLE --guest-tools.")
+    }
+    for name in expected {
+        try checkFile(folder.appendingPathComponent(name), privateFile: true)
+    }
+    return folder
 }
 
 // This file is written last. An interrupted restore must never look bootable.

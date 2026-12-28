@@ -19,6 +19,10 @@ case ${0##*/} in
     sw_vers) echo 14.6 ;;
     xcode-select|codesign) exit 0 ;;
     stat) echo 700 ;;
+    ditto)
+        [[ $FAIL != archive && $1 == -c && $2 == -k && $3 == --keepParent ]]
+        [[ -s $4/Contents/MacOS/WindowSample && -s $4/Contents/Info.plist ]]
+        echo sample > "$5" ;;
     xcrun)
         while [[ $1 != -o ]]; do shift; done
         cp "$0" "$2"
@@ -44,11 +48,20 @@ case ${0##*/} in
             check) [[ $# == 2 && $2 == "$VM" && -f $2/Installed.plist ]] ;;
             boot)
                 [[ $2 == "$VM" && -f $2/Installed.plist ]]
-                if [[ $# == 3 ]]; then
+                tools="${0%/*}/OsWiz Tools"
+                if [[ ${3:-} == --guest-tools ]]; then
+                    [[ $# == 3 && -x "$tools/oswiz-guest-ip" && -x "$tools/oswiz-windows" ]]
+                    [[ -s "$tools/WindowSample.zip" ]]
+                    shopt -s dotglob
+                    files=("$tools"/*)
+                    [[ ${#files[@]} == 3 ]]
+                    echo tools >> "$LOG"
+                elif [[ $# == 3 ]]; then
+                    [[ ! -e $tools ]]
                     [[ $3 == --recovery ]]
                     echo recovery >> "$LOG"
                 else
-                    [[ $# == 2 ]]
+                    [[ $# == 2 && ! -e $tools ]]
                 fi ;;
             *) exit 5 ;;
         esac ;;
@@ -68,7 +81,7 @@ class LaunchTest(unittest.TestCase):
         self.vm = self.root / "Mac $(touch injected).vm"
         self.cache = Path(str(self.vm) + ".ipsw")
         self.log = self.root / "log"
-        for name in ("uname", "sw_vers", "xcode-select", "codesign", "stat", "xcrun"):
+        for name in ("uname", "sw_vers", "xcode-select", "codesign", "stat", "xcrun", "ditto"):
             program = self.root / name
             program.write_text(TOOL)
             program.chmod(0o700)
@@ -105,6 +118,15 @@ class LaunchTest(unittest.TestCase):
         self.launch("boot", self.vm, "--recovery", expected="capabilities check boot recovery", success=True)
         self.launch("boot", self.vm, "--unexpected")
         self.launch("boot", self.vm, fail="check", expected="capabilities check")
+
+    def test_guest_tools(self):
+        self.vm.mkdir()
+        (self.vm / "Installed.plist").write_text("ok")
+        self.launch("boot", self.vm, "--guest-tools", expected="capabilities check boot tools", success=True)
+        self.launch("boot", self.vm, "--guest-tools", fail="archive", expected="capabilities check")
+        self.launch("boot", self.vm, "--guest-tools", "--recovery")
+        self.launch("boot", self.vm, "--guest-tools", self.root)
+        self.launch("boot", self.vm, expected="capabilities check boot", success=True)
 
     def test_cancel_rehash_resume(self):
         self.launch("setup", self.vm, self.iso, SHA, answers="\n", expected="capabilities import inspect")

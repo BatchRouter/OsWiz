@@ -56,8 +56,8 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
         case .capabilities, .check: exit(1) // Handled before starting AppKit.
         case .inspect(let source): load(source, destination: nil)
         case .install(let source, let destination): load(source, destination: destination)
-        case .boot(let destination, let recovery):
-            do { try boot(destination, recovery: recovery) } catch { fail(error) }
+        case .boot(let destination, let mode):
+            do { try boot(destination, mode: mode) } catch { fail(error) }
         }
     }
 
@@ -107,11 +107,20 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
         }
     }
 
-    private func boot(_ destination: URL, recovery: Bool) throws {
+    private func boot(_ destination: URL, mode: BootMode) throws {
         let store = try GuestBundle(destination, create: false)
         bundle = store
         let identity = try store.load()
         let config = try store.configuration(identity, for: .boot)
+        if mode == .guestTools {
+            guard let executable = Bundle.main.executableURL else { throw HostError("Missing host executable.") }
+            let folder = try guestToolsDirectory(for: executable)
+            let device = VZVirtioFileSystemDeviceConfiguration(
+                tag: VZVirtioFileSystemDeviceConfiguration.macOSGuestAutomountTag)
+            device.share = VZSingleDirectoryShare(directory: VZSharedDirectory(url: folder, readOnly: true))
+            config.directorySharingDevices = [device]
+            try config.validate()
+        }
         let machine = VZVirtualMachine(configuration: config)
         vm = machine
         machine.delegate = self
@@ -119,13 +128,15 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
         let frame = NSRect(x: 0, y: 0, width: 1120, height: 700)
         let view = VZVirtualMachineView(frame: frame)
         view.virtualMachine = machine
+        view.automaticallyReconfiguresDisplay = true
         let panel = NSWindow(contentRect: frame,
                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
                              backing: .buffered, defer: false)
         window = panel
         panel.delegate = self
-        let mode = recovery ? "macOS Recovery" : "macOS"
-        panel.title = "OsWiz · \(mode) · \(destination.lastPathComponent)"
+        let recovery = mode == .recovery
+        let title = recovery ? "macOS Recovery" : (mode == .guestTools ? "macOS · Read-only guest tools" : "macOS")
+        panel.title = "OsWiz · \(title) · \(destination.lastPathComponent)"
         panel.contentView = view
         panel.center()
         panel.makeKeyAndOrderFront(nil)
@@ -135,7 +146,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
         options.startUpFromMacOSRecovery = recovery
         machine.start(options: options) { error in
             if let error { fail(error) }
-            print("\(mode) VM started. NAT adapter \(identity.address).")
+            print("\(title) VM started. NAT adapter \(identity.address).")
             if !recovery {
                 print("For ShellWiz, confirm the guest IP and Screen Sharing inside macOS.")
             }

@@ -31,11 +31,48 @@ struct PortableTests {
               case .install(let source, let destination) = try Command(["install", image.path, vm.path]),
               source.path == image.path, destination.path == vm.path,
               case .check(let check) = try Command(["check", vm.path]), check.path == vm.path,
-              case .boot(let target, false) = try Command(["boot", vm.path]), target.path == vm.path,
-              case .boot(let recovery, true) = try Command(["boot", vm.path, "--recovery"]),
+              case .boot(let target, .standard) = try Command(["boot", vm.path]), target.path == vm.path,
+              case .boot(let tools, .guestTools) = try Command(["boot", vm.path, "--guest-tools"]),
+              tools.path == vm.path,
+              case .boot(let recovery, .recovery) = try Command(["boot", vm.path, "--recovery"]),
               recovery.path == vm.path,
               !files.fileExists(atPath: vm.path) else { throw HostError("Invalid command parsing") }
         print("PASS command parsing and local file validation")
+
+        try reject("multiple boot modes") { _ = try Command(["boot", vm.path, "--guest-tools", "--recovery"]) }
+        try reject("custom share") { _ = try Command(["boot", vm.path, "--guest-tools", root.path]) }
+        let host = root.appendingPathComponent("oswiz-mac")
+        let share = root.appendingPathComponent("OsWiz Tools", isDirectory: true)
+        func validateShare() throws { _ = try guestToolsDirectory(for: host) }
+        try reject("missing tools", validateShare)
+        try files.createDirectory(at: share, withIntermediateDirectories: false,
+                                  attributes: [.posixPermissions: 0o700])
+        for name in ["oswiz-windows", "oswiz-guest-ip", "WindowSample.zip"] {
+            try Data([1]).write(to: share.appendingPathComponent(name))
+        }
+        guard try guestToolsDirectory(for: host).path == share.path else { throw HostError("Wrong share") }
+        let hidden = share.appendingPathComponent(".private")
+        try Data([1]).write(to: hidden)
+        try reject("hidden extra file", validateShare)
+        try files.removeItem(at: hidden)
+        try files.setAttributes([.posixPermissions: 0o777], ofItemAtPath: share.path)
+        try reject("publicly writable share", validateShare)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: share.path)
+        let sample = share.appendingPathComponent("WindowSample.zip")
+        try files.removeItem(at: sample)
+        try reject("incomplete staging", validateShare)
+        try files.linkItem(at: image, to: sample)
+        try reject("hard-linked sample", validateShare)
+        try files.removeItem(at: sample)
+        try files.createSymbolicLink(at: sample, withDestinationURL: image)
+        try reject("symbolic link in share", validateShare)
+        try files.removeItem(at: sample)
+        try Data([1]).write(to: sample)
+        let moved = root.appendingPathComponent("other")
+        try files.moveItem(at: share, to: moved)
+        try files.createSymbolicLink(at: share, withDestinationURL: moved)
+        try reject("linked staging directory", validateShare)
+        print("PASS opt-in guest tools and strict share contents")
 
         let record = Identity(hardware: Data([2]), machine: Data([3]), address: "02:00:00:00:00:01",
                               cpus: 2, memory: 4_294_967_296)

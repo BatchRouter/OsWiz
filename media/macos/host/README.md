@@ -51,6 +51,7 @@ and `vm` variables for the following commands.
 |---|---|
 | Import finished but installation has not started | `bash "$launcher" resume "$vm" "$MAC_SHA"` |
 | Installation finished, including after cancelling BOOT | `bash "$launcher" boot "$vm"` |
+| Copy the [guest tools](#transfer-guest-tools-offline) on a single boot | `bash "$launcher" boot "$vm" --guest-tools` |
 | Complete installation needs [Recovery](#persistence-and-recovery) | `bash "$launcher" boot "$vm" --recovery` |
 
 `resume` verifies the cache before inspection and again after confirmation.
@@ -115,10 +116,12 @@ Finish Setup Assistant and review the terms in the guest. The app supplies
 no automatic responses. It uses [VZMacOSInstaller](https://developer.apple.com/documentation/virtualization/vzmacosinstaller)
 with the specified file and never requests a download of the latest restore
 image. Apple services may require network access during restore or activation.
-The VM uses NAT, a 1600 × 1000 display, USB keyboard and pointer emulation,
+The VM uses NAT, an initial 1600 × 1000 display, USB keyboard and pointer emulation,
 and initially targets four CPUs and 4 GiB RAM within framework and image
-limits. No host folders, microphone, USB passthrough, SSH service or screen
-sharing are configured by this app.
+limits. Resize the native window to request a matching guest resolution on
+supported systems. Host folder sharing is off by default. This app leaves
+microphone, USB passthrough, SSH service and Screen Sharing disabled or
+unchanged.
 
 Use the guest's Apple menu to shut down. Closing the
 [VZVirtualMachineView](https://developer.apple.com/documentation/virtualization/vzvirtualmachineview)
@@ -147,16 +150,44 @@ guest filesystem integrity or the availability of Screen Sharing.
 framework start prints the NAT adapter's MAC address. Wait for the guest
 login screen or Setup Assistant before interacting with the OS.
 
+## Transfer guest tools offline
+
+After Setup Assistant, shut down the guest. With a macOS 14.2+ SDK on
+the Apple silicon host and a macOS 14.2+ guest, run this from the same
+host terminal as setup.
+
+```sh
+bash "$launcher" boot "$vm" --guest-tools
+```
+
+The launcher builds the IP helper, window provider and sample locally.
+The host attaches only a temporary, read-only [VirtioFS share](https://developer.apple.com/documentation/virtualization/vzvirtiofilesystemdeviceconfiguration)
+for this session. Keep the launcher running. The VM title indicates the
+share is enabled. No path argument is accepted. Normal boots, setup and
+Recovery leave the share detached.
+
+1. In **guest Finder**, choose Go → Computer and locate the automatically
+   mounted shared volume. Copy `oswiz-guest-ip`, `oswiz-windows` and
+   `WindowSample.zip` into a fresh private guest folder. Extract the ZIP
+   there to get `WindowSample.app`. Leave the host build files untouched.
+2. Use the IP helper below for the desktop route. For individual test
+   windows, set `bin` to that guest folder and follow the
+   [guest-only provider steps](../windows/README.md#manual-test-on-a-mac-guest).
+   Copying these tools does not launch them, request screen access, open
+   a connection or provide a live transport to Linux.
+3. Shut down the guest. On the next ordinary boot, verify the shared
+   volume is gone and the copied tools remain in the guest. The launcher
+   removes its temporary files on normal exit.
+
 ## Connect the correct guest to ShellWiz
 
 1. In macOS **inside the VM**, finish setup and configure password-protected
    Screen Sharing. On the Mac **host**, prepare the existing SSH login.
    Follow step 5 of the [companion instructions](../README.md#provision-once-on-the-mac).
    Avoid sharing the host's own screen. Do not expose port 5900 publicly.
-2. Use your existing trusted file transfer method to copy just
-   `out/mac-host/oswiz-guest-ip` (or the launcher’s temporary helper path)
-   into the guest. The app provides no file
-   sharing service. Run the following in a guest terminal from the folder
+2. Use the [offline transfer](#transfer-guest-tools-offline) above or your
+   existing trusted transfer method to copy `out/mac-host/oswiz-guest-ip`
+   into the guest. Run the following in a guest terminal from the folder
    containing the helper, replacing the example MAC address with the value
    printed by `boot` or the `mac_address` field from `check`.
 
@@ -232,7 +263,7 @@ valid OS image or starts a VM.
 The launcher tests use an unprivileged account and a private pseudo-terminal
 to exercise actual Bash prompts, cached-media hashing, cancellation, failure
 handling and existing-bundle reuse. They substitute mock platform commands,
-compilation, signing, importer and VM operations. The six cases passed under
+compilation, signing, archiving, importer and VM operations. The seven cases passed under
 Ubuntu 24.04 WSL2. A real Mac launcher run remains unverified.
 
 On Linux without Swift the script still runs the launcher tests and checks
@@ -246,7 +277,8 @@ framework rejection of an invalid IPSW and refusal to boot a partial bundle.
 The portable suite and Linux guard passed under Ubuntu 24.04 x86-64 WSL2
 using Swift 6.0.3 in Swift 5 language mode. The full Mac sources passed
 Swift frontend parsing. The macOS SDK type check, signing, actual restore,
-Recovery startup, guest interface enumeration and desktop connection remain
+Recovery startup, guest share mounting, automatic display resizing,
+guest interface enumeration and desktop connection remain
 unverified. On a Mac, check the guest version using `sw_vers`, confirm
 keyboard and pointer input, verify a second boot fails while the first
 process holds the lock, then shut down and boot again to confirm persistence.
