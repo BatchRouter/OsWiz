@@ -6,7 +6,9 @@ import CoreVideo
 import Darwin
 import ScreenCaptureKit
 
+#if !OSWIZ_APPKIT_TEST
 @main
+#endif
 @MainActor
 struct Capture {
     static func main() async {
@@ -91,8 +93,8 @@ struct Capture {
         return try await SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config)
     }
 
-    private static func encode(_ sample: CMSampleBuffer, id: UInt32, frame: Bounds,
-                               publisher: inout Publisher) throws -> Data? {
+    static func encode(_ sample: CMSampleBuffer, id: UInt32, frame: Bounds,
+                       publisher: inout Publisher) throws -> Data? {
         guard CMSampleBufferIsValid(sample), CMSampleBufferDataIsReady(sample),
               let image = sample.imageBuffer, !CVPixelBufferIsPlanar(image),
               CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_32BGRA,

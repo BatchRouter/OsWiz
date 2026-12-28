@@ -44,6 +44,9 @@ jobs:
           file="$RUNNER_TEMP/synthetic.wzm"
           bash media/macos/windows/test.sh --fixture "$file"
           test "$(shasum -a 256 "$file" | cut -d' ' -f1)" = 22b7a99a8b88fcb0ea13aedd53c3fe894806b1674bc3bf2fec397b6125f77fa3
+      - name: Send two offscreen AppKit views through the production encoder and receiver
+        if: ${{ !cancelled() }}
+        run: bash media/macos/windows/test-appkit.sh
       - name: Check launcher behavior, native Mac tools and host guards
         if: ${{ !cancelled() }}
         run: bash media/macos/host/test.sh
@@ -97,6 +100,22 @@ jobs:
           persist-credentials: false
       - name: Check both VMWiz display modes with synthetic pipes
         run: cargo test --locked --manifest-path native/vmwiz/Cargo.toml
+      - name: Test the standard and lab window providers on isolated Win32 desktops
+        shell: pwsh
+        run: |
+          $source = 'media/windows/surfaces/host.rs'
+          $standard = Join-Path $env:RUNNER_TEMP 'windows-app-tests.exe'
+          $lab = Join-Path $env:RUNNER_TEMP 'lab-app-tests.exe'
+          rustc --edition 2021 -Dwarnings --test $source -o $standard
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $standard --test-threads=1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustc --edition 2021 -Dwarnings --test --cfg oswiz_lab_about $source -o $lab
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $lab --test-threads=1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -m unittest discover -s media/integration -p test_guest_bridge.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Exercise the builder and Windows setup handoff with synthetic files
         shell: pwsh
         run: |

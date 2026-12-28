@@ -1,4 +1,4 @@
-//! Only the two locally named app shortcuts can submit a request to wiz-surfaces.
+//! Two desktop shortcuts and one live-only panel action for wiz-surfaces.
 use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixDatagram;
@@ -7,12 +7,20 @@ use std::process::Command;
 
 const RUNTIME: &str = "/run/wiz";
 const LIVE: &str = "oswiz-launch.sock";
+const LIVE3: &str = "oswiz-launch3.sock";
 const WAKE: &str = "oswiz-wake.sock";
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Provider {
+    Legacy,
+    Wzl3,
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum App {
     Notepad,
     Characters,
+    About,
 }
 
 impl App {
@@ -28,6 +36,7 @@ impl App {
         match self {
             Self::Notepad => "Notepad",
             Self::Characters => "Character Map",
+            Self::About => "About Windows",
         }
     }
 
@@ -36,18 +45,30 @@ impl App {
     }
 
     fn send_to(self, folder: &Path) -> io::Result<()> {
-        self.send_to_named(folder, LIVE)
+        let channel = connect(folder, LIVE3).or_else(|error| {
+            if self == Self::About {
+                Err(error)
+            } else {
+                connect(folder, LIVE)
+            }
+        })?;
+        self.send(channel)
     }
 
-    fn send_to_named(self, folder: &Path, name: &str) -> io::Result<()> {
-        let socket = endpoint(folder, name)?;
-        let channel = UnixDatagram::unbound()?;
-        channel.set_nonblocking(true)?;
+    fn wake(self, folder: &Path) -> io::Result<()> {
+        if self == Self::About {
+            return Err(io::Error::other("About Windows requires a live connection"));
+        }
+        self.send(connect(folder, WAKE)?)
+    }
+
+    fn send(self, channel: UnixDatagram) -> io::Result<()> {
         let code = match self {
             Self::Notepad => b"1",
             Self::Characters => b"2",
+            Self::About => b"3",
         };
-        channel.send_to(code, socket)?;
+        channel.send(code)?;
         Ok(())
     }
 }
@@ -68,8 +89,25 @@ fn endpoint(folder: &Path, name: &str) -> io::Result<PathBuf> {
     }
 }
 
-pub fn available() -> bool {
-    endpoint(Path::new(RUNTIME), LIVE).is_ok()
+// A stale socket file can survive a crash. Connect without sending a probe.
+fn connect(folder: &Path, name: &str) -> io::Result<UnixDatagram> {
+    let path = endpoint(folder, name)?;
+    let channel = UnixDatagram::unbound()?;
+    channel.set_nonblocking(true)?;
+    channel.connect(path)?;
+    Ok(channel)
+}
+
+fn provider_in(folder: &Path) -> Option<Provider> {
+    if connect(folder, LIVE3).is_ok() {
+        Some(Provider::Wzl3)
+    } else {
+        connect(folder, LIVE).ok().map(|_| Provider::Legacy)
+    }
+}
+
+pub fn provider() -> Option<Provider> {
+    provider_in(Path::new(RUNTIME))
 }
 
 // ShellWiz search and the panel share a single pending app. A separate
@@ -135,7 +173,7 @@ pub fn shortcut() -> Option<i32> {
     else {
         return Some(2);
     };
-    if app.open().is_ok() || app.send_to_named(Path::new(RUNTIME), WAKE).is_ok() {
+    if app.open().is_ok() || app.wake(Path::new(RUNTIME)).is_ok() {
         return Some(0);
     }
     let _ = Command::new("/usr/bin/xmessage")
@@ -157,7 +195,16 @@ mod tests {
     fn only_installed_aliases() {
         assert_eq!(App::parse("notepad"), Some(App::Notepad));
         assert_eq!(App::parse("charmap"), Some(App::Characters));
-        for other in ["", "notepad.exe", "C:\\notepad", "notepad file", "cmd"] {
+        for other in [
+            "",
+            "notepad.exe",
+            "C:\\notepad",
+            "notepad file",
+            "cmd",
+            "about",
+            "winver",
+            "3",
+        ] {
             assert_eq!(App::parse(other), None);
         }
     }
@@ -177,8 +224,10 @@ mod tests {
             peer.send_to(bytes, folder.join(WAKE)).unwrap();
         }
         assert_eq!(wake.pending(), None);
-        App::Notepad.send_to_named(&folder, WAKE).unwrap();
-        App::Characters.send_to_named(&folder, WAKE).unwrap();
+        assert_eq!(provider_in(&folder), None);
+        assert!(App::About.wake(&folder).is_err());
+        App::Notepad.wake(&folder).unwrap();
+        App::Characters.wake(&folder).unwrap();
         assert_eq!(wake.pending(), Some(App::Characters));
         assert_eq!(wake.pending(), None);
         drop(wake);
@@ -195,6 +244,8 @@ mod tests {
         let sock = UnixDatagram::bind(&path).unwrap();
         sock.set_nonblocking(true).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(provider_in(&folder), Some(Provider::Legacy));
+        assert!(App::About.send_to(&folder).is_err());
         for (app, code) in [(App::Notepad, b'1'), (App::Characters, b'2')] {
             app.send_to(&folder).unwrap();
             let mut buf = [0; 8];
@@ -211,6 +262,46 @@ mod tests {
         drop(sock);
         fs::remove_file(path).unwrap();
         fs::remove_file(target).unwrap();
+        fs::remove_dir(folder).unwrap();
+    }
+
+    #[test]
+    fn about_requires_a_live_private_wzl3_socket() {
+        let folder = std::env::temp_dir().join(format!("oswiz-launch3-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = folder.join(LIVE3);
+        let sock = UnixDatagram::bind(&path).unwrap();
+        sock.set_nonblocking(true).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o660)).unwrap();
+        assert_eq!(provider_in(&folder), None);
+        assert!(App::About.send_to(&folder).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(provider_in(&folder), Some(Provider::Wzl3));
+        for (app, code) in [
+            (App::Notepad, b'1'),
+            (App::Characters, b'2'),
+            (App::About, b'3'),
+        ] {
+            app.send_to(&folder).unwrap();
+            let mut buf = [0; 8];
+            assert_eq!(sock.recv(&mut buf).unwrap(), 1);
+            assert_eq!(buf[0], code);
+        }
+        drop(sock);
+        assert_eq!(provider_in(&folder), None);
+        let legacy = UnixDatagram::bind(folder.join(LIVE)).unwrap();
+        fs::set_permissions(folder.join(LIVE), fs::Permissions::from_mode(0o600)).unwrap();
+        legacy.set_nonblocking(true).unwrap();
+        assert_eq!(provider_in(&folder), Some(Provider::Legacy));
+        assert!(App::About.send_to(&folder).is_err());
+        App::Characters.send_to(&folder).unwrap();
+        let mut buf = [0; 8];
+        assert_eq!(legacy.recv(&mut buf).unwrap(), 1);
+        assert_eq!(buf[0], b'2');
+        drop(legacy);
+        fs::remove_file(folder.join(LIVE)).unwrap();
+        fs::remove_file(path).unwrap();
         fs::remove_dir(folder).unwrap();
     }
 }

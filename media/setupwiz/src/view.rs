@@ -341,7 +341,9 @@ impl Setup {
         let running = self.runner.is_some();
         let idle = self.on_demand && self.linked.is_some();
         let live = running && self.texture.is_some();
-        let linked = running && launcher::available();
+        let provider = (running && !idle).then(launcher::provider).flatten();
+        let linked = provider.is_some();
+        let about = provider == Some(launcher::Provider::Wzl3);
         if linked {
             self.wake = None;
         }
@@ -442,6 +444,8 @@ impl Setup {
                     ("Windows is off", "Open an app here or in ShellWiz search to start the offline preview.")
                 } else if !running {
                     ("Session ended", self.status.as_str())
+                } else if about {
+                    ("Connected to Windows", "Open an app here. ShellWiz search also offers Notepad and Character Map.")
                 } else if linked {
                     ("Connected to Windows", "Open an app here or find it in ShellWiz search.")
                 } else if self.on_demand && self.preparing {
@@ -464,7 +468,11 @@ impl Setup {
                     for (app, icon, desc) in [
                         (launcher::App::Notepad, Icon::Document, "Temporary text document"),
                         (launcher::App::Characters, Icon::Text, "Browse characters by font"),
+                        (launcher::App::About, Icon::Info, "Windows version and build · View only"),
                     ] {
+                        if app == launcher::App::About && !about {
+                            continue;
+                        }
                         let pending = self.queued == Some(app);
                         let enabled = idle || linked || (running && self.preview);
                         let label = if pending { "Cancel" } else if idle && self.preparing { "Set up and open" } else if idle || linked { "Open" } else { "Open when ready" };

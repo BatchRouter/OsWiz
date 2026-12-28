@@ -172,31 +172,37 @@ def check_launch(binary, path, d, decorated):
     ox, oy = (176, 52) if decorated else (0, 0)  # 8px centered in a 360px window
     root = function("XDefaultRootWindow", U, P)(d)
     address = path.parent / "oswiz-launch.sock"
+    lab_address = path.parent / "oswiz-launch3.sock"
     greeting = HEADER.pack(b"WZL1", 0, 3, 0, 0)
+    lab = HEADER.pack(b"WZL3", 0, 7, 1, 0)
     failed = HEADER.pack(b"WZA1", 1, 0, 0, 0x404)
     for bad in (HEADER.pack(b"WZL1", 0, 1, 0, 0), HEADER.pack(b"WZL1", 1, 3, 0, 0),
                 HEADER.pack(b"WZL2", 0, 3, 0, 0), HEADER.pack(b"WZL2", 0, 3, 1, 1),
                 HEADER.pack(b"WZL2", 0, 3, 2, 0), HEADER.pack(b"WZL1", 0, 3, 1, 0),
-                greeting + greeting, greeting + failed):
+                HEADER.pack(b"WZL3", 0, 3, 1, 0), HEADER.pack(b"WZL3", 1, 7, 1, 0),
+                HEADER.pack(b"WZL3", 0, 7, 0, 0), HEADER.pack(b"WZL3", 0, 7, 1, 1),
+                HEADER.pack(b"WZL2", 0, 7, 1, 0), HEADER.pack(b"WZL4", 0, 7, 1, 0),
+                greeting + greeting, greeting + failed, lab + lab, lab + greeting, greeting + lab):
         with viewer(binary, path) as (proc, link):
             link.sendall(bad)
             assert proc.wait(5) == 1
-            assert not address.exists()
+            assert not address.exists() and not lab_address.exists()
     # Fail closed on a shared directory or occupied launcher path.
-    path.parent.chmod(0o750)
-    try:
+    for hello, endpoint in ((greeting, address), (lab, lab_address)):
+        path.parent.chmod(0o750)
+        try:
+            with viewer(binary, path) as (proc, link):
+                link.sendall(hello)
+                assert proc.wait(5) == 1
+                assert not endpoint.exists()
+        finally:
+            path.parent.chmod(0o700)
+        endpoint.write_bytes(b"occupied")
         with viewer(binary, path) as (proc, link):
-            link.sendall(greeting)
+            link.sendall(hello)
             assert proc.wait(5) == 1
-            assert not address.exists()
-    finally:
-        path.parent.chmod(0o700)
-    address.write_bytes(b"occupied")
-    with viewer(binary, path) as (proc, link):
-        link.sendall(greeting)
-        assert proc.wait(5) == 1
-        assert address.read_bytes() == b"occupied"
-    address.unlink()
+            assert endpoint.read_bytes() == b"occupied"
+        endpoint.unlink()
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
         sender.settimeout(5)
@@ -279,10 +285,12 @@ def check_launch(binary, path, d, decorated):
                 assert not address.exists()
 
 
-def check_resize(binary, path, d, decorated):
+def check_resize(binary, path, d, decorated, *, about=False):
     root = function("XDefaultRootWindow", U, P)(d)
     move_resize = function("XMoveResizeWindow", I, P, U, I, I, c.c_uint, c.c_uint)
-    address = path.parent / "oswiz-launch.sock"
+    legacy = path.parent / "oswiz-launch.sock"
+    lab = path.parent / "oswiz-launch3.sock"
+    address = lab if about else legacy
     bar = 52 if decorated else 0
     small = 360 if decorated else 320
     margin = (small - 320) // 2
@@ -299,7 +307,7 @@ def check_resize(binary, path, d, decorated):
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
             sender.sendto(str(choice).encode(), str(address))
         assert link.recv(8, socket.MSG_WAITALL) == EVENT.pack(1, 4, choice, 0)
-        # Deliberately use the same title for both choices. Capability follows
+        # Deliberately use the same title for all choices. Capability follows
         # the launch request, even when a closed editor's slot is reused.
         link.sendall(HEADER.pack(b"WZA1", 1, 320, 176, 0x104) + b"Test".ljust(48, b"\0") + paper)
         frame(80 + margin, 80, 320, 176)
@@ -317,10 +325,25 @@ def check_resize(binary, path, d, decorated):
         link.sendall(HEADER.pack(b"WZA1", 1, 0, 0, 0x304))
         report(proc, "KWL_SURFACE_CLOSED id=1")
 
-    greeting = HEADER.pack(b"WZL2", 0, 3, 1, 0)
+    greeting = HEADER.pack(b"WZL3", 0, 7, 1, 0) if about else HEADER.pack(b"WZL2", 0, 3, 1, 0)
     with viewer(binary, path) as (proc, link):
         link.sendall(greeting)
         report(proc, "KWL_LAUNCHER_READY")
+        assert not (legacy if about else lab).exists()
+        info = address.lstat()
+        assert stat.S_ISSOCK(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
+            for bad in (b"", b"0", b"4", b"3\0", b"3 /path", b"\x03", b"33" if about else b"3"):
+                sender.sendto(bad, str(address))
+        assert not select.select([link], [], [], 0.1)[0]
+        if about:
+            window = open_app(3)
+            event(d, root, window, link, 1, 1, ignored=True)
+            event(d, root, window, link, 1, 2, (margin, bar), ignored=True)
+            configure(640, 352)
+            frame(0, 0, 640 if decorated else 320, 352 if decorated else 176)
+            event(d, root, window, link, 1, 2, (0, bar), ignored=True)
+            close_app()
         window = open_app(1)
         configure(1152, 620)
         frame(0, 0, 320, 176)
@@ -369,6 +392,11 @@ def check_resize(binary, path, d, decorated):
         close_app()
         link.shutdown(socket.SHUT_WR)
         assert proc.wait(5) == 1
+        assert not address.exists()
+
+    if about:
+        print("Verified WZL3 private socket, read-only About, local move, close and editor reuse.")
+        return
 
     for bad in ((1, 640, 351, 0x504), (2, 640, 352, 0x504), (1, 640, 352, 0x604),
                 (1, 320, 176, 0x204), (1, 1153, 640, 0x504)):
@@ -561,6 +589,7 @@ def check(binary, path, d, decorated):
             assert b"KWL_SURFACE_ERROR" in proc.stderr.read()
     check_launch(binary, path, d, decorated)
     check_resize(binary, path, d, decorated)
+    check_resize(binary, path, d, decorated, about=True)
     if decorated:
         check_header(binary, path, d, root)
     print("Verified WZF1, WZN1, WZA1 and WZL1 through four windows, patches, input, close order and invalid streams.")

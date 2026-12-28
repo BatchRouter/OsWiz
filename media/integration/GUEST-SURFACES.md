@@ -139,14 +139,14 @@ cannot run the WZL2 launcher. The updated desktop still accepts WZL1 CDs.
 
 - Windows sends exactly one little-endian `<4sHHHH>` announcement
   `(WZL2, 0, 3, 1, 0)` or, on older CDs, `(WZL1, 0, 3, 0, 0)`. The mask
-  3 enables both aliases. Resize mask 1 permits only Notepad to resize.
+  3 enables both standard aliases. Resize mask 1 permits only Notepad to resize.
   WZL1 windows have fixed pixel dimensions. No windows are open yet.
 - Linux opens a free slot with `<HHHH>` containing slot ID 1–4, kind 4,
   alias 1 for Notepad or 2 for Character Map, and zero. The request
   carries no path, command line or file data.
 - Windows replies with WZA1 and the requested ID. Flags `0x104` introduce
   the bounded dimensions, 48-byte label and full BGRX image described
-  above. All launches are limited to 960 × 640. WZL2 Notepad starts at
+  above. All launches are limited to 960 × 640. WZL2 and WZL3 Notepad start at
   exactly 320 × 176. Flags `0x404` with zero dimensions and no payload indicate a
   failed launch. The slot stays free and other windows are unaffected.
 - Only one request may be outstanding. Live slots use the same key,
@@ -156,7 +156,32 @@ cannot run the WZL2 launcher. The updated desktop still accepts WZL1 CDs.
   The channel stays open until disconnect. Shut down Windows through
   the installed guest controls.
 
-### WZL2 editor resize
+### Optional WZL3 About Windows lab
+
+Use this variant only in disposable synthetic Windows guests. Build a
+separate copy of the Windows provider with the lab flag on Windows x64.
+
+```powershell
+rustc --edition 2021 -Dwarnings --cfg oswiz_lab_about media/windows/surfaces/host.rs -o "$env:TEMP\oswiz-controls-about.exe"
+```
+
+Stage that provider with its own verified hash and use the matching
+bridge and viewer. The normal provider build keeps WZL2. The lab launcher
+must announce exactly `(WZL3, 0, 7, 1, 0)` in the same `<4sHHHH>` format.
+Mask 7 adds alias 3 for guest-pinned About Windows. The viewer tracks
+permissions by requested alias, independent of the window title. About
+can be moved and closed locally. Only close is forwarded after launch.
+Keys, client clicks and local size changes send no requests to Windows.
+The same four slots remain reusable across all three aliases.
+
+The viewer binds exactly one mode-0600 Unix datagram socket in the
+current user's private mode-0700 `$XDG_RUNTIME_DIR`. WZL1 and WZL2 use
+`oswiz-launch.sock` and accept only a single ASCII byte `1` or `2`.
+WZL3 uses `oswiz-launch3.sock` and accepts `1`, `2` or `3`. Extra bytes,
+including a newline, invalidate the datagram. An occupied socket path
+blocks startup. There is no fallback to another launch socket.
+
+### WZL2 and WZL3 editor resize
 
 Only a live Notepad slot accepts `<HHHH>` containing ID, 5, width and
 height. Width must be 320–1152 and height 176–640, inclusive. For example,
@@ -185,7 +210,7 @@ Notepad window and its visible, initially empty EDIT child. It sends
 bounded WM_CHAR messages and prints that client after each key. It kills
 only the temporary process when the stream ends. Menus, arbitrary windows,
 non-ASCII input, pointer selection and persistence are unsupported. Only
-the WZL2 launcher supports editor resizing.
+the WZL2 and WZL3 launchers support editor resizing.
 
 `WZN1` uses the same fixed-size frames and eight-byte event format as
 [WZF1](CONTROLS.md) with ID 1 only. A 320 × 176 BGRX frame opens the

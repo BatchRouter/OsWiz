@@ -1,5 +1,6 @@
 """Build a diskless KernelWiz-to-Linux handoff CD from a pinned ShellWiz base."""
 import argparse
+import gzip
 import hashlib
 import io
 import json
@@ -34,7 +35,23 @@ def static_relay(data):
     return 1 in types and 3 not in types  # PT_LOAD, no PT_INTERP
 
 
-def payload(source, ports, session):
+def application_files(folder):
+    """Only add a locally built panel, surfaces viewer and matching header library."""
+    for path, limit, mode in (("bin/setupwiz", 64, 0o755), ("bin/wiz-surfaces", 4, 0o755),
+                              ("lib/libwiz_header.so", 48, 0o644)):
+        file = folder / Path(path).name
+        info = file.lstat()
+        if not stat.S_ISREG(info.st_mode) or not 64 <= info.st_size <= limit << 20:
+            raise ValueError(f"Expected a bounded Linux build of {file.name}")
+        with file.open("rb") as stream:
+            data = stream.read((limit << 20) + 1)
+        if (len(data) != info.st_size or data[:7] != b"\x7fELF\x02\x01\x01"
+                or struct.unpack_from("<HH", data, 16) not in ((2, 62), (3, 62))):
+            raise ValueError(f"Expected a Linux x86-64 ELF file for {file.name}")
+        yield "usr/local/" + path, data, stat.S_IFREG | mode
+
+
+def payload(source, ports, session, *, app_overlay=None):
     if len(source) < 16 or len(source) > 320 << 20 or source[:8] != b"OSWIZL2\x04":
         raise ValueError("Expected the standalone nested Linux desktop payload")
     n, r = struct.unpack_from("<II", source, 8)
@@ -50,14 +67,20 @@ def payload(source, ports, session):
     overlay = Archive(target)
     overlay.add("session", session, mode=stat.S_IFREG | 0o755)
     overlay.add("usr/local/bin/wiz-ports", ports, mode=stat.S_IFREG | 0o755)
+    if app_overlay is not None:
+        for path, data, mode in application_files(app_overlay):
+            overlay.add(path, data, mode=mode)
     overlay.add("TRAILER!!!", mode=0)
-    extra = b"\0" * padding + target.getvalue()
+    extra = target.getvalue()
+    if app_overlay is not None:
+        extra = gzip.compress(extra, compresslevel=3, mtime=0)
+    extra = b"\0" * padding + extra
     if len(source) + len(extra) > 320 << 20:
         raise ValueError("Handoff payload too large")
     return source[:7] + struct.pack("<BII", 8, n, r + len(extra)) + source[16:] + extra
 
 
-def assemble(base, digest, kernel, ports, target):
+def assemble(base, digest, kernel, ports, target, *, app_overlay=None):
     import pycdlib
     from pycdlib.pycdlibexception import PyCdlibException
     if not kernel.startswith(struct.pack("<II", 0x1badb002, 0x10003)) or b"KW_HANDOFF_LINUX" not in kernel:
@@ -70,7 +93,8 @@ def assemble(base, digest, kernel, ports, target):
                 meta.get(k) is not None for k in ("windows", "macos", "desktop_mode")):
             raise ValueError("Use a pinned standalone ShellWiz ISO without guest media")
         script = (ROOT / "media/desktop/session").read_bytes().replace(b"\r\n", b"\n")
-        guest = payload(original.read(original.section(GUEST)[0], 320 << 20), ports, script)
+        guest = payload(original.read(original.section(GUEST)[0], 320 << 20), ports, script,
+                        app_overlay=app_overlay)
         meta["desktop_mode"] = MODE
         files = {KERNEL: kernel, GUEST: guest}
         for name, data in files.items():
@@ -117,5 +141,8 @@ if __name__ == "__main__":
     parser.add_argument("kernelwiz", type=Path)
     parser.add_argument("ports", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--app-overlay", type=Path, metavar="BUILD_DIR",
+                        help="Include trusted local builds of setupwiz, wiz-surfaces and libwiz_header.so")
     args = parser.parse_args()
-    print(assemble(args.base, args.sha256.lower(), args.kernelwiz.read_bytes(), args.ports.read_bytes(), args.output))
+    print(assemble(args.base, args.sha256.lower(), args.kernelwiz.read_bytes(), args.ports.read_bytes(),
+                   args.output, app_overlay=args.app_overlay))

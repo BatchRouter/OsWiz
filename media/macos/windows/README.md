@@ -35,8 +35,26 @@ Swift 6.0.3 Linux tests passed in WSL2. The viewer also replayed the Swift
 fixture on Xvfb. The macOS sources passed Swift frontend parsing for
 arm64 and x86-64 macOS 14.2. The [guest bridge test](../../integration/macwindows/BRIDGE.md)
 also replayed all seven synthetic records in a diskless KernelWiz VM running
-ShellWiz. SDK compilation, permission handling and actual Mac window
-pixels remain unverified.
+ShellWiz. The hosted Apple silicon build also compiles and signs the
+provider. Screen Recording permission, ScreenCaptureKit selection and
+capture from another running app still require a real guest test.
+
+## Test native AppKit drawing and the window connection
+
+On macOS 14.2 or newer with the matching SDK and a graphical session,
+run `bash media/macos/windows/test-appkit.sh` as a regular user. The
+Mac hosted check runs the same command. It builds a separate test
+executable with the two WindowSample panels kept offscreen.
+
+The test [draws each view](https://developer.apple.com/documentation/appkit/nsview/cachedisplay(in:to:))
+into a bitmap, prepares BGRA Core Media samples and passes them through
+the provider's buffer checks and WZM1 encoder. It accepts a button
+request once, presses its own counter, checks the other window's counter,
+closes the first panel, resizes the second and closes it. The Python
+receiver checks all six records and verifies that the redraw changed pixels.
+No screenshots or recordings are saved. The test never lists windows,
+calls ScreenCaptureKit or sends system input. Run the manual test below
+to cover permission prompts, live capture and Accessibility targeting.
 
 ## Manual test on a Mac guest
 

@@ -24,13 +24,20 @@ app entries for Notepad and Character Map use the same local Rust sender.
 Each action requests one new window. Close a window to free one of the
 four slots. Test documents are temporary.
 
+With a connected WZL3 guest, the panel adds **About Windows**. Choose
+**Open** to view the Windows version and build. This view-only entry has
+no ShellWiz shortcut and cannot be queued. It disappears on disconnect.
+Older guests and sessions still starting show only Notepad and Character Map.
+
 The Linux session registers both shortcuts before ShellWiz starts, only
 when the independent app port is present. The viewer binds a private
 datagram socket after the guest advertises the launcher. Each shortcut
 calls `setupwiz --open notepad` or `setupwiz --open charmap`, which sends
 one byte and exits without opening a second setup control connection.
-Only the existing provider on the Windows side can start the two pinned
-executables. See [the launch protocol](../integration/GUEST-SURFACES.md).
+The sender uses `/run/wiz/oswiz-launch3.sock` for WZL3 and
+`/run/wiz/oswiz-launch.sock` for older launchers. Both accept `1` for
+Notepad and `2` for Character Map. Only the live WZL3 socket receives
+`3` for About Windows. See [the launch protocol](../integration/GUEST-SURFACES.md).
 
 ## Build the guest UI
 

@@ -204,6 +204,42 @@ class ResizeTests(unittest.TestCase):
         reply = app_header(1, width, height, 5, 4) + b"\x01\x02\x03\xff" * (width * height)
         self.roundtrip(linux, windows, (1, 5, width, height), reply)
 
+    def test_lab_utility_close_then_reuse_as_editor(self):
+        with launcher(wire.LAB_HELLO) as (linux, windows, result):
+            self.roundtrip(linux, windows, (1, 4, 3, 0), app_header(1, 0, 0, 4, 4))
+            self.launch(linux, windows, 1, 3)
+            self.launch(linux, windows, 2, 2)
+            self.roundtrip(linux, windows, (2, 2, 4, 6), app_header(2, 320, 176, 2, 4) + bytes(8))
+            self.roundtrip(linux, windows, (1, 3, 0, 0), app_header(1, 0, 0, 3, 4))
+            self.launch(linux, windows)
+            self.resize(linux, windows, 480, 281)
+            self.roundtrip(linux, windows, (1, 1, 65, 0), app_header(1, 480, 281, 2, 4) + bytes(8))
+            linux.shutdown(socket.SHUT_WR)
+            result.result(5)
+
+    def test_utility_requires_lab_provider_and_never_takes_input(self):
+        for hello in (wire.LAUNCH_HELLO, wire.RESIZE_HELLO):
+            with launcher(hello) as (linux, windows, result):
+                linux.sendall(wire.EVENT.pack(1, 4, 3, 0))
+                with self.assertRaises(ValueError):
+                    result.result(5)
+                self.assertEqual(windows.recv(1), b"")
+        for event in ((1, 65, 0), (2, 1, 1), (3, 0, 1), (5, 500, 300)):
+            with self.subTest(event), launcher(wire.LAB_HELLO) as (linux, windows, result):
+                self.launch(linux, windows, 4, 3)
+                linux.sendall(wire.EVENT.pack(4, *event))
+                with self.assertRaises(ValueError):
+                    result.result(5)
+                self.assertEqual(windows.recv(1), b"")
+
+    def test_lab_announcement_rejects_mismatched_capabilities(self):
+        for fields in ((0, 3, 1, 0), (0, 7, 0, 0), (0, 7, 3, 0), (0, 15, 1, 0), (0, 7, 1, 1)):
+            with self.subTest(fields), pair() as (linux, windows, result):
+                windows.sendall(wire.HEADER.pack(b"WZL3", *fields))
+                with self.assertRaises(ValueError):
+                    result.result(5)
+                self.assertEqual(linux.recv(1), b"")
+
     def test_maximize_refuse_restore_and_other_editor(self):
         with launcher(self.hello) as (linux, windows, result):
             self.launch(linux, windows)

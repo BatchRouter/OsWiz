@@ -1,4 +1,4 @@
-//! Fixed WZA1 selections and opt-in WZL2 launcher slots.
+//! Fixed WZA1 selections and opt-in WZL2 or lab WZL3 launcher slots.
 //! There is no remote application name, command, file or window handle.
 use super::*;
 
@@ -144,6 +144,7 @@ struct Slot<T> {
     client: T,
     size: Size,
     resizable: bool,
+    read_only: bool,
     title: [u8; 48],
     pixels: Vec<u8>,
 }
@@ -170,6 +171,7 @@ impl<T> Slot<T> {
             size,
             title,
             resizable: false,
+            read_only: false,
             pixels,
         })
     }
@@ -205,7 +207,7 @@ fn update<T>(
         }
         _ => return Err(bad()),
     };
-    let pixels = render(&mut current.client, Some(event))?;
+    let pixels = render(&mut current.client, (!current.read_only).then_some(event))?;
     if pixels.len() != size.bytes() {
         return Err(bad());
     }
@@ -224,8 +226,9 @@ pub(super) fn launcher<T>(
 ) -> io::Result<()> {
     const COUNT: u16 = 4;
     let mut active: [Option<Slot<T>>; COUNT as usize] = [const { None }; COUNT as usize];
-    output.write_all(b"WZL2")?;
-    words(&mut output, [0, 3, 1, 0])?;
+    const LAB: bool = cfg!(oswiz_lab_about);
+    output.write_all(if LAB { b"WZL3" } else { b"WZL2" })?;
+    words(&mut output, [0, if LAB { 7 } else { 3 }, 1, 0])?;
     output.flush()?;
     loop {
         let mut packet = [0; 8];
@@ -260,7 +263,8 @@ pub(super) fn launcher<T>(
             update(slot, &mut output, id, COUNT, [op, a, b], &mut render)?;
             continue;
         }
-        if slot.is_some() || !matches!(a, 1 | 2) || b != 0 {
+        let about = LAB && a == 3;
+        if slot.is_some() || !(matches!(a, 1 | 2) || about) || b != 0 {
             return Err(bad());
         }
         // Prepare the entire first frame before writing any bytes. Transport
@@ -270,6 +274,7 @@ pub(super) fn launcher<T>(
         {
             Ok(mut app) => {
                 app.resizable = a == 1;
+                app.read_only = about;
                 app.keyframe(&mut output, id, COUNT)?;
                 *slot = Some(app);
             }
@@ -427,7 +432,10 @@ mod sized_tests {
 mod launcher_tests {
     use super::*;
 
+    #[cfg(not(oswiz_lab_about))]
     const READY: &[u8] = b"WZL2\0\0\x03\0\x01\0\0\0";
+    #[cfg(oswiz_lab_about)]
+    const READY: &[u8] = b"WZL3\0\0\x07\0\x01\0\0\0";
 
     fn packets(events: &[[u16; 4]]) -> Vec<u8> {
         events
@@ -435,6 +443,38 @@ mod launcher_tests {
             .flatten()
             .flat_map(|x| x.to_le_bytes())
             .collect()
+    }
+
+    #[test]
+    #[cfg(oswiz_lab_about)]
+    fn about_is_view_only_in_every_slot_and_close_restores_input_on_reuse() {
+        let mut events = Vec::new();
+        for id in 1..=4 {
+            events.extend([[id, 4, 3, 0], [id, 1, 65, 0], [id, 2, 0, 0]]);
+        }
+        for id in 1..=4 {
+            events.extend([[id, 3, 0, 0], [id, 4, 2, 0], [id, 2, 0, 0]]);
+        }
+        let mut calls = Vec::new();
+        let mut out = Vec::new();
+        launcher(
+            packets(&events).as_slice(),
+            &mut out,
+            |id, alias| Ok(("A".into(), Size::checked(1, 1)?, (id, alias))),
+            |client, event| {
+                calls.push((*client, event));
+                Ok(vec![0; 4])
+            },
+            |_, _| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(&out[..12], READY);
+        assert_eq!(calls.len(), 20);
+        for (i, id) in (1..=4).enumerate() {
+            assert_eq!(calls[3 * i..3 * i + 3], [((id, 3), None); 3]);
+            assert_eq!(calls[12 + 2 * i], ((id, 2), None));
+            assert_eq!(calls[13 + 2 * i], ((id, 2), Some(Input::Click(0, 0))));
+        }
     }
 
     #[test]
@@ -491,7 +531,7 @@ mod launcher_tests {
 
     #[test]
     fn invalid_resize_never_sends_a_success_or_false_rollback() {
-        for alias in [1, 2] {
+        for alias in 1..=if cfg!(oswiz_lab_about) { 3 } else { 2 } {
             for malformed in [true, false] {
                 let input = packets(&[[1, 4, alias, 0], [1, 5, 600, 300]]);
                 let mut out = Vec::new();
@@ -619,7 +659,10 @@ mod launcher_tests {
             [0, 4, 1, 0],
             [5, 4, 1, 0],
             [2, 4, 0, 0],
+            #[cfg(not(oswiz_lab_about))]
             [2, 4, 3, 0],
+            [2, 4, 4, 0],
+            [2, 4, 3, 1],
             [2, 4, 1, 1],
             [1, 4, 2, 0],
             [2, 1, 65, 0],

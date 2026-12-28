@@ -1,4 +1,4 @@
-"""Relay WZF1, WZN1, WZA1, WZL1 or WZL2 between private QEMU sockets on Linux."""
+"""Relay WZF1, WZN1, WZA1 or WZL1–3 between private QEMU sockets."""
 import argparse
 from contextlib import ExitStack
 from pathlib import Path
@@ -16,6 +16,7 @@ WIDTH, HEIGHT = 320, 176
 LAUNCH_SLOTS = 4
 LAUNCH_HELLO = HEADER.pack(b"WZL1", 0, 3, 0, 0)
 RESIZE_HELLO = HEADER.pack(b"WZL2", 0, 3, 1, 0)
+LAB_HELLO = HEADER.pack(b"WZL3", 0, 7, 1, 0)
 
 
 def exact(peer, size, *, allow_eof=False):
@@ -108,12 +109,14 @@ def exchange(linux, windows):
     # bytes from the Linux guest reach Windows before the initial window set.
     header = exact(windows, HEADER.size)
     magic = bytes(header[:4])
-    launcher = magic in (b"WZL1", b"WZL2")
+    launcher = magic in (b"WZL1", b"WZL2", b"WZL3")
     resizable = set()
+    view_only = set()
     apps = launcher or magic == b"WZA1"
     if launcher:
-        if header not in (LAUNCH_HELLO, RESIZE_HELLO):
+        if header not in (LAUNCH_HELLO, RESIZE_HELLO, LAB_HELLO):
             raise ValueError(f"Invalid {magic.decode()} launcher announcement")
+        aliases = (1, 2, 3) if header == LAB_HELLO else (1, 2)
         linux.sendall(header)
         live = {}
     elif apps:
@@ -139,10 +142,12 @@ def exchange(linux, windows):
                 return
             ident, op, a, b = EVENT.unpack(event)
             if launcher and op == 4:
-                if not 1 <= ident <= count or ident in live or a not in (1, 2) or b:
+                if not 1 <= ident <= count or ident in live or a not in aliases or b:
                     raise ValueError(f"Invalid {magic.decode()} launch request")
             elif ident not in live:
                 raise ValueError("Unknown or closed window")
+            elif ident in view_only and op != 3:
+                raise ValueError("Read-only Windows utility")
             elif not (
                 ((apps or ident == 1) and op == 1 and (a in (8, 13) or 32 <= a <= 126) and b == 0)
                 or ((apps or ident == 2) and op == 2 and a < live[ident][0] and b < live[ident][1])
@@ -159,10 +164,12 @@ def exchange(linux, windows):
                 if HEADER.unpack(header) == (b"WZA1", ident, 0, 0, 0x400 | count):
                     linux.sendall(header)
                 else:
-                    editor = magic == b"WZL2" and a == 1
+                    editor = magic in (b"WZL2", b"WZL3") and a == 1
                     live[ident] = keyframe(windows, linux, header, ident, count, editor=editor)
                     if editor:
                         resizable.add(ident)
+                    if a == 3:
+                        view_only.add(ident)
             elif op == 5:
                 live[ident] = resize_reply(windows, linux, ident, live[ident], (a, b))
             elif apps:
@@ -171,6 +178,7 @@ def exchange(linux, windows):
                 frame(windows, linux, ident, op == 3, magic)
             if op == 3:
                 resizable.discard(ident)
+                view_only.discard(ident)
                 del live[ident]
         # Never wait for EOF from a persistent chardev. Reject an already
         # buffered payload on the last close, while allowing a clean EOF.

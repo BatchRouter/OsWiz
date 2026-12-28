@@ -1,6 +1,8 @@
 """Exercise the handoff initramfs overlay with synthetic bytes only."""
 import gzip
+from pathlib import Path
 import struct
+import tempfile
 import unittest
 
 import direct
@@ -38,6 +40,24 @@ class HandoffTest(unittest.TestCase):
             self.assertEqual(initrd[pos:pos+len(body)], body)
             pos = (pos + len(body) + 3) & ~3
         self.assertEqual(pos, size)
+
+    def test_optional_panel_requires_the_complete_fixed_file_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for path in ("setupwiz", "wiz-surfaces", "libwiz_header.so"):
+                with self.assertRaises(FileNotFoundError):
+                    direct.payload(self.source, self.binary, self.session, app_overlay=folder)
+                (folder / path).write_bytes(self.binary)
+            (folder / "ignored").write_bytes(b"not in the image")
+            output = direct.payload(self.source, self.binary, self.session, app_overlay=folder)
+            pos = len(self.source) + (-len(self.archive) % 4)
+            overlay = gzip.decompress(output[pos:])
+            for path in (b"bin/setupwiz", b"bin/wiz-surfaces", b"lib/libwiz_header.so"):
+                self.assertIn(b"usr/local/" + path + b"\0", overlay)
+            self.assertNotIn(b"not in the image", overlay)
+            (folder / "setupwiz").write_bytes(b"MZ" + bytes(100))
+            with self.assertRaisesRegex(ValueError, "ELF"):
+                direct.payload(self.source, self.binary, self.session, app_overlay=folder)
 
     def test_wrong_profile_truncation_or_interpreter_rejected(self):
         for value in (self.source[:7]+b"\x08"+self.source[8:], self.source[:-1],

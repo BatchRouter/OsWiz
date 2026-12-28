@@ -8,7 +8,7 @@ fn exercise(events: &[[u16; 4]]) -> Vec<(u16, Vec<u8>)> {
         .flat_map(|x| x.to_le_bytes())
         .collect();
     let mut output = Vec::new();
-    run(input.as_slice(), &mut output).unwrap();
+    notepad::selected::synthetic_controls(&input, &mut output).unwrap();
     let mut frames = Vec::new();
     let mut bytes = output.as_slice();
     while !bytes.is_empty() {

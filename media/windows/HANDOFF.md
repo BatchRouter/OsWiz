@@ -35,6 +35,25 @@ python3 -B media/direct.py "$BASE" "$BASE_SHA256" out/media/direct/kernelwiz.bin
 
 The author appends a small initramfs overlay and keeps the original applications. It refuses to overwrite a file. Save the verified product digest separately. Build the matching native Windows viewer with `cargo build --release --locked --manifest-path native/vmwiz/Cargo.toml` on Windows.
 
+### Update the Windows app panel in the handoff CD
+
+The optional `--app-overlay BUILD_DIR` argument to `media/direct.py` takes three local Linux binaries built together. It appends a compressed initramfs archive with the new SetupWiz panel, X11 app viewer and window header library. The underlying ShellWiz and FileWiz programs stay in the original archive. Only use a trusted build directory. The ELF checks verify the file type and architecture, and cannot authenticate the build.
+
+On x86-64 Linux, prepare the directory from the repository root with X11 development headers and a Rust toolchain.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/out/setupwiz"
+cargo build --locked --release --manifest-path media/setupwiz/Cargo.toml
+overlay="$CARGO_TARGET_DIR/release"
+cc -std=c11 -O2 -Wall -Wextra -Werror -DOSWIZ_WIZ_HEADER \
+  media/integration/surfaces.c -L"$overlay" -lwiz_header \
+  '-Wl,-rpath,$ORIGIN/../lib' -lX11 -o "$overlay/wiz-surfaces"
+python3 -B media/direct.py "$BASE" "$BASE_SHA256" out/media/direct/kernelwiz.bin \
+  out/media/direct/wiz-ports out/media/direct/Panel.iso --app-overlay "$overlay"
+```
+
+Pin the resulting CD separately. Rebuild a combined Sierra ISO from that CD before using both together. The original, unchanged two-app guest tools work with the updated panel. A [three-app lab build](surfaces/SELECTED.md#private-lab-launcher) requires a new tools digest and its own preview disk. Keep existing disk records and tools unchanged.
+
 ## Configure the Windows kit
 
 Keep the existing verified firmware, tools, deployment driver, helper, base CD and library configuration. Place the new CD and viewer in `Advanced/KernelWiz-Handoff.iso` and `Advanced/vmwiz.exe` beside the kit's `media` directory. Pin these files in `OSWIZ_HANDOFF_SHA256` and `OSWIZ_VIEWER_SHA256`. Set `OSWIZ_HANDOFF_PREVIEW=1` to enable the picker. Use a Windows QEMU build with WHPX and local AF_UNIX support.

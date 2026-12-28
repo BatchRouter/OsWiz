@@ -48,8 +48,13 @@ def process(command, folder, serial, name, *, interactive=False):
         # A four-vCPU test VM can otherwise starve behind parallel builds.
         # Only the new child gets this priority, never an existing process.
         flags = subprocess.ABOVE_NORMAL_PRIORITY_CLASS
-    with subprocess.Popen([*command, "-qmp", "stdio"], cwd=folder, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, creationflags=flags) as vm:
+    # Windows can leave QEMU's anonymous snapshot files behind after a
+    # forced exit. Scope temporary storage to this child and reap it before
+    # cleaning the directory. Never search or clean the host temp folder.
+    with tempfile.TemporaryDirectory(prefix="qemu-", dir=Path(folder).absolute()) as scratch, \
+            subprocess.Popen([*command, "-qmp", "stdio"], cwd=folder, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, creationflags=flags,
+                             env=dict(os.environ, TMPDIR=scratch, TEMP=scratch, TMP=scratch)) as vm:
         watchdog = threading.Timer(650, vm.kill)
         watchdog.start()
         try:

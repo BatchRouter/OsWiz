@@ -18,6 +18,32 @@ import whpx
 
 class Channel(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("TEST_QEMU"), "Set TEST_QEMU to a trusted local QEMU")
+    def test_snapshot_scratch_is_private_and_reclaimed_after_forced_exit(self):
+        cmd = [os.environ["TEST_QEMU"], "-machine", "none", "-nodefaults", "-no-user-config",
+               "-nic", "none", "-S", "-display", "none", "-monitor", "none", "-serial", "none",
+               "-drive", "if=none,id=test,file=fixture.raw,format=raw,snapshot=on"]
+        keys = ("TMPDIR", "TEMP", "TMP")
+        before = [os.environ.get(k) for k in keys]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            base = folder / "fixture.raw"
+            base.write_bytes(b"fixture".ljust(1 << 20, b"\0"))
+            sibling = folder / "vl.unrelated"
+            sibling.write_bytes(b"keep")
+            with whpx.process(cmd, folder, folder / "unused", "fixture") as (guest, _):
+                scratch, = folder.glob("qemu-*")
+                self.assertEqual(before, [os.environ.get(k) for k in keys])
+                if os.name == "nt":
+                    self.assertTrue(list(scratch.iterdir()), "Expected the live QEMU overlay")
+                (scratch / "unfinished").write_bytes(b"partial")
+                guest.vm.kill()
+                guest.vm.wait(timeout=6)
+            self.assertFalse(scratch.exists())
+            self.assertEqual(sorted(folder.iterdir()), [base, sibling])
+            self.assertEqual(sibling.read_bytes(), b"keep")
+            self.assertEqual(base.read_bytes(), b"fixture".ljust(1 << 20, b"\0"))
+
+    @unittest.skipUnless(os.environ.get("TEST_QEMU"), "Set TEST_QEMU to a trusted local QEMU")
     def test_real_qmp_exit_during_frame_request(self):
         cmd = [os.environ["TEST_QEMU"], "-machine", "none", "-nodefaults", "-no-user-config",
                "-nic", "none", "-S", "-display", "none", "-monitor", "none", "-serial", "none"]

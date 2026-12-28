@@ -33,6 +33,18 @@ and a private copy of the saved UEFI variables. Changes disappear at shutdown.
 This option still reads the original disk, including any accounts and files
 it contains. It keeps the same exclusive session lock as a persistent boot.
 
+An interrupted QEMU process on Windows can leave a large temporary overlay
+behind. Each VM now gets its own scratch directory under the temporary
+session folder. The launcher waits for the child to exit before removing
+that directory, including after a forced child exit. A host crash can still
+interrupt cleanup. The launcher never scans the shared temporary folder.
+Set `TEST_QEMU` to a trusted QEMU path and run the test below to exercise
+forced exit with a blank disk and no guest operating system.
+
+```powershell
+python -B -m unittest discover -s media/windows -p test_setup_channel.py
+```
+
 ## Start the two guests
 
 Use Windows x64, Python 3.11 or later and a trusted Windows QEMU build
@@ -91,12 +103,15 @@ setup protocol. These are separate channels within the same trusted lab.
    different app. You can open another even after closing the last one.
    The older menu options 1, 2 and 3 open fixed sets instead.
    The [selection guide](surfaces/SELECTED.md)
-   also covers a read-only About Windows dialog. Use the original
+   also covers a read-only About Windows dialog. With the opt-in lab tools
+   and updated desktop, **About Windows** appears as a third panel action
+   once the provider connects. It can show the registered owner and
+   organization. Use synthetic guest details only. Use the original
    `OSWIZ.EXE --guest-notepad` for the older single-editor protocol.
    Its temporary editing area appears in a separate ShellWiz window.
    The session panel minimizes automatically after the first app appears.
    You can also press F12 to return to the panel and minimize it from
-   the ShellWiz header. Use only disposable test text. With WZL2 tools,
+   the ShellWiz header. Use only disposable test text. With WZL2 or WZL3 tools,
    maximize and restore resize the Notepad editing area in Windows.
    Allow time for Windows to return a fresh frame after each change.
    Character Map and older tools retain the original pixel dimensions.

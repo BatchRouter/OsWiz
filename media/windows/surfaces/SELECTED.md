@@ -20,9 +20,20 @@ starts in its own process. There are four slots, reusable after close.
 Notepad starts at 320 × 176 pixels. The desktop can request an editor
 width of 320–1152 and height of 176–640 pixels. If Windows refuses, the
 viewer scales the previous image. Character Map stays fixed.
-The About dialog remains available only through explicit guest selection.
+In standard builds, About Windows requires explicit guest selection.
 The launch mode is for the in-OsWiz app session with the updated tools and
 desktop CD. Exiting the provider ends the connection for this boot.
+
+### Private lab launcher
+
+Only the lab build compiled with `--cfg oswiz_lab_about` advertises WZL3.
+Use it with a matching WZL3 bridge and **only a synthetic guest account
+and registration**. The About Windows dialog can display the registered
+owner and organization on the Linux desktop. The same `--guest-launcher`
+command sends `WZL3` followed by little-endian u16 values `0, 7, 1, 0`.
+Aliases 1 and 2 retain their usual behavior. An explicit request for alias
+3 opens the pinned System32 winver dialog in any free slot. It stays
+fixed-size and ignores clicks and keys. Close releases the slot.
 
 ### Fixed selections
 
@@ -93,10 +104,27 @@ $out = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid(
 rustc --edition 2021 -Dwarnings --test media/windows/surfaces/host.rs -o "$out\tests.exe"
 & "$out\tests.exe"
 rustc --edition 2021 -Dwarnings media/windows/surfaces/host.rs -o "$out\OSWIZ.EXE"
+rustc --edition 2021 -Dwarnings --cfg oswiz_lab_about --test media/windows/surfaces/host.rs -o "$out\lab-tests.exe"
+& "$out\lab-tests.exe"
+rustc --edition 2021 -Dwarnings --cfg oswiz_lab_about -O media/windows/surfaces/host.rs -o "$out\lab-provider.exe"
 ```
 
 These checks cover selection, content pins, input, window ownership,
 the child crop, synthetic clients and protocol updates. A separate
 [installed-guest check](../installed_apps.md) exercised the WZL1 launcher
 and a later WZL2 preview verified native resizing of classic Notepad.
-About Windows and the older fixed selections were outside that run.
+The older fixed selections were outside that run.
+
+A separate WHPX check deployed the regular Tiny11 evaluation from a
+private combined ISO onto a new lab disk. Before the guest connected,
+the handoff desktop offered only Notepad and Character Map. After the
+WZL3 greeting the third action opened the pinned Windows 11 24H2 version
+dialog. Moving it preserved its image. Notepad accepted text and Character
+Map opened while the dialog stayed visible. The disk space guard stopped
+that first run during shutdown. It did not establish a clean exit.
+
+On a fresh run, clicking the version dialog's OK button and sending text
+and Enter left its pixels unchanged. The ShellWiz close control removed
+it. A second Notepad opened in the same slot and accepted different text
+while the original editor and Character Map stayed open. The launcher
+covered the next close target. ACPI stopped Windows with exit code zero.

@@ -1,10 +1,45 @@
 # Boot the Intel Sierra restore environment
 
 This is a diskless experiment for an older x86-64 image. It boots Apple's
-original loader and Darwin kernel and reaches restore startup. The last
-confirmed screen is a verbose log. There is no confirmed graphical Recovery
+original loader and Darwin kernel and reaches restore startup. A long
+diagnostic reached a spinning cursor over the verbose log. There is no confirmed graphical Recovery
 session, usable Mac desktop, persistent installation or Mac app handoff.
 For the separate Apple silicon IPSW path see [Mac host](README.md).
+
+## What the graphics trace established
+
+A 490-second diagnostic used the same two read-only optical devices, two
+emulated Penryn CPUs, 2 GiB of RAM, standard VGA, a USB keyboard and a tablet.
+The second DVD must expose the partitioned recovery volume. A control run
+that attached the inner HFS+ bytes directly stalled waiting for the root device.
+
+For this diagnostic only, the local loader passed
+`boot.efi -v debug=0x108 io=0xd serial=3` and QEMU captured serial output
+in a private file. The normal kit keeps its on-screen text. Keep raw logs
+private because they can include identifiers.
+
+- Sierra mounted the recovery partition and started system services.
+  The trace recorded registration of `IONDRVFramebuffer` and
+  `IODisplayWrangler`. Other user clients attached, but the log contained
+  no `IOFramebufferUserClient::attach` or `IOFramebufferSharedUserClient::attach`.
+- The trace again reported a 240-second wait for `AppleACPICPU`. Neither
+  that warning nor the launchd notices identify the reason the GUI is absent.
+- A 590-second run with one virtual CPU mounted the same root and also
+  reported the 240-second timeout. At about 570 seconds the trace showed
+  `IOFramebufferUserClient::attach(.Display_boot)` and IOSurface clients.
+  An arrow and then a spinning wait cursor appeared over the text. The
+  last serial message was `Waiting for DSMOS...`. The first run ended
+  earlier, so this does not establish that the CPU count caused the change.
+- Adding `-x` to this diagnostic triggered Safe Mode. The Apple loader
+  reported a memory allocation failure while loading the kernel cache. This
+  happened earlier than the normal boot, before graphical startup.
+
+The [XNU trace flags](https://github.com/apple-oss-distributions/xnu/blob/xnu-3789.70.16/iokit/IOKit/IOKitDebug.h)
+and [IOService attachment logging](https://github.com/apple-oss-distributions/xnu/blob/xnu-3789.70.16/iokit/Kernel/IOService.cpp)
+explain what the trace records. The [Sierra framebuffer implementation](https://github.com/apple-oss-distributions/IOGraphics/blob/IOGraphics-515.3/IOGraphicsFamily/IOFramebuffer.cpp)
+creates its server client after a successful framebuffer open. Registration
+alone does not establish that the server connected. A missing log line cannot
+distinguish a missing request from a failed open.
 
 ## Use the original DMG in the media builder
 

@@ -1,4 +1,4 @@
-// Native controls (WZF1), classic Notepad (WZN1), or up to four app clients (WZA1, WZL1/2).
+// Native controls (WZF1), classic Notepad (WZN1), or up to four app clients (WZA1, WZL1/2/3).
 #define _POSIX_C_SOURCE 200809L
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -26,7 +26,7 @@ struct surface {
     struct wiz_header bar;
 #endif
     int opening, mapped, closing, closed;
-    int resizable, resizing, resize_needed;
+    int read_only, resizable, resizing, resize_needed;
     unsigned target_w, target_h;
     unsigned long resize_serial;
     uint32_t checksum;
@@ -35,7 +35,7 @@ static struct surface windows[MAX_WINDOWS];
 static enum protocol mode;
 static unsigned count, initialized, closed;
 static int launcher = -1;
-static int resize_launcher;
+static int resize_launcher, about_launcher;
 static struct sockaddr_un launch_addr = {.sun_family = AF_UNIX};
 // A launch, patch, resize or close must match the oldest outstanding input, even when
 // the user switches windows before a previous response arrives.
@@ -194,7 +194,7 @@ static int start_launcher(void) {
     if (!dir || dir[0] != '/' || lstat(dir, &st) || !S_ISDIR(st.st_mode) ||
         st.st_uid != geteuid() || (st.st_mode & 07777) != 0700) return -1;
     int len = snprintf(launch_addr.sun_path, sizeof launch_addr.sun_path,
-                       "%s/oswiz-launch.sock", dir);
+                       "%s/%s", dir, about_launcher ? "oswiz-launch3.sock" : "oswiz-launch.sock");
     if (len < 0 || (size_t)len >= sizeof launch_addr.sun_path) return -1;
     int sock = socket(AF_UNIX, SOCK_DGRAM, 0);
     if (sock < 0) return -1;
@@ -223,10 +223,11 @@ static int receive_frame(int fd) {
     if (have < need) return 0;
     unsigned id = word(frame + 4), w = word(frame + 6), h = word(frame + 8);
     unsigned flags = word(frame + 10), op = flags >> 8;
-    if (!memcmp(frame, "WZL1", 4) || !memcmp(frame, "WZL2", 4)) {
-        unsigned resize = frame[3] == '2';
-        if (mode || id || w != 3 || h != resize || flags) return -1;
+    if (!memcmp(frame, "WZL1", 4) || !memcmp(frame, "WZL2", 4) || !memcmp(frame, "WZL3", 4)) {
+        unsigned resize = frame[3] != '1', about = frame[3] == '3';
+        if (mode || id || w != (about ? 7u : 3u) || h != resize || flags) return -1;
         resize_launcher = resize;
+        about_launcher = about;
         have = 0;
         return start_launcher();
     }
@@ -380,11 +381,12 @@ static int handle_launch(int fd) {
     unsigned char msg[2];
     ssize_t n = recv(launcher, msg, sizeof msg, 0);
     if (n < 0) return errno == EINTR ? 0 : -1;
-    if (n != 1 || (msg[0] != '1' && msg[0] != '2') || queued == MAX_PENDING) return 0;
+    if (n != 1 || msg[0] < '1' || msg[0] > (about_launcher ? '3' : '2') || queued == MAX_PENDING) return 0;
     for (unsigned i = 0; i < MAX_WINDOWS; ++i) {
         struct surface *s = &windows[i];
         if (s->opening || s->image) continue;
         s->opening = 1;
+        s->read_only = msg[0] == '3';
         s->resizable = resize_launcher && msg[0] == '1';
         return send_request(fd, i + 1, 4, msg[0] - '0', 0);
     }
@@ -453,6 +455,9 @@ static int handle_event(int fd, XEvent *event) {
         event->xclient.format == 32 && (Atom)event->xclient.data.l[0] == delete_window) {
         s->closing = 1;
         op = 3;
+    } else if (s->read_only) {
+        // Local window management and close still work for About Windows.
+        return 0;
     } else if ((mode == APPS || id == 1) && event->type == KeyPress) {
         char key[8];
         if (XLookupString(&event->xkey, key, sizeof key, NULL, NULL) != 1) return 0;

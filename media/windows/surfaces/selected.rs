@@ -394,6 +394,16 @@ fn installed_desktop(action: impl FnOnce(&mut [u16]) -> io::Result<()> + Send) -
     private_desktop(action)
 }
 
+fn launcher_selection(id: u16, alias: u16) -> io::Result<(Selection, String)> {
+    match alias {
+        1 => Ok((Selection::Editor, format!("Notepad - Temporary {id}"))),
+        2 => Ok((Selection::CharacterMap, "Character Map".to_owned())),
+        #[cfg(oswiz_lab_about)]
+        3 => Ok((Selection::About, "About Windows".to_owned())),
+        _ => Err(usage()),
+    }
+}
+
 pub(crate) fn launcher(
     input: &std::fs::File,
     output: PortWriter<&std::fs::File>,
@@ -403,11 +413,7 @@ pub(crate) fn launcher(
             input,
             output,
             |id, alias| {
-                let (selection, label) = match alias {
-                    1 => (Selection::Editor, format!("Notepad - Temporary {id}")),
-                    2 => (Selection::CharacterMap, "Character Map".to_owned()),
-                    _ => return Err(usage()),
-                };
+                let (selection, label) = launcher_selection(id, alias)?;
                 let (size, mut app) = App::open(desktop, selection, i32::from(id - 1))?;
                 if let App::Note(editor) = &mut app {
                     editor.launcher_size = Some(size);
@@ -444,9 +450,31 @@ pub(crate) fn publish(
 }
 
 #[cfg(test)]
+pub(crate) fn synthetic_controls(input: &[u8], output: &mut Vec<u8>) -> io::Result<()> {
+    private_desktop(|_| crate::run(input, output))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::os::windows::ffi::OsStrExt;
+
+    #[test]
+    fn launcher_allowlist() {
+        assert_eq!(launcher_selection(4, 1).unwrap().0, Selection::Editor);
+        assert_eq!(launcher_selection(1, 2).unwrap().0, Selection::CharacterMap);
+        if cfg!(oswiz_lab_about) {
+            assert_eq!(
+                launcher_selection(2, 3).unwrap(),
+                (Selection::About, "About Windows".into())
+            );
+        } else {
+            assert!(launcher_selection(2, 3).is_err());
+        }
+        for alias in [0, 4, u16::MAX] {
+            assert!(launcher_selection(1, alias).is_err());
+        }
+    }
 
     #[test]
     fn local_aliases_only() {

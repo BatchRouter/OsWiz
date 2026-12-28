@@ -1,7 +1,9 @@
 import AppKit
 
 // Two disposable windows for a manual guest-only test. No capture code.
+#if !OSWIZ_APPKIT_TEST
 @main
+#endif
 @MainActor
 final class Sample: NSObject, NSApplicationDelegate {
     private var panels: [NSWindow] = []
@@ -20,6 +22,15 @@ final class Sample: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        for (panel, _) in makePanels() {
+            panels.append(panel)
+            panel.makeKeyAndOrderFront(nil)
+        }
+        NSApp.activate()
+    }
+
+    func makePanels() -> [(NSWindow, NSButton)] {
+        var result: [(NSWindow, NSButton)] = []
         for index in 0...1 {
             let frame = NSRect(x: CGFloat(80 + index * 400), y: 200, width: 340, height: 170)
             let panel = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .resizable, .miniaturizable],
@@ -47,10 +58,9 @@ final class Sample: NSObject, NSApplicationDelegate {
                     slider.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: 0.8)
                 ])
             }
-            panels.append(panel)
-            panel.makeKeyAndOrderFront(nil)
+            result.append((panel, counter))
         }
-        NSApp.activate()
+        return result
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
