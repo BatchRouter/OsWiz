@@ -123,10 +123,14 @@ class Disc:
         before = self.path.lstat()
         if not stat.S_ISREG(before.st_mode):
             raise ValueError("Use a regular OsWiz ISO file")
-        fd = os.open(self.path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
-        self.stream = os.fdopen(fd, "rb")
+        # pycdlib checks for Windows devices via stream.name. Preserve the
+        # pathname and the original no-follow checks on the same descriptor.
+        def opener(name, flags):
+            return os.open(name, flags | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
+
+        self.stream = open(self.path, "rb", opener=opener)
         try:
-            self.identity = os.fstat(fd)
+            self.identity = os.fstat(self.stream.fileno())
             if not stat.S_ISREG(self.identity.st_mode) or not os.path.samestat(before, self.identity):
                 raise ValueError("Expected an optical image file")
             pvd = self.read(Extent(16 * SECTOR, SECTOR), SECTOR)

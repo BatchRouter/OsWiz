@@ -1,7 +1,8 @@
-"""Assemble a verified private Tiny11 CD on Windows using WSL only for ISO layout."""
+"""Assemble a verified private Tiny11 CD on Windows."""
 import argparse
 from contextlib import ExitStack
 import copy
+import io
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ import sys
 import tempfile
 
 from builder import translate, WSL
-from disc import Disc
+from disc import Archive, Disc, SECTOR
 from macos.macmedia import inspect
 from refresh import layout, settings, pin, MAC, WINDOWS, replace_windows, inspect_product
 from windows.slim.tiny11 import verify
@@ -72,6 +73,61 @@ def transfer(stream, offset, target, region):
         left -= len(block)
 
 
+def native_layout(base, meta, dvd, restore, output):
+    """Rebuild the BIOS desktop CD with contiguous level 3 installer extents."""
+    import pycdlib
+    from pycdlib.pycdlibexception import PyCdlibException
+
+    def bios(cd, image):
+        boot = cd.locate("boot/grub/bios.img")
+        catalog = image.eltorito_boot_catalog
+        if (catalog is None or catalog.initial_entry is None or
+                catalog.initial_entry.load_rba * SECTOR != boot.start):
+            raise ValueError("Expected the desktop's GRUB BIOS boot image")
+        data = cd.read(boot, 4 << 20)
+        if (int.from_bytes(data[8:12], "little") != 16 or
+                int.from_bytes(data[12:16], "little") * SECTOR != boot.start or
+                int.from_bytes(data[16:20], "little") != boot.length):
+            raise ValueError("Invalid GRUB boot information table")
+        # Only the boot image's own address moves with the optical layout.
+        return data[:12], data[16:]
+
+    image = pycdlib.PyCdlib()
+    try:
+        base.stream.seek(0)
+        image.open_fp(base.stream)
+        try:
+            original = bios(base, image)
+            entry = image.get_record(rr_path="/manifest.json")
+            image.rm_file(iso_path="/" + entry.file_identifier().decode("ascii"))
+            manifest = json.dumps(meta, indent=2).encode()
+            image.add_fp(io.BytesIO(manifest), len(manifest), iso_path="/MANIFEST.JSON;1", rr_name="manifest.json")
+            for name, stream in ((WINDOWS[0], dvd), (MAC, restore)):
+                if stream is None:
+                    continue
+                folder, filename = name.split("/")
+                image.add_directory(iso_path="/" + folder.upper(), rr_name=folder)
+                image.add_fp(stream, meta["files"][name]["bytes"],
+                             iso_path="/" + name.upper() + ";1", rr_name=filename)
+            with output.open("xb") as target:
+                image.write_fp(target, blocksize=4 << 20)
+                target.flush()
+                os.fsync(target.fileno())
+        finally:
+            image.close()
+        with Disc(output) as product:
+            check = pycdlib.PyCdlib()
+            product.stream.seek(0)
+            check.open_fp(product.stream)
+            try:
+                if bios(product, check) != original:
+                    raise ValueError("The GRUB boot image changed during assembly")
+            finally:
+                check.close()
+    except PyCdlibException as exc:
+        raise ValueError(f"Unable to build the desktop optical layout. {exc}") from exc
+
+
 def assemble(args):
     out = args.output.absolute()
     if out.exists() or out.is_symlink() or out.suffix.casefold() != ".iso" or not out.parent.is_dir():
@@ -102,29 +158,17 @@ def assemble(args):
         tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=out.parent)))
         (tmp / "manifest.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
         temp_image = tmp / "image.iso"
-        print("Generating the bootable ISO layout", flush=True)
-        subprocess.run(WSL + ["bash", "-s", "--", translate(tmp), translate(base.path), str(mac_len),
-                              str(verified["bytes"]), os.environ.get("OSWIZ_BUILD_TOOLS", "") or ""],
-                       input=LAYOUT.replace("\r\n", "\n").encode(), check=True)
-        # Read only the extent map here. Every payload and the whole image
-        # are verified after filling the two reserved regions and before publish.
-        with Disc(temp_image) as skeleton:
-            if skeleton.meta != meta:
-                raise ValueError("Unexpected ISO layout")
-            win_region = skeleton.section(WINDOWS[0])[0]
-            mac_region = skeleton.section(MAC)[0] if mac_len else None
-        with temp_image.open("r+b") as output, args.tiny11_iso.open("rb") as dvd:
-            print("Copying the verified Windows image", flush=True)
-            transfer(dvd, 0, output, win_region)
-            if mac_region:
-                print("Copying the Apple restore image", flush=True)
-                if source:
-                    transfer(source.stream, source.section(MAC)[0].start, output, mac_region)
-                else:
-                    with args.macos_image.open("rb") as restore:
-                        transfer(restore, 0, output, mac_region)
-            output.flush()
-            os.fsync(output.fileno())
+        if os.environ.get("OSWIZ_OPTICAL_LAYOUT") == "python":
+            print("Writing the GRUB desktop and verified installers directly on Windows", flush=True)
+            with ExitStack() as inputs:
+                dvd = inputs.enter_context(args.tiny11_iso.open("rb"))
+                restore = None
+                if mac_len:
+                    restore = inputs.enter_context(Archive(source.stream, source.section(MAC)[0])
+                                                   if source else args.macos_image.open("rb"))
+                native_layout(base, meta, dvd, restore, temp_image)
+        else:
+            wsl_layout(tmp, temp_image, base, meta, source, args, mac_len, verified)
         if source:
             source.unchanged()
         base.unchanged()
@@ -139,6 +183,32 @@ def assemble(args):
                 raise ValueError(f"ISO saved. VM registration failed: {exc}") from exc
             print("Ready for Test in VM. No guest has been started.", flush=True)
         return digest
+
+
+def wsl_layout(tmp, temp_image, base, meta, source, args, mac_len, verified):
+    print("Generating the bootable ISO layout", flush=True)
+    subprocess.run(WSL + ["bash", "-s", "--", translate(tmp), translate(base.path), str(mac_len),
+                          str(verified["bytes"]), os.environ.get("OSWIZ_BUILD_TOOLS", "") or ""],
+                   input=LAYOUT.replace("\r\n", "\n").encode(), check=True)
+    # Read only the extent map here. Every payload and the whole image
+    # are verified after filling the two reserved regions and before publish.
+    with Disc(temp_image) as skeleton:
+        if skeleton.meta != meta:
+            raise ValueError("Unexpected ISO layout")
+        win_region = skeleton.section(WINDOWS[0])[0]
+        mac_region = skeleton.section(MAC)[0] if mac_len else None
+    with temp_image.open("r+b") as output, args.tiny11_iso.open("rb") as dvd:
+        print("Copying the verified Windows image", flush=True)
+        transfer(dvd, 0, output, win_region)
+        if mac_region:
+            print("Copying the Apple restore image", flush=True)
+            if source:
+                transfer(source.stream, source.section(MAC)[0].start, output, mac_region)
+            else:
+                with args.macos_image.open("rb") as restore:
+                    transfer(restore, 0, output, mac_region)
+        output.flush()
+        os.fsync(output.fileno())
 
 
 if __name__ == "__main__":
