@@ -98,6 +98,15 @@ outer framebuffer or keyboard and pointer transport are working.
 
 ## Optional Windows and macOS companion windows
 
+One desktop can include the RFB clients and both individual window clients.
+Set `OSWIZ_SURFACES=1 OSWIZ_MAC_WINDOWS=1` when invoking
+`media/display/build.sh`, and keep `OSWIZ_VIEWER_ROOT` enabled for the
+desktop build. KernelWiz identifies the Windows and Mac RFB channels by
+PCI slots 10 and 11. Slots 12 and 13 select the respective individual
+window protocols. Each OS has one active channel. The guest suppresses the
+corresponding full-screen viewer launcher for an app channel. Checking the
+same ISO in different modes still requires separate VM launches.
+
 On Ubuntu 24.04 amd64 the explicit preparation step downloads the pinned
 TigerVNC viewer package and missing dependencies using the existing signed
 APT indices. It only extracts files into a new private directory. The image

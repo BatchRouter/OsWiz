@@ -13,6 +13,7 @@ notice() {
     exit 1
 }
 socket=/run/wiz/$1.sock
+[ ! -f "/run/wiz/$1.apps" ] || notice "$name is connected in individual window mode."
 [ -S "$socket" ] || notice "$name is offline. Start the $name companion and reopen this shortcut."
 exec 9>"/run/wiz/$1.lock"
 flock -n 9 || notice "$name is already open. Select the viewer in the taskbar."

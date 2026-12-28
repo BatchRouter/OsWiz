@@ -18,7 +18,9 @@ static void submit(struct page *p, uint16_t port) {
 
 static int serve(const char *name, uint16_t base) {
     if (ioperm(0x5740, 4, 1) != 0 || inl(0x5740) != 0x4b575a31 ||
-        ioperm(base, 12, 1) != 0 || inl(base) != 1) return 1;
+        ioperm(base, 12, 1) != 0) return 1;
+    unsigned profile = inl(base);
+    if (profile != 1 && profile != 2) return 1;
     struct page *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
     if (p == MAP_FAILED) return 1;
@@ -67,11 +69,16 @@ static int serve(const char *name, uint16_t base) {
     }
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     char cmd[2048];
     FILE *f = fopen("/proc/cmdline", "r");
     if (!f || !fgets(cmd, sizeof cmd, f) || !strstr(cmd, " oswiz.mode=desktop oswiz.link=1")) return 1;
     fclose(f);
+    if (argc == 3 && !strcmp(argv[1], "--apps")) {
+        uint16_t base = !strcmp(argv[2], "windows") ? 0x5750 : !strcmp(argv[2], "macos") ? 0x5760 : 0;
+        return !base || ioperm(base, 4, 1) || inl(base) != 2;
+    }
+    if (argc != 1) return 2;
     // Separate processes isolate stalls in one viewer from the other.
     if (fork() == 0) return serve("macos", 0x5760);
     return serve("windows", 0x5750);

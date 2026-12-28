@@ -1,0 +1,463 @@
+//! One disposable classic Notepad, never an existing window. Requires the
+//! explicitly selected guest port. No filenames or user-supplied HWNDs.
+use super::*;
+use std::mem::{size_of, zeroed};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+#[repr(C)]
+struct Startup {
+    size: u32,
+    reserved: *mut u16,
+    desktop: *mut u16,
+    title: *mut u16,
+    geometry: [u32; 7],
+    flags: u32,
+    show: u16,
+    reserved_len: u16,
+    reserved_data: *mut u8,
+    std_handles: [Handle; 3],
+}
+
+#[repr(C)]
+struct Process {
+    process: Handle,
+    thread: Handle,
+    pid: u32,
+    tid: u32,
+}
+
+// System32 Notepad 10.0.26100.1 from the reviewed x64 Enterprise LTSC
+// 2024 image. A different binary requires a separate review.
+const PIN: &str = "f8f6599de9b8a27f4dbabd996b9d2a02a55640f87ee523338c43cfbe74cd9443";
+
+#[link(name = "bcrypt")]
+extern "system" {
+    fn BCryptHash(
+        algorithm: Handle,
+        secret: *const u8,
+        secret_size: u32,
+        data: *const u8,
+        size: u32,
+        hash: *mut u8,
+        hash_size: u32,
+    ) -> i32;
+}
+
+fn digest(bytes: &[u8]) -> io::Result<String> {
+    let mut hash = [0; 32];
+    let status = unsafe {
+        BCryptHash(
+            0x41,
+            null(),
+            0,
+            bytes.as_ptr(),
+            bytes.len() as u32,
+            hash.as_mut_ptr(),
+            32,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::other("SHA-256 unavailable"));
+    }
+    Ok(hash.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn allow_launch(hash: &str, status: i32, count: u32) -> bool {
+    cfg!(target_arch = "x86_64") && hash == PIN && status == 0 && count == 0
+}
+
+fn verify(path: &[u16]) -> io::Result<std::fs::File> {
+    use std::os::windows::{ffi::OsStringExt, fs::OpenOptionsExt};
+    // Keep an open read-only share through CreateProcessW.
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(std::ffi::OsString::from_wide(path))?;
+    if file.metadata()?.len() != 360448 {
+        return Err(io::Error::other("unexpected LTSC Notepad size"));
+    }
+    let mut bytes = vec![0; 360448];
+    file.read_exact(&mut bytes)?;
+    let mut count = 0;
+    let mut length = 0;
+    let status = unsafe {
+        GetPackagesByPackageFamily(
+            wide("Microsoft.WindowsNotepad_8wekyb3d8bbwe").as_ptr(),
+            &mut count,
+            null_mut(),
+            &mut length,
+            null_mut(),
+        )
+    };
+    if !allow_launch(&digest(&bytes)?, status, count) {
+        return Err(io::Error::other(
+            "requires pinned x64 LTSC Notepad and no registered Store Notepad",
+        ));
+    }
+    Ok(file)
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetPackagesByPackageFamily(
+        family: *const u16,
+        count: *mut u32,
+        names: *mut *mut u16,
+        length: *mut u32,
+        buffer: *mut u16,
+    ) -> i32;
+    fn GetSystemDirectoryW(buf: *mut u16, len: u32) -> u32;
+    fn CreateProcessW(
+        app: *const u16,
+        cmd: *mut u16,
+        proc_attr: *mut u8,
+        thread_attr: *mut u8,
+        inherit: i32,
+        flags: u32,
+        env: *mut u8,
+        cwd: *const u16,
+        startup: *mut Startup,
+        info: *mut Process,
+    ) -> i32;
+    fn CloseHandle(h: Handle) -> i32;
+    fn TerminateProcess(h: Handle, status: u32) -> i32;
+    fn WaitForSingleObject(h: Handle, ms: u32) -> u32;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn CreateDesktopW(
+        name: *const u16,
+        device: *const u16,
+        mode: *mut u8,
+        flags: u32,
+        access: u32,
+        attr: *mut u8,
+    ) -> Handle;
+    fn CloseDesktop(h: Handle) -> i32;
+    fn SetThreadDesktop(h: Handle) -> i32;
+    fn FindWindowExW(parent: Handle, after: Handle, class: *const u16, title: *const u16)
+        -> Handle;
+    fn IsWindowVisible(hwnd: Handle) -> i32;
+    fn GetWindowThreadProcessId(hwnd: Handle, pid: *mut u32) -> u32;
+    fn SendMessageTimeoutW(
+        hwnd: Handle,
+        msg: u32,
+        wp: usize,
+        lp: isize,
+        flags: u32,
+        timeout: u32,
+        result: *mut usize,
+    ) -> isize;
+    fn PrintWindow(hwnd: Handle, dc: Handle, flags: u32) -> i32;
+    fn GetClientRect(hwnd: Handle, rect: *mut [i32; 4]) -> i32;
+    fn GetWindowRect(hwnd: Handle, rect: *mut [i32; 4]) -> i32;
+    fn SetWindowPos(
+        hwnd: Handle,
+        after: Handle,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        flags: u32,
+    ) -> i32;
+}
+
+struct Desktop(Handle);
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        unsafe {
+            CloseDesktop(self.0);
+        }
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // This instance is intentionally ephemeral. Never close another
+        // process, prompt to save, or send messages after losing ownership.
+        unsafe {
+            if self.process != 0 {
+                TerminateProcess(self.process, 0);
+                WaitForSingleObject(self.process, 2000);
+                CloseHandle(self.thread);
+                CloseHandle(self.process);
+            }
+        }
+    }
+}
+
+fn launch(desktop: &mut [u16]) -> io::Result<Process> {
+    let mut system = vec![0u16; 32768];
+    unsafe {
+        let n = GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) as usize;
+        if n == 0 || n >= system.len() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut path = system[..n].to_vec();
+        path.extend(wide(r"\notepad.exe"));
+        let _verified = verify(&path[..path.len() - 1])?;
+        let mut startup: Startup = zeroed();
+        startup.size = size_of::<Startup>() as u32;
+        startup.desktop = desktop.as_mut_ptr();
+        startup.flags = 1; // STARTF_USESHOWWINDOW
+        startup.show = 4; // SW_SHOWNOACTIVATE on the isolated desktop only
+        let mut info: Process = zeroed();
+        if CreateProcessW(
+            path.as_ptr(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            0,
+            0,
+            null_mut(),
+            system.as_ptr(),
+            &mut startup,
+            &mut info,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info)
+    }
+}
+
+fn owns(hwnd: Handle, pid: u32) -> bool {
+    let mut owner = 0;
+    hwnd != 0 && unsafe { GetWindowThreadProcessId(hwnd, &mut owner) } != 0 && owner == pid
+}
+
+fn find_edit(pid: u32) -> Option<Handle> {
+    // This thread is already on our hidden desktop. Never enumerate the
+    // interactive desktop or follow a launcher into a different process.
+    unsafe {
+        let parent = FindWindowExW(0, 0, wide("Notepad").as_ptr(), null());
+        if !owns(parent, pid) {
+            return None;
+        }
+        let edit = FindWindowExW(parent, 0, wide("Edit").as_ptr(), null());
+        (owns(edit, pid) && IsWindowVisible(edit) != 0).then_some(edit)
+    }
+}
+
+fn message(hwnd: Handle, msg: u32, wp: usize) -> io::Result<usize> {
+    let mut result = 0;
+    if unsafe { SendMessageTimeoutW(hwnd, msg, wp, 1, 0x23, 1500, &mut result) } == 0 {
+        return Err(io::Error::other("Notepad message failed or timed out"));
+    }
+    Ok(result)
+}
+
+fn size_edit(hwnd: Handle) -> io::Result<()> {
+    let mut client = [0; 4];
+    let mut outer = [0; 4];
+    unsafe {
+        if GetClientRect(hwnd, &mut client) == 0 || GetWindowRect(hwnd, &mut outer) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let width = i32::from(W) + outer[2] - outer[0] - client[2];
+        let height = i32::from(H) + outer[3] - outer[1] - client[3];
+        // NOMOVE | NOZORDER | NOACTIVATE. Only resize the owned EDIT.
+        if SetWindowPos(hwnd, 0, 0, 0, width, height, 0x16) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+fn stream(
+    mut input: impl Read,
+    mut output: impl Write,
+    mut snapshot: impl FnMut(Option<u16>) -> io::Result<Vec<u8>>,
+) -> io::Result<()> {
+    let mut key = None;
+    loop {
+        let pixels = snapshot(key)?;
+        if pixels.len() != SIZE {
+            return Err(io::Error::other("wrong Notepad frame size"));
+        }
+        output.write_all(b"WZN1")?;
+        for n in [1, W, H, 0] {
+            output.write_all(&n.to_le_bytes())?;
+        }
+        output.write_all(&pixels)?;
+        output.flush()?;
+        let mut event = [0; 8];
+        input.read_exact(&mut event)?;
+        let [id, op, a, b] = [0, 2, 4, 6].map(|i| u16::from_le_bytes([event[i], event[i + 1]]));
+        match (id, op, a, b) {
+            (1, 1, 8 | 13 | 32..=126, 0) => key = Some(a),
+            (1, 3, 0, 0) => return Ok(()),
+            _ => return Err(io::Error::other("invalid Notepad event")),
+        }
+    }
+}
+
+fn session(input: impl Read, mut output: impl Write, process: Process) -> io::Result<()> {
+    let until = Instant::now() + Duration::from_secs(8);
+    let edit = loop {
+        if unsafe { WaitForSingleObject(process.process, 0) } != 258 || Instant::now() >= until {
+            return Err(io::Error::other(
+                "expected classic Notepad with its own EDIT control",
+            ));
+        }
+        if let Some(hwnd) = find_edit(process.pid) {
+            break hwnd;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    if message(edit, 0x000e, 0)? != 0 {
+        return Err(io::Error::other("expected a blank document"));
+    }
+    stream(input, &mut output, |key| {
+        if unsafe { WaitForSingleObject(process.process, 0) } != 258 || !owns(edit, process.pid) {
+            return Err(io::Error::other("Notepad exited"));
+        }
+        // PrintWindow and SetWindowPos are synchronous. If the private app
+        // hangs, retire only this owned process while its handle is valid.
+        std::thread::scope(|scope| {
+            let (done, wait) = mpsc::channel::<()>();
+            let handle = process.process;
+            scope.spawn(move || {
+                if wait.recv_timeout(Duration::from_secs(5)) == Err(mpsc::RecvTimeoutError::Timeout)
+                {
+                    unsafe {
+                        TerminateProcess(handle, 1);
+                    }
+                }
+            });
+            let _guard = done;
+            if let Some(ch) = key {
+                message(edit, 0x0102, ch.into())?; // WM_CHAR
+            } else {
+                size_edit(edit)?;
+            }
+            // Space, Enter and Backspace can all produce a genuinely blank viewport.
+            render_dib(true, |dc| {
+                if unsafe { PrintWindow(edit, dc, 1) } == 0 {
+                    return Err(io::Error::other("Notepad client print failed"));
+                }
+                Ok(())
+            })
+        })
+    })?;
+    drop(process);
+    output.write_all(b"WZN1\x01\0\0\0\0\0\0\0")?;
+    output.flush()
+}
+
+pub(super) fn publish(input: &std::fs::File, output: PortWriter<&std::fs::File>) -> io::Result<()> {
+    private_desktop(|name| session(input, output, launch(name)?))
+}
+
+fn private_desktop(action: impl FnOnce(&mut [u16]) -> io::Result<()> + Send) -> io::Result<()> {
+    let mut name = wide(&format!(
+        "OsWiz-Notepad-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let desktop = Desktop(unsafe {
+        CreateDesktopW(name.as_ptr(), null(), null_mut(), 0, 0x01ff, null_mut())
+    });
+    if desktop.0 == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // A worker thread can bind before it owns any windows, and exits before
+    // CloseDesktop. Never switch the user's input desktop.
+    std::thread::scope(|scope| {
+        let handle = desktop.0;
+        scope
+            .spawn(move || {
+                if unsafe { SetThreadDesktop(handle) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                action(&mut name)
+            })
+            .join()
+            .map_err(|_| io::Error::other("Notepad worker stopped"))?
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn supported_builds_and_layout() {
+        assert_eq!(
+            digest(b"abc").unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(allow_launch(PIN, 0, 0));
+        assert!(!allow_launch(PIN, 122, 1));
+        assert!(!allow_launch(PIN, 0, 1));
+        assert!(!allow_launch(PIN, 5, 0));
+        assert!(!allow_launch("other", 0, 0));
+        assert_eq!(size_of::<Startup>(), 104);
+        assert_eq!(size_of::<Process>(), 24);
+    }
+
+    #[test]
+    fn private_native_client() {
+        // A synthetic control on the private desktop only. Never invoke Notepad or search
+        // another application, even on a supported build.
+        private_desktop(|_| {
+            let edit = Window::new("EDIT", 0x10000000 | 0x0004 | 0x0040 | 0x1000)?;
+            assert!(owns(edit.0, std::process::id()));
+            assert!(!owns(edit.0, 0));
+            size_edit(edit.0)?;
+            let capture = || {
+                render_dib(true, |dc| {
+                    assert_ne!(
+                        unsafe { PrintWindow(edit.0, dc, 1) },
+                        0,
+                        "{}",
+                        io::Error::last_os_error()
+                    );
+                    Ok(())
+                })
+            };
+            let initial = capture()?;
+            message(edit.0, 0x0102, 65)?;
+            assert_eq!(message(edit.0, 0x000e, 0)?, 1);
+            assert!(capture()? != initial);
+            message(edit.0, 0x0102, 8)?;
+            assert_eq!(message(edit.0, 0x000e, 0)?, 0);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn input_contract() {
+        let mut keys = Vec::new();
+        let mut out = Vec::new();
+        stream(
+            &[1, 0, 1, 0, 65, 0, 0, 0, 1, 0, 3, 0, 0, 0, 0, 0][..],
+            &mut out,
+            |key| {
+                keys.push(key);
+                Ok(vec![0; SIZE])
+            },
+        )
+        .unwrap();
+        assert_eq!(keys, [None, Some(65)]);
+        assert_eq!(out.len(), 2 * (SIZE + 12));
+        assert_eq!(&out[..12], b"WZN1\x01\0\x40\x01\xb0\0\0\0");
+        for bad in [
+            [2, 0, 3, 0, 0, 0, 0, 0],
+            [1, 0, 1, 0, 27, 0, 0, 0],
+            [1, 0, 2, 0, 0, 0, 0, 0],
+        ] {
+            let failed = stream(&bad[..], io::sink(), |key| {
+                assert_eq!(key, None);
+                Ok(vec![0; SIZE])
+            });
+            assert!(failed.is_err());
+        }
+    }
+}

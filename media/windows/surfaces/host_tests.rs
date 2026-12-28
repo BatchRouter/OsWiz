@@ -81,3 +81,25 @@ fn reject_invalid_events_and_close_independently() {
         assert!(frames[4] == (survivor, vec![]));
     }
 }
+
+#[test]
+fn guest_device_writes_stay_bounded_and_handle_short_writes() {
+    struct Device(Vec<u8>);
+    impl Write for Device {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            assert!(data.len() <= 4096);
+            let take = data.len().min(731);
+            self.0.extend_from_slice(&data[..take]);
+            Ok(take)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            panic!("device flush unsupported");
+        }
+    }
+    let mut device = Device(Vec::new());
+    let mut writer = PortWriter(&mut device);
+    let data: Vec<_> = (0..SIZE).map(|i| i as u8).collect();
+    writer.write_all(&data).unwrap();
+    writer.flush().unwrap();
+    assert_eq!(device.0, data);
+}

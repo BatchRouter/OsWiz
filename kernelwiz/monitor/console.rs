@@ -12,11 +12,14 @@ const PAGE: usize = 4096;
 const WINDOWS_RX: usize = 408 * M;
 const MAC_RX: usize = 412 * M;
 const MAC_SLOT: u32 = 11;
+const WINDOWS_APPS: u32 = 12;
+const MAC_APPS: u32 = 13;
 const _: () = assert!((N + 2) * PAGE < 2 * M && MAC_RX + 4 * M <= RAM);
 const BUF: usize = PAGE - 4;
 const AVAIL: usize = 16 * N;
 const USED: usize = PAGE;
 pub(super) struct Console {
+    pub(super) profile: u32,
     base: u16,
     rx: usize,
     tx: usize,
@@ -57,9 +60,10 @@ fn offer(q: usize, id: usize, len: usize, head: u16) {
 impl Console {
     pub(super) fn find(mac: bool) -> Option<Self> {
         use crate::devices::pci;
-        // Slot 11 identifies the Mac channel even when it is the only one.
-        // Leave the original auto-assigned console usable on older launchers.
-        let slot = (0..32).find(|&s| (s == MAC_SLOT) == mac && pci(s, 0) == 0x1003_1af4)?;
+        // Slots 10/11 carry desktop RFB and 12/13 carry individual windows.
+        // Preserve the auto-assigned Windows console on legacy launchers.
+        let slot = (0..32)
+            .find(|&s| matches!(s, MAC_SLOT | MAC_APPS) == mac && pci(s, 0) == 0x1003_1af4)?;
         let rx = if mac { MAC_RX } else { WINDOWS_RX };
         let tx = rx + 2 * M;
         let bar = pci(slot, 0x10);
@@ -99,6 +103,11 @@ impl Console {
         notify(base, 0);
         line!("KW_CONSOLE_READY port=0 slot={slot} rx={rx:#x}");
         Some(Self {
+            profile: if matches!(slot, WINDOWS_APPS | MAC_APPS) {
+                2
+            } else {
+                1
+            },
             base,
             rx,
             tx,

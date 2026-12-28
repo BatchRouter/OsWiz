@@ -11,6 +11,26 @@ import guest
 
 @unittest.skipUnless(sys.platform == "linux" and os.environ.get("TEST_QEMU"), "Set TEST_QEMU on Linux")
 class HandoffTest(unittest.TestCase):
+    def test_app_port_and_viewer_have_independent_private_sockets(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            cmd = [os.environ["TEST_QEMU"], "-no-user-config", "-nodefaults", "-nic", "none",
+                   "-smp", "1", "-accel", "tcg", "-S", "-m", "64", "-monitor", "none",
+                   "-display", "none", "-device", "VGA", "-vnc", "unix:screen.sock",
+                   *guest.app_devices()]
+            with guest.virtual_machine(cmd, root, (), True, True):
+                for name in ("windows-wzf.sock", "screen.sock"):
+                    path = root / name
+                    self.assertTrue(path.is_socket())
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                    with socket.socket(socket.AF_UNIX) as link:
+                        link.settimeout(4)
+                        link.connect(str(path))
+                        if name == "screen.sock":
+                            self.assertEqual(link.recv(12), b"RFB 003.008\n")
+            for name in ("windows-wzf.sock", "screen.sock"):
+                self.assertFalse((root / name).exists())
+
     def test_wait_for_viewer(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             root = Path(directory)

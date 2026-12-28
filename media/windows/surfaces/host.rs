@@ -1,5 +1,6 @@
-//! Piped Windows control fixture. No desktop capture, foreign HWNDs or global input.
+//! Piped Windows control fixture and opt-in guest publishers. No global input.
 //! Build with rustc --edition 2021 host.rs on Windows.
+mod notepad;
 use std::io::{self, Read, Write};
 use std::ptr::{null, null_mut};
 
@@ -136,53 +137,69 @@ impl Window {
     }
 
     fn render(&self) -> io::Result<Vec<u8>> {
-        let header = BitmapHeader {
-            size: 40,
-            width: W.into(),
-            height: -i32::from(H),
-            planes: 1,
-            depth: 32,
-            compression: 0,
-            bytes: SIZE as u32,
-            xppm: 0,
-            yppm: 0,
-            colors: 0,
-            important: 0,
-        };
-        // One private, top-down BI_RGB DIB for this response. Flush GDI before CPU reads.
-        unsafe {
-            let dc = CreateCompatibleDC(0);
-            if dc == 0 {
+        render_dib(false, |dc| {
+            self.send(WM_PRINTCLIENT, dc as usize, 0x04 | 0x08);
+            Ok(())
+        })
+    }
+}
+
+fn render_dib(
+    allow_blank: bool,
+    paint: impl FnOnce(Handle) -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
+    let header = BitmapHeader {
+        size: 40,
+        width: W.into(),
+        height: -i32::from(H),
+        planes: 1,
+        depth: 32,
+        compression: 0,
+        bytes: SIZE as u32,
+        xppm: 0,
+        yppm: 0,
+        colors: 0,
+        important: 0,
+    };
+    // One private, top-down BI_RGB DIB for this response. Flush GDI before CPU reads.
+    unsafe {
+        let dc = CreateCompatibleDC(0);
+        if dc == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut raw = null_mut();
+        let bmp = CreateDIBSection(dc, &header, 0, &mut raw, 0, 0);
+        let result = (|| {
+            if bmp == 0 || raw.is_null() || SelectObject(dc, bmp) == 0 {
                 return Err(io::Error::last_os_error());
             }
-            let mut raw = null_mut();
-            let bmp = CreateDIBSection(dc, &header, 0, &mut raw, 0, 0);
-            let result = (|| {
-                if bmp == 0 || raw.is_null() || SelectObject(dc, bmp) == 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                // Hidden controls can paint only the text rows with WM_PRINTCLIENT.
-                // Start with the same COLOR_WINDOW canvas that Windows uses.
-                let bounds = [0, 0, i32::from(W), i32::from(H)];
-                if FillRect(dc, &bounds, GetSysColorBrush(5)) == 0 {
-                    return Err(io::Error::other("background fill failed"));
-                }
-                self.send(WM_PRINTCLIENT, dc as usize, 0x04 | 0x08); // PRF_CLIENT | PRF_ERASEBKGND
-                if GdiFlush() == 0 {
-                    return Err(io::Error::other("GDI flush failed"));
-                }
-                let bytes = std::slice::from_raw_parts(raw, SIZE).to_vec();
-                if bytes.chunks_exact(4).all(|p| p[..3] == bytes[..3]) {
-                    return Err(io::Error::other("blank native control"));
-                }
-                Ok(bytes)
-            })();
-            DeleteDC(dc);
-            if bmp != 0 {
-                DeleteObject(bmp);
+            // Hidden controls can paint only the text rows with WM_PRINTCLIENT.
+            // Start with the same COLOR_WINDOW canvas that Windows uses.
+            let bounds = [0, 0, i32::from(W), i32::from(H)];
+            if FillRect(dc, &bounds, GetSysColorBrush(5)) == 0 {
+                return Err(io::Error::other("background fill failed"));
             }
-            result
+            paint(dc)?;
+            if GdiFlush() == 0 {
+                return Err(io::Error::other("GDI flush failed"));
+            }
+            let bytes = std::slice::from_raw_parts(raw, SIZE).to_vec();
+            if !allow_blank
+                && bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| p[..3] == bytes[..3])
+            {
+                return Err(io::Error::other("blank native control"));
+            }
+            Ok(bytes)
+        })();
+        DeleteDC(dc);
+        if bmp != 0 {
+            DeleteObject(bmp);
         }
+        result
     }
 }
 
@@ -200,7 +217,40 @@ fn frame(out: &mut impl Write, id: u16, window: &Option<Window>) -> io::Result<(
 }
 
 fn main() -> io::Result<()> {
-    run(io::stdin().lock(), io::stdout().lock())
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.is_empty() {
+        return run(io::stdin().lock(), io::stdout().lock());
+    }
+    if args.len() != 1 || (args[0] != "--guest-port" && args[0] != "--guest-notepad") {
+        return Err(io::Error::other(
+            "usage: oswiz-controls [--guest-port | --guest-notepad]",
+        ));
+    }
+    // A named virtserialport in a disposable Windows guest. No COM fallback,
+    // TCP listener, arbitrary path or creation of a missing device.
+    use std::os::windows::fs::OpenOptionsExt;
+    let port = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(r"\\.\org.oswiz.windows.0")?;
+    if args[0] == "--guest-notepad" {
+        return notepad::publish(&port, PortWriter(&port));
+    }
+    run(&port, PortWriter(&port))
+}
+
+// Keep each synchronous device write within one page. Unlike stdout, a
+// device handle does not need FlushFileBuffers at every frame boundary.
+struct PortWriter<W>(W);
+impl<W: Write> Write for PortWriter<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.write(&data[..data.len().min(4096)])
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

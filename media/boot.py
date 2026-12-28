@@ -18,7 +18,7 @@ MARKERS = ["Entering KernelWiz", "SVM_CAPS", "KW_MEDIA", "SVM_IO_OK", "SVM_GUARD
            "KWL_DESKTOP_READY", "KWL_DESKTOP_DONE"]
 
 
-def machine(qemu, iso, link=None, headless=False, mac_link=None):
+def machine(qemu, iso, link=None, headless=False, mac_link=None, *, windows_apps=False, mac_apps=False):
     if not stat.S_ISREG(iso.lstat().st_mode):
         raise ValueError("Use a regular OsWiz ISO file")
     cmd = [qemu, "-no-user-config", "-nodefaults", "-no-reboot", "-nic", "none",
@@ -30,7 +30,8 @@ def machine(qemu, iso, link=None, headless=False, mac_link=None):
            "if=ide,index=0,media=cdrom,format=raw,readonly=on,file=" + str(iso.absolute()).replace(",", ",,")]
     if headless:
         cmd.extend(["-display", "none"])
-    for name, addr, path in (("windows", 10, link), ("macos", 11, mac_link)):
+    for name, addr, path in (("windows", 12 if windows_apps else 10, link),
+                             ("macos", 13 if mac_apps else 11, mac_link)):
         if not path:
             continue
         endpoint = str(path).replace(",", ",,")
@@ -76,13 +77,17 @@ def verify(lines, probe=False, optical=None, reader=None):
         raise RuntimeError("KernelWiz did not present a desktop frame")
 
 
-def attach(vm, name, link, display, preview, failures):
+def attach(vm, name, link, display, preview, failures, app_stream=False):
     try:
         if preview is not None:
             preview.wait_ready()
-        forward(link, display)
+        if app_stream:
+            from integration.guest_bridge import bridge
+            bridge(link, display)
+        else:
+            forward(link, display)
         print(f"OSWIZ_DISCONNECTED {name}", flush=True)
-    except (OSError, RuntimeError, ValueError) as exc:
+    except (EOFError, OSError, RuntimeError, ValueError) as exc:
         if vm.poll() is None:
             failures.append(f"{name} display failed: {exc}")
             print(failures[-1], file=sys.stderr, flush=True)
@@ -90,8 +95,11 @@ def attach(vm, name, link, display, preview, failures):
                 vm.terminate()
 
 
-def run(iso, display=None, check=False, mac=None, setup=None, probe=False, dvd=((), None), reader=None):
+def run(iso, display=None, check=False, mac=None, setup=None, probe=False, dvd=((), None), reader=None,
+        *, app_stream=False):
     extra, optical = dvd
+    if app_stream and (not display or setup or probe):
+        raise ValueError("The app stream needs a private Windows guest socket and a surfaces desktop")
     if probe:
         if display or mac or setup:
             raise ValueError("The UEFI discovery lab has no companion guests")
@@ -115,7 +123,7 @@ def run(iso, display=None, check=False, mac=None, setup=None, probe=False, dvd=(
         sources = {"windows": display, "macos": mac}
         links = {key: folder / key if value else None for key, value in sources.items()}
         command = machine(os.environ.get("QEMU", "qemu-system-x86_64"), iso, links["windows"],
-                          check, links["macos"])
+                          check, links["macos"], windows_apps=app_stream)
         command.extend(extra)
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT) as vm:
@@ -147,11 +155,19 @@ def run(iso, display=None, check=False, mac=None, setup=None, probe=False, dvd=(
                     # request a connection once the specific viewer has opened.
                     target = {"KWL_CONSOLE_LISTEN": "windows", "KWL_CONSOLE_OPEN windows": "windows",
                               "KWL_CONSOLE_OPEN macos": "macos"}.get(line)
+                    if app_stream:
+                        if line == "KWL_WINDOWS_VIEWER_STARTED":
+                            raise RuntimeError("Use an OSWIZ_SURFACES=1 desktop for Windows app windows")
+                        if target == "windows":
+                            continue
+                        if line == "KWL_SURFACE_STARTED":
+                            target = "windows"
                     if target and links[target] and target not in connected:
                         connected.add(target)
                         owner = preview if target == "windows" else None
                         threading.Thread(target=attach, daemon=True,
-                                         args=(vm, target, links[target], sources[target], owner, failures)).start()
+                                         args=(vm, target, links[target], sources[target], owner, failures,
+                                               app_stream and target == "windows")).start()
                 status = vm.wait()
                 if failures:
                     raise RuntimeError(failures[0])
@@ -176,6 +192,7 @@ if __name__ == "__main__":
     parser.add_argument("iso", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--windows-socket", type=Path, help="Private companion screen.sock on Linux")
+    mode.add_argument("--windows-app-socket", type=Path, help="Private guest app port for an OSWIZ_SURFACES=1 CD")
     mode.add_argument("--setup-preview", action="store_true", help="Inspect the embedded Windows installer in a disposable VM")
     mode.add_argument("--check", action="store_true", help="Headless desktop boot test with automatic shutdown")
     mac = parser.add_mutually_exclusive_group()
@@ -187,6 +204,9 @@ if __name__ == "__main__":
     parser.add_argument("--uefi-probe", action="store_true", help="Require the two-slot desktop firmware probe")
     optical_probe.options(parser)
     args = parser.parse_args()
+    app_stream = bool(args.windows_app_socket)
+    if app_stream:
+        args.windows_socket = args.windows_app_socket
     if args.uefi_probe and (args.macos_ssh or args.windows_socket or args.setup_preview or args.macos_socket):
         parser.error("Use --uefi-probe alone or with --check")
     if args.setup_preview != bool(args.windows_sha256) or args.setup_preview != bool(args.ovmf):
@@ -208,8 +228,9 @@ if __name__ == "__main__":
                 parser.error("--macos-ssh requires an interactive Linux launch")
             from macos.macmedia import forward_screen
             with forward_screen(*args.macos_ssh) as (sock, _):
-                run(args.iso, args.windows_socket, False, sock, config)
+                run(args.iso, args.windows_socket, False, sock, config, app_stream=app_stream)
         else:
-            run(args.iso, args.windows_socket, args.check, args.macos_socket, config, args.uefi_probe, dvd, args.reader)
+            run(args.iso, args.windows_socket, args.check, args.macos_socket, config, args.uefi_probe, dvd, args.reader,
+                app_stream=app_stream)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))

@@ -91,8 +91,19 @@ def verified_answer(path, expected):
     return data
 
 
+def app_devices(tools_fd=None):
+    devices = ["-device", "virtio-serial-pci,id=wzfbus",
+               "-chardev", "socket,id=wzf,path=windows-wzf.sock,server=on,wait=off",
+               "-device", "virtserialport,bus=wzfbus.0,chardev=wzf,name=org.oswiz.windows.0"]
+    if tools_fd is not None:
+        devices.extend(["-drive", f"if=ide,index=2,media=cdrom,format=raw,readonly=on,file=/proc/self/fd/{tools_fd}"])
+    return devices
+
+
 def command(iso_fd, probe, kvm, vnc_socket=False, iso_offset=0, iso_length=None, wait_viewer=False,
-            *, dvd_answer=False):
+            *, dvd_answer=False, app_port=False, tools_fd=None):
+    if (app_port and (iso_fd is not None or probe)) or (tools_fd is not None and not app_port):
+        raise ValueError("Guest app devices require --boot and --app-port")
     if wait_viewer and (probe or not vnc_socket):
         raise ValueError("--wait-viewer requires a persistent --vnc-socket session")
     dvd = []
@@ -114,6 +125,7 @@ def command(iso_fd, probe, kvm, vnc_socket=False, iso_offset=0, iso_length=None,
         "-tpmdev", "emulator,id=tpm0,chardev=tpm", "-device", "tpm-crb,tpmdev=tpm0",
         "-device", "VGA",
         "-drive", "if=ide,index=0,file=fresh.raw,format=raw,media=disk",
+        *(app_devices(tools_fd) if app_port else []),
         *([
             *dvd,
             *([] if dvd_answer else [
@@ -171,19 +183,27 @@ def pin_display(path):
 
 
 @contextmanager
-def virtual_machine(args, state, fds, vnc):
-    path = state / "screen.sock"
-    if vnc and os.path.lexists(path):
+def virtual_machine(args, state, fds, vnc, app_port=False):
+    paths = []
+    if vnc:
+        paths.append(state / "screen.sock")
+    if app_port:
+        paths.append(state / "windows-wzf.sock")
+    if any(os.path.lexists(path) for path in paths):
         raise ValueError("display socket already exists")
-    pinned = None
+    pins = {}
     try:
         with process(args, state, pass_fds=fds) as vm:
-            if vnc:
+            for path in paths:
                 wait_socket(vm, path)
-                pinned = pin_display(path)
+                pins[path] = pin_display(path)
+            if app_port:
+                print("Private Windows app socket", paths[-1], flush=True)
             yield vm
     finally:
-        if pinned is not None:
+        for path, pinned in pins.items():
+            if pinned is None:
+                continue
             # QEMU 8.2 can leave its Unix VNC socket behind on a clean exit.
             # Only unlink our own socket in the checked private directory.
             try:
@@ -259,7 +279,7 @@ def probe_boot(vm, state, seconds):
     control_boot(vm, state, seconds, False)
 
 
-def launch(state, opts, fd=None):
+def launch(state, opts, fd=None, tools_fd=None):
     check_state(state)
     if opts.vnc_socket and os.path.lexists(state / "screen.sock"):
         raise ValueError("display socket already exists")
@@ -268,11 +288,11 @@ def launch(state, opts, fd=None):
     with process(["swtpm", "socket", "--tpm2", "--tpmstate", "dir=tpm",
                   "--ctrl", "type=unixio,path=tpm.sock,mode=0600", "--terminate"], state) as tpm:
         wait_socket(tpm, state / "tpm.sock")
-        fds = () if fd is None else (fd,)
+        fds = tuple(f for f in (fd, tools_fd) if f is not None)
         probe = opts.probe_seconds or opts.setup_preview
         args = command(fd, probe, opts.kvm, opts.vnc_socket, opts.iso_offset, opts.iso_length,
-                       opts.wait_viewer, dvd_answer=opts.dvd_answer)
-        with virtual_machine(args, state, fds, opts.vnc_socket) as vm:
+                       opts.wait_viewer, dvd_answer=opts.dvd_answer, app_port=opts.app_port, tools_fd=tools_fd)
+        with virtual_machine(args, state, fds, opts.vnc_socket, opts.app_port) as vm:
             if opts.vnc_socket and not opts.wait_viewer:
                 print("Private VNC socket", state / "screen.sock", flush=True)
             if probe:
@@ -303,6 +323,9 @@ def main():
     parser.add_argument("--wait-viewer", action="store_true",
                         help="hold a persistent --vnc-socket VM at reset until a viewer initializes")
     parser.add_argument("--kvm", action="store_true")
+    parser.add_argument("--app-port", action="store_true", help="expose a private WZF1/WZN1 socket for an installed guest")
+    parser.add_argument("--app-tools", type=Path, help="read-only guest tool CD on --boot with --app-port")
+    parser.add_argument("--app-tools-sha256", help="expected SHA-256 of the entire tool CD")
     parser.add_argument("--image-index", type=int, default=1)
     parser.add_argument("--locale", default="en-US")
     parser.add_argument("--stock", action="store_true")
@@ -312,10 +335,20 @@ def main():
     if opts.probe_seconds is not None and not 30 <= opts.probe_seconds <= 2400:
         parser.error("probe duration must be 30 to 2400 seconds")
     state = opts.state.absolute()
+    if (opts.app_port and not opts.boot) or (
+            (opts.app_tools or opts.app_tools_sha256) and not (opts.app_port and opts.app_tools
+                                                              and opts.app_tools_sha256)):
+        parser.error("Use --boot --app-port and pair optional --app-tools with --app-tools-sha256")
     if opts.boot:
         if (opts.iso or opts.sha256 or opts.ovmf or opts.probe_seconds or opts.setup_preview
                 or opts.iso_offset or opts.iso_length is not None or opts.answer or opts.dvd_answer):
-            parser.error("--boot accepts --state, --kvm, --vnc-socket and --wait-viewer")
+            parser.error("Installation and probe options are not valid for --boot")
+        if opts.app_tools:
+            if opts.app_tools.suffix.lower() != ".iso":
+                parser.error("Expected a guest tools ISO")
+            with regular(opts.app_tools) as tools:
+                verify_iso(tools, 0, None, opts.app_tools_sha256)
+                return launch(state, opts, tools_fd=tools.fileno())
         return launch(state, opts)
     if not (opts.iso and opts.iso.suffix.lower() == ".iso" and opts.sha256 and opts.ovmf):
         parser.error("--install requires --iso file.iso, --sha256 and --ovmf")

@@ -167,8 +167,9 @@ impl Screen {
                     .frame(ram, get(c, 0x550), get(c, RAX) as u32 as usize)
                     .is_some();
             }
-            (0x5750, true) => u32::from(self.consoles[0].is_some()),
-            (0x5760, true) => u32::from(self.consoles[1].is_some()),
+            (0x5750 | 0x5760, true) => self.consoles[usize::from(port == 0x5760)]
+                .as_ref()
+                .map_or(0, |channel| channel.profile),
             (0x5754 | 0x5758 | 0x5764 | 0x5768, false) => {
                 let Some(cons) = self.consoles[usize::from(port >= 0x5760)].as_mut() else {
                     return false;

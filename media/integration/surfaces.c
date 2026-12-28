@@ -1,4 +1,4 @@
-// Two independently managed X11 windows backed by native Windows controls.
+// Two Win32 controls (WZF1) or one classic Notepad client (WZN1).
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <errno.h>
@@ -19,6 +19,7 @@ struct surface {
     uint32_t checksum;
 };
 static struct surface windows[2];
+static int mode; // 0 until the first header, 1 for controls, 2 for Notepad
 static Display *display;
 static Window root;
 static Atom protocols, delete_window;
@@ -45,6 +46,10 @@ static int create_window(struct surface *s) {
     int edit = s == windows;
     XClassHint cls = { edit ? "oswiz-edit" : "oswiz-list",
                        edit ? "OsWizWinEdit" : "OsWizWinList" };
+    if (mode == 2) {
+        cls.res_name = "oswiz-notepad";
+        cls.res_class = "OsWizWinNotepad";
+    }
     XSizeHints hints = { .flags = USPosition | PMinSize | PMaxSize,
                          .x = edit ? 196 : 636, .y = 252,
                          .min_width = WIDTH, .max_width = WIDTH,
@@ -60,7 +65,7 @@ static int create_window(struct surface *s) {
     s->window = XCreateSimpleWindow(display, root, hints.x, hints.y, WIDTH, HEIGHT, 0, 0, 0);
     XSetWMNormalHints(display, s->window, &hints);
     XSetClassHint(display, s->window, &cls);
-    const char *title = edit ? "Windows - Edit" : "Windows - List";
+    const char *title = mode == 2 ? "Notepad (Windows VM) - Temporary" : edit ? "Windows - Edit" : "Windows - List";
     XStoreName(display, s->window, title);
     XChangeProperty(display, s->window, XInternAtom(display, "_NET_WM_NAME", False),
                     XInternAtom(display, "UTF8_STRING", False), 8, PropModeReplace,
@@ -82,7 +87,11 @@ static int receive_frame(int fd) {
     have += (size_t)n;
     if (have < need) return 0;
     unsigned id = word(frame + 4), w = word(frame + 6), h = word(frame + 8);
-    if (memcmp(frame, "WZF1", 4) || id < 1 || id > 2 || word(frame + 10)) return -1;
+    int kind = !memcmp(frame, "WZF1", 4) ? 1 : !memcmp(frame, "WZN1", 4) ? 2 : 0;
+    if (!kind || (mode && mode != kind) || id < 1 || id > (kind == 2 ? 1u : 2u) ||
+        word(frame + 10)) return -1;
+    mode = kind;
+    if (mode == 2) windows[1].closed = 1;
     struct surface *s = &windows[id - 1];
     if (s->closed) return -1;
     if (!w && !h) {

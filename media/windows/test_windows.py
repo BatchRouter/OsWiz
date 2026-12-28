@@ -16,6 +16,19 @@ from prepare import answer, volume
 
 
 class MediaTests(unittest.TestCase):
+    def test_guest_app_port_only_on_explicit_installed_boot(self):
+        baseline = guest.command(None, False, False)
+        self.assertNotIn("org.oswiz.windows.0", " ".join(baseline))
+        cmd = guest.command(None, False, False, app_port=True, tools_fd=14)
+        self.assertIn("socket,id=wzf,path=windows-wzf.sock,server=on,wait=off", cmd)
+        self.assertIn("virtserialport,bus=wzfbus.0,chardev=wzf,name=org.oswiz.windows.0", cmd)
+        self.assertIn("if=ide,index=2,media=cdrom,format=raw,readonly=on,file=/proc/self/fd/14", cmd)
+        self.assertIn("order=c", cmd)
+        self.assertEqual(cmd[cmd.index("-nic") + 1], "none")
+        for fd, probe, port in [(4, False, True), (None, True, True), (None, False, False)]:
+            with self.assertRaises(ValueError):
+                guest.command(fd, probe, False, app_port=port, tools_fd=14)
+
     def test_no_setup_usb_when_answer_is_on_dvd(self):
         cmd = " ".join(guest.command(5, True, False, dvd_answer=True))
         self.assertIn("ide-cd", cmd)

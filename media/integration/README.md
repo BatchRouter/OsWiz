@@ -1,5 +1,9 @@
 # Windows apps in ShellWiz
 
+For a disposable Windows VM with classic Notepad, see the
+[private virtio-serial experiment](GUEST-SURFACES.md). It requires a reviewed
+LTSC binary and projects only a new temporary document.
+
 For a diskless test of separate windows without a RemoteApp server, use the
 [Windows controls experiment](CONTROLS.md). It projects two Win32 controls
 from the Windows host. The rest of this page describes the RemoteApp path.

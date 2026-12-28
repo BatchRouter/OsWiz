@@ -188,7 +188,8 @@ def run(iso, host, check=False, evidence=None):
         folder = Path(tmp)
         port = folder / "windows"
         serial = folder / "serial"
-        args = boot.machine(os.environ.get("QEMU", "qemu-system-x86_64"), iso, port, check)
+        args = boot.machine(os.environ.get("QEMU", "qemu-system-x86_64"), iso, port, check,
+                            windows_apps=True)
         link = None
         args[args.index("-serial") + 1] = "file:" + str(serial)
         args.extend(["-qmp", "stdio"])

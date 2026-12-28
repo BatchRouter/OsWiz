@@ -137,7 +137,7 @@ def run(iso, source, check=False, evidence=None):
     with tempfile.TemporaryDirectory(prefix="oswiz-mac-", dir="/tmp") as tmp:
         serial, port = Path(tmp) / "serial", Path(tmp) / "macos"
         args = boot.machine(os.environ.get("QEMU", "qemu-system-x86_64"), iso,
-                            headless=check, mac_link=port)
+                            headless=check, mac_link=port, mac_apps=True)
         args[args.index("-serial") + 1] = "file:" + str(serial)
         args.extend(["-qmp", "stdio"])
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
