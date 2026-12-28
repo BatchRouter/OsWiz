@@ -1,5 +1,11 @@
 # OsWiz boot media
 
+[Create an ISO and boot SetupWiz](setupwiz/README.md). The optional Linux
+installer runs inside ShellWiz and displays live Windows Setup frames. The
+separate PC tool, `builder.py`, only packages media. The WHPX lab still runs
+Windows in a separate guest on the host. A Mac restore image on the CD
+requires the [Apple silicon host](macos/host/README.md) to run.
+
 **KernelWiz remains the first OS kernel.** A BIOS CD starts GRUB, which loads the Rust KernelWiz monitor and one data module. KernelWiz checks SVM and nested paging, runs an I/O probe, checks the guest memory boundary, owns the display and input devices, and starts a RAM-only Linux guest. Linux runs the real ShellWiz session. The monitor continues to handle I/O each time the guest presents a frame or polls for input.
 
 This is a one-CPU QEMU TCG experiment. It requires the simulated AMD CPU and deliberately refuses hardware it has not verified. Do not write it to a laptop drive. Host GPU acceleration, durable user storage, hardware isolation and native game performance are outside this result. The monitor lends the emulated PIC, timer and CMOS to the sole guest. Use only trusted lab payloads. Treat the guest-root desktop and unencrypted local display channels as a single trust domain.

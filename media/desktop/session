@@ -11,15 +11,21 @@ mkdir -p "$HOME/Desktop" "$HOME/.local/state" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
 chmod 700 "$XDG_RUNTIME_DIR"
 chmod 1777 /tmp/.X11-unix
 printf '%s\n' '{"mode":"ours"}' > "$XDG_CONFIG_HOME/ShellWiz/wallpaper.json"
-if [ -x /usr/bin/wiz-companion ]; then
+windows_apps=0
+mac_apps=0
+if [ -x /usr/local/bin/wiz-surfaces ] &&
+    { [ ! -x /usr/bin/wiz-companion ] || /usr/local/bin/wiz-console --apps windows; }; then
+    windows_apps=1
+    touch /run/wiz/windows.apps
+fi
+if [ -x /usr/local/bin/mac-viewer ] &&
+    { [ ! -x /usr/bin/wiz-companion ] || /usr/local/bin/wiz-console --apps macos; }; then
+    mac_apps=1
+    touch /run/wiz/macos.apps
+fi
+if [ -x /usr/bin/wiz-companion ] && [ ! -x /usr/local/bin/setupwiz ]; then
     for system in windows macos; do
-        if [ "$system" = macos ] && [ -x /usr/local/bin/mac-viewer ]; then
-            # Reserve the companion lock before ShellWiz starts. Even a menu
-            # launch must never put the RFB viewer on the WZM1 socket.
-            exec 9>/run/wiz/macos.lock
-            flock -n 9
-            continue
-        fi
+        [ ! -f "/run/wiz/$system.apps" ] || continue
         entry=oswiz-$system.desktop
         install -m 700 "/usr/share/applications/$entry" "$HOME/Desktop/$entry"
     done
@@ -75,7 +81,7 @@ if { [ -x /usr/bin/wiz-companion ] || [ -x /usr/local/bin/wiz-surfaces ] ||
     kill -0 "$monitor" 2>/dev/null && [ -x /usr/local/bin/wiz-console ]; then
     /usr/local/bin/wiz-console >/dev/console 2>&1 &
     consoles=$!
-    if [ -x /usr/local/bin/mac-viewer ]; then
+    if [ "$mac_apps" = 1 ]; then
         (
             socket=/run/wiz/macos.sock
             attempt=0
@@ -97,14 +103,22 @@ if [ -n "${consoles:-}" ] &&
         sleep .1
         attempt=$((attempt + 1))
     done
-    if [ -S "$socket" ] && [ -x /usr/local/bin/wiz-surfaces ]; then
+    if [ -S "$socket" ] && [ "$windows_apps" = 1 ]; then
         /usr/local/bin/wiz-surfaces "$socket" >/dev/console 2>&1 &
         echo KWL_SURFACE_STARTED
+    elif [ -x /usr/local/bin/setupwiz ]; then
+        echo KWL_SETUP_LAUNCHED
+        /usr/local/bin/setupwiz >/dev/console 2>&1 || echo KWL_SETUP_FAILED
+        echo KWL_SETUP_EXIT
     elif [ -S "$socket" ]; then
         wiz-companion windows &
         echo KWL_WINDOWS_VIEWER_STARTED
     else
         echo KWL_WINDOWS_VIEWER_UNAVAILABLE
     fi
+elif [ -x /usr/local/bin/setupwiz ]; then
+    echo KWL_SETUP_LAUNCHED
+    /usr/local/bin/setupwiz >/dev/console 2>&1 || echo KWL_SETUP_FAILED
+    echo KWL_SETUP_EXIT
 fi
 wait "$shell"

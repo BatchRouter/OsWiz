@@ -1,0 +1,175 @@
+use eframe::egui;
+use serde_json::Value;
+use std::io::{self, BufRead, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+
+pub enum Event {
+    Frame(egui::ColorImage),
+    Stage(i64, String),
+    End(bool),
+}
+
+pub struct Runner {
+    pub rx: Receiver<Event>,
+    pub input: Option<UnixStream>,
+}
+
+fn read_event(stream: &mut impl Read) -> Option<Event> {
+    let mut buffer = [0; 5];
+    stream.read_exact(&mut buffer).ok()?;
+    let len = u32::from_le_bytes(buffer[1..].try_into().ok()?) as usize;
+    if len > 8 << 20 {
+        return None;
+    }
+    let mut payload = vec![0; len];
+    stream.read_exact(&mut payload).ok()?;
+    match buffer[0] {
+        b'S' if len <= 512 => {
+            let value: Value = serde_json::from_slice(&payload).ok()?;
+            let n = value.get("step")?.as_i64()?;
+            if !(-1..=4).contains(&n) {
+                return None;
+            }
+            Some(Event::Stage(n, value["message"].as_str()?.to_owned()))
+        }
+        b'P' => {
+            let mut reader =
+                image::ImageReader::with_format(io::Cursor::new(payload), image::ImageFormat::Png);
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(4096);
+            limits.max_image_height = Some(3072);
+            limits.max_alloc = Some(100 << 20);
+            reader.limits(limits);
+            let pixels = reader.decode().ok()?.into_rgba8();
+            let size = [pixels.width() as usize, pixels.height() as usize];
+            Some(Event::Frame(egui::ColorImage::from_rgba_unmultiplied(
+                size, &pixels,
+            )))
+        }
+        _ => None,
+    }
+}
+
+// Only the guest-side console provided by KernelWiz can start this session.
+// A standalone CD still opens the installer and can continue into ShellWiz.
+pub fn connect() -> Option<(UnixStream, u8)> {
+    let mut pipe = UnixStream::connect("/run/wiz/windows.sock").ok()?;
+    pipe.set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .ok()?;
+    let mut greeting = [0u8; 5];
+    pipe.read_exact(&mut greeting).ok()?;
+    if &greeting[..4] != b"OWS1" || greeting[4] > 3 {
+        return None;
+    }
+    pipe.set_read_timeout(None).ok()?;
+    Some((pipe, greeting[4]))
+}
+
+pub fn launch(ctx: egui::Context, config: &Value, mut input: UnixStream) -> io::Result<Runner> {
+    let mut stream = input.try_clone()?;
+    writeln!(input, "{config}")?;
+    let (tx, rx) = mpsc::sync_channel(3);
+    thread::spawn(move || {
+        while let Some(event) = read_event(&mut stream) {
+            let frame = matches!(event, Event::Frame(_));
+            if tx.send(event).is_err() {
+                return;
+            }
+            if frame && stream.write_all(b"F").is_err() {
+                break;
+            }
+            ctx.request_repaint();
+        }
+        let _ = tx.send(Event::End(false));
+        ctx.request_repaint();
+    });
+    Ok(Runner {
+        rx,
+        input: Some(input),
+    })
+}
+
+impl Drop for Runner {
+    fn drop(&mut self) {
+        if let Some(mut input) = self.input.take() {
+            let _ = input.write_all(b"X");
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mac {
+    pub fraction: f32,
+    pub status: &'static str,
+}
+
+fn parse_mac(line: &str) -> Option<Mac> {
+    let event: Value = serde_json::from_str(line.strip_prefix("OSWIZ_MAC_EVENT ")?).ok()?;
+    let fraction = event.get("progress")?.as_f64()?;
+    if !(0.0..=1.0).contains(&fraction) {
+        return None;
+    }
+    let status = match event["stage"].as_str()? {
+        "installing" => "Restoring macOS on the Mac",
+        "installed" => "Restore complete",
+        "setup" => "Finish Setup Assistant on the Mac",
+        "running" => "Mac VM running",
+        "failed" => "Restore failed on the Mac",
+        "stopped" => "Mac VM stopped",
+        _ => return None,
+    };
+    Some(Mac {
+        fraction: fraction as f32,
+        status,
+    })
+}
+
+// Opt-in local event log supplied by the Mac operator. Ignore partial records,
+// arbitrary log text and remote messages. No shell command or guest data here.
+pub fn mac_status() -> Option<Mac> {
+    let file = std::fs::File::open(std::env::var_os("OSWIZ_MAC_EVENTS")?).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut content = io::BufReader::new(file);
+    use std::io::Seek;
+    if content.get_ref().metadata().ok()?.len() > 32768 {
+        content.seek(io::SeekFrom::End(-32768)).ok()?;
+        content.skip_until(b'\n').ok()?;
+    }
+    let mut buf = Vec::new();
+    content.take(32768).read_to_end(&mut buf).ok()?;
+    let lines = std::str::from_utf8(&buf).ok()?;
+    lines[..lines.rfind('\n')?]
+        .lines()
+        .rev()
+        .take(128)
+        .find_map(parse_mac)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn mac_rejects_bad_data() {
+        assert!(parse_mac("hello").is_none());
+        assert!(parse_mac(r#"OSWIZ_MAC_EVENT {"stage":"running","progress":2}"#).is_none());
+        assert!(parse_mac(r#"OSWIZ_MAC_EVENT {"stage":"unknown","progress":0.5}"#).is_none());
+        let s = parse_mac(r#"OSWIZ_MAC_EVENT {"stage":"setup","progress":1,"message":"ignored"}"#)
+            .unwrap();
+        assert_eq!(s.fraction, 1.0);
+        assert!(s.status.contains("Setup Assistant"));
+    }
+    #[test]
+    fn event_bounds() {
+        for s in [
+            &b"P\xff\xff\xff\xff"[..],
+            b"Z\x00\x00\x00\x00",
+            b"S\x01\x00\x00\x00{",
+        ] {
+            assert!(read_event(&mut s.to_owned().as_slice()).is_none());
+        }
+    }
+}

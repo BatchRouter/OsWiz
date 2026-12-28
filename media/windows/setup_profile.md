@@ -1,0 +1,15 @@
+# Windows setup profile for a new disposable VM
+
+The installer can reuse your name, region, keyboard and time zone. Windows records the name as [RegisteredOwner](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-shell-setup-registeredowner). **Finish account setup in the Windows window.** Enter the same name if Windows offers a local account, or sign in as required by the edition. Choose credentials there. The profile supplies no passwords, account creation, automatic sign-in, product key or license acceptance. The guest has no network by default, so an edition requiring online sign-in may stop at that step.
+
+The installer uses the selected image's default language for Setup and the Windows [display language](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-international-core-uilanguage). The shared region sets formats and the system locale. The [keyboard](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-international-core-inputlocale) is independently selectable. A different display language needs suitable media or an available language pack. A single exported Tiny11 image always uses index 1. Check the original edition and evaluation status, including for LTSC. The profile cannot change them.
+
+## VM integration
+
+Call `setup_profile.validate_profile` before allocating state. Pass the same keywords to `setup_profile.profile_volume` to obtain the FAT12 bytes. Obtain `index`, `media_locale`, `tiny11` and `slim` from the checked installation media. Use `fresh_disposable=True` only after restricting the launch to a new disposable guest with a single blank virtual disk. The XML creates and formats partitions on disk 0. Never attach this answer volume to hardware, a reused disk or an existing VM. Keep the volume private because it contains the owner's name.
+
+Attach the new answer volume as guest-writable removable USB with disposable writes. Keep the Windows DVD read-only. [Windows Setup's implicit search order](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/windows-setup-automation-overview?view=windows-11) checks writable removable media before read-only media. Two read-only devices would depend on drive-letter order. Higher-priority cached answers can exist on a reused guest.
+
+The profile supplies a complete answer because Setup selects a file per pass. It preserves the [regular Tiny11 Builder preset](https://github.com/ntdevlabs/tiny11builder/blob/winui-v0.2.0/src/Tiny11Builder.Core/UnattendBuilder.cs) with [compact installation](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/compact-os), dynamic updates disabled, OEM registration hidden and account screens available. It rejects a second app cleanup for Tiny11.
+
+The unit tests inspect the FAT image and its XML. Confirm USB selection, partition creation, language and the account prompt separately in an authorized disposable guest.

@@ -138,6 +138,13 @@ Categories=System;
         files["usr/bin/kw-frame"] = frame.read_bytes()
     files["etc/kw-desktop"] = b"RAM-only desktop\n"
     files["etc/hosts"] = b"127.0.0.1 localhost oswiz\n"
+    if setup := os.environ.get("OSWIZ_SETUPWIZ"):
+        binary = Path(setup).resolve(strict=True)
+        with binary.open("rb") as stream:
+            header = stream.read(20)
+        if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\x3e\x00":
+            raise ValueError("SetupWiz must be an x86-64 Linux executable")
+        files["usr/local/bin/setupwiz"] = binary
     for variable in ("OSWIZ_DISPLAY_OVERLAY", "OSWIZ_REMOTEAPP_OVERLAY"):
         overlay = os.environ.get(variable)
         if not overlay:

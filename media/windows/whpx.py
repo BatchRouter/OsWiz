@@ -1,0 +1,152 @@
+"""Preview a verified Windows DVD inside ShellWiz on a Windows WHPX host."""
+import argparse
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import boot
+import uefi
+from disc import Disc
+from integration.native_windows import Session, pinned
+
+
+def setup(qemu, dvd, offset, length):
+    """Diskless DVD boot. QEMU connects directly to the desktop's private socket."""
+    raw = {"driver": "raw", "node-name": "dvd", "read-only": True, "offset": offset, "size": length,
+           "file": {"driver": "file", "filename": str(dvd.absolute()), "read-only": True}}
+    return [qemu, "-no-user-config", "-nodefaults", "-no-reboot", "-nic", "none",
+            "-monitor", "none", "-serial", "none", "-machine", "q35", "-accel", "whpx",
+            "-cpu", "host", "-smp", "4", "-m", "4096", "-device", "VGA",
+            "-drive", "if=pflash,unit=0,format=raw,readonly=on,file=code.fd",
+            "-drive", "if=pflash,unit=1,format=raw,file=vars.fd",
+            "-blockdev", json.dumps(raw),
+            "-device", "ide-cd,bus=ide.2,drive=dvd,id=setup", "-boot", "order=d",
+            "-display", "none", "-vnc", "unix:windows.sock,reverse=on"]
+
+
+@contextmanager
+def process(command, folder, serial, name):
+    with subprocess.Popen([*command, "-qmp", "stdio"], cwd=folder, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as vm:
+        watchdog = threading.Timer(650, vm.kill)
+        watchdog.start()
+        try:
+            hello = vm.stdout.readline()
+            if not hello or "QMP" not in json.loads(hello):
+                raise RuntimeError(f"Unable to start {name}")
+            session = Session(vm, serial)
+            session.request("qmp_capabilities")
+            yield session, watchdog
+        finally:
+            watchdog.cancel()
+            if vm.poll() is None:
+                vm.terminate()
+                try:
+                    vm.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    vm.kill()
+                    vm.wait()
+
+
+def run(args):
+    if sys.platform != "win32":
+        raise ValueError("This preview requires a Windows WHPX host")
+    qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64.exe"))
+    if not qemu:
+        raise ValueError("Set QEMU to a Windows build with WHPX and VNC")
+    if args.evidence:
+        args.evidence = args.evidence.absolute()
+        args.evidence.mkdir(mode=0o700)
+    print("Checking desktop CD and installer media…", flush=True)
+    with Disc(args.iso) as cd, tempfile.TemporaryDirectory(prefix="oswiz-whpx-") as tmp:
+        if args.iso_sha256.lower() != cd.verify_image():
+            raise ValueError("Unexpected desktop ISO digest")
+        if args.dvd:
+            dvd = pinned(args.dvd, args.dvd_sha256)
+            offset, length = 0, dvd.stat().st_size
+            print("External DVD control", flush=True)
+        else:
+            region, answer, opts = cd.windows(args.dvd_sha256)
+            if answer is not None or opts.get("profile") != "tiny11":
+                raise ValueError("Expected the combined Tiny11 profile")
+            dvd, offset, length = cd.path, region.start, region.length
+            print(f"Embedded Tiny11 DVD offset={offset} length={length}", flush=True)
+        if not length or length % 2048:
+            raise ValueError("Expected an optical image")
+        folder = Path(tmp)
+        flash = uefi.firmware(args.ovmf, reader="preview")
+        split = uefi.READER_FIRMWARE[0][1]
+        (folder / "vars.fd").write_bytes(flash[:split])
+        (folder / "code.fd").write_bytes(flash[split:])
+        serial = folder / "desktop.log"
+        cmd = boot.machine(qemu, cd.path, Path("windows.sock"), headless=args.evidence is not None)
+        cmd[cmd.index("-serial") + 1] = "file:desktop.log"
+        with process(cmd, folder, serial, "desktop") as (desktop, desktop_timer):
+            text = desktop.wait(lambda s: "KWL_CONSOLE_OPEN windows" in s, 450)
+            boot.verify(text.splitlines())
+            cd.unchanged()
+            if getattr(args, "setupwiz", False):
+                from setup_host import serve
+                return serve(args, desktop, desktop_timer, folder, serial, qemu, dvd, offset,
+                             length, None if args.dvd else opts)
+            print("Desktop ready under KernelWiz (TCG). Starting diskless Windows (WHPX).", flush=True)
+            with process(setup(qemu, dvd, offset, length), folder, serial, "Windows") as (windows, win_timer):
+                start = time.monotonic()
+                for second in range(1, 106):
+                    if desktop.vm.poll() is not None:
+                        if args.evidence:
+                            raise RuntimeError("Desktop ended early")
+                        return
+                    if windows.vm.poll() is not None:
+                        raise RuntimeError("Windows stopped before preview finished")
+                    time.sleep(max(0, start + second - time.monotonic()))
+                    if second <= 15:
+                        # UEFI's optical boot prompt. Never send an approval or account key.
+                        windows.request("send-key", keys=[{"type": "qcode", "data": "f9"}])
+                    if second in (15, 35, 65, 105):
+                        reads = sum(x["stats"]["rd_bytes"] for x in windows.request("query-blockstats"))
+                        print(f"WHPX seconds={second} reads={reads}", flush=True)
+                        if args.evidence:
+                            for name, guest in (("windows", windows), ("desktop", desktop)):
+                                path = args.evidence / f"{name}-{second}.png"
+                                guest.request("screendump", filename=str(path), format="png")
+                    if not args.evidence and second >= 15:
+                        break
+                if args.evidence:
+                    transcript = desktop.transcript()
+                    shutil.copyfile(serial, args.evidence / "desktop.log")
+                    if "KWL_CONSOLE_RX windows" not in transcript or reads < 1 << 20:
+                        raise RuntimeError("No Windows display data or DVD reads")
+                    print("Display traffic confirmed. Inspect both frames to identify the Setup screen.")
+                    return
+                desktop_timer.cancel()
+                win_timer.cancel()
+                while desktop.vm.poll() is None and windows.vm.poll() is None:
+                    time.sleep(.5)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--iso", type=Path, required=True, help="trusted desktop or combined Tiny11 ISO")
+    parser.add_argument("--iso-sha256", required=True, help="whole OsWiz ISO digest")
+    parser.add_argument("--dvd", type=Path, help="explicit external DVD control instead of the embedded Tiny11 DVD")
+    parser.add_argument("--dvd-sha256", required=True)
+    parser.add_argument("--ovmf", type=Path, required=True)
+    parser.add_argument("--setupwiz", action="store_true", help="use the SetupWiz guest CD and private preview channel")
+    parser.add_argument("--evidence", type=Path, help="capture both displays headlessly to a new directory and exit")
+    try:
+        run(parser.parse_args())
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()
