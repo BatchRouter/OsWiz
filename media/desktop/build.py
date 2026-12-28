@@ -57,19 +57,25 @@ def payload():
     for name in ("Xtigervnc", "xkbcomp", "xwininfo", "xprop", "xmessage", "openbox",
                  "xcompmgr", "dbus-run-session", "dbus-daemon", "dbus-uuidgen", "gsettings"):
         files[f"usr/bin/{name}"] = source(f"usr/bin/{name}")
-    # Linux x64 release v0.1.17, PR 123 and the earlier preview.
+    # Linux x64 releases v0.1.18, v0.1.17, PR 123 and the earlier preview.
     # Pin the executable itself. A package digest alone does not bind
     # a previously extracted staging tree to that package.
     shell = STAGE / "bin/shellwiz"
     if hashlib.sha256(shell.read_bytes()).hexdigest() not in {
+        "8bbb02ff34d635be1b5db766cbfcd6f8163d4f020ed00f83ceae8db635ccc0aa",
         "1435e9e87bf890e828924716f7006ad499b806489526b8dec47e895725c3d7cb",
         "c0d060c148ab162329099c09c3cd0468fb278231aac205b5bb4724fff850343c",
         "ccc5d00d5471ab94d64cf3b7554260500435ba74734fd1ec9d1589f0e11f4ab6",
     }:
         raise ValueError("Unexpected ShellWiz build")
     files["usr/bin/shellwiz"] = shell
-    files["usr/bin/filewiz"] = pinned(STAGE / "bin/filewiz",
-                                     "da7cea0ad34e9d772adcd136ba50f3ae2ecc75997206013b7f44aacbef23c8e5")
+    filewiz = STAGE / "bin/filewiz"
+    if hashlib.sha256(filewiz.read_bytes()).hexdigest() not in {
+        "385635addcdfa58ce7414b6d10980276bf0df091615be78e080e10c33b9a66d5",
+        "da7cea0ad34e9d772adcd136ba50f3ae2ecc75997206013b7f44aacbef23c8e5",
+    }:
+        raise ValueError("Unexpected FileWiz build")
+    files["usr/bin/filewiz"] = filewiz
     for relative in ("applications/com.batchrouter.FileWiz.desktop", "applications/filewiz-view.desktop",
                      "icons/hicolor/scalable/apps/com.batchrouter.FileWiz.svg"):
         files["usr/share/" + relative] = STAGE / "share" / relative
@@ -81,7 +87,7 @@ def payload():
     for name in ("libGL.so.1", "libGLX_mesa.so.0", "libEGL.so.1", "libEGL_mesa.so.0",
                  "dri/swrast_dri.so"):
         files[str(LIB / name)] = source(LIB / name)
-    for name in ("libX11-xcb.so.1", "libXcursor.so.1", "libXi.so.6", "libXtst.so.6",
+    for name in ("libX11-xcb.so.1", "libXcursor.so.1", "libXi.so.6", "libXtst.so.6", "libXdamage.so.1",
                  "libXrandr.so.2", "libxkbcommon-x11.so.0", "libXinerama.so.1"):
         files[str(LIB / name)] = source(LIB / name)
     files.update(libraries([v for k, v in files.items() if k.startswith(("usr/bin/", "usr/lib/"))]))

@@ -2,13 +2,14 @@
 //! port carries a low user address, never an L1 physical address.
 use super::*;
 use crate::devices::{self, Event};
-const W: usize = 1152;
-const H: usize = 720;
+use kernelwiz::cursor::{HEIGHT as H, MAX_PIXELS, Shape, WIDTH as W};
 const PAGE: usize = 4096;
 const MASK: u64 = 0x000f_ffff_ffff_f000;
 
 pub(super) struct Screen {
     shadow: &'static mut [u32],
+    pointer_pixels: &'static mut [u32],
+    shape: Option<Shape>,
     x: i32,
     y: i32,
     frames: u64,
@@ -46,12 +47,18 @@ impl Screen {
             devices::date(),
             devices::clock()
         );
-        // SAFETY: this 3,317,760-byte area sits in the unused physical range
+        const _: () = assert!((W * H + MAX_PIXELS) * 4 <= 4 * M);
+        // SAFETY: the screen and pointer buffers occupy disjoint parts of
         // 400..404 MiB, separate from control pages, module and Linux RAM.
-        let shadow = unsafe { slice::from_raw_parts_mut(((2048 + 400) * M) as *mut u32, W * H) };
-        shadow.fill(0);
+        let buffers = unsafe {
+            slice::from_raw_parts_mut(((2048 + 400) * M) as *mut u32, W * H + MAX_PIXELS)
+        };
+        buffers.fill(0);
+        let (shadow, pointer_pixels) = buffers.split_at_mut(W * H);
         Some(Self {
             shadow,
+            pointer_pixels,
+            shape: None,
             x: 576,
             y: 360,
             frames: 0,
@@ -81,6 +88,7 @@ impl Screen {
         }
         if top < bottom {
             devices::present(self.shadow, 0, top, W, bottom - top);
+            self.draw_cursor();
         }
         self.frames += 1;
         if self.frames == 1 {
@@ -89,9 +97,53 @@ impl Screen {
         Some(())
     }
 
+    fn erase_cursor(&self) {
+        if let Some(area) = self.shape.and_then(|s| s.clip(self.x, self.y)) {
+            devices::present(self.shadow, area.x, area.y, area.w, area.h);
+        }
+    }
+
+    fn draw_cursor(&self) {
+        if let Some(area) = self.shape.and_then(|s| s.clip(self.x, self.y)) {
+            devices::cursor(area, self.pointer_pixels, self.shadow);
+        }
+    }
+
+    fn cursor(&mut self, ram: &[u8], cr3: u64, va: usize) -> Option<()> {
+        if self.frames == 0
+            || !va.is_multiple_of(PAGE)
+            || va < PAGE
+            || va + 4 + 4 * MAX_PIXELS > 1 << 31
+        {
+            return None;
+        }
+        let p = translate(ram, cr3, va, false)?;
+        let shape = Shape::parse(ram.get(p..p + 4)?)?;
+        // Read the complete sprite before changing the display. The slot is
+        // stopped. Every word lies inside a separately checked user page.
+        let mut phys = p;
+        for (i, pixel) in self.pointer_pixels[..shape.pixels()].iter_mut().enumerate() {
+            let at = (i + 1) * 4;
+            if at.is_multiple_of(PAGE) {
+                phys = translate(ram, cr3, va + at, false)?;
+            }
+            let k = phys + at % PAGE;
+            *pixel = u32::from_le_bytes(ram.get(k..k + 4)?.try_into().ok()?);
+        }
+        if self.shape.is_none() {
+            line!("KW_DISPLAY_CURSOR source=XFixes");
+        }
+        self.erase_cursor();
+        self.shape = Some(shape);
+        self.draw_cursor();
+        Some(())
+    }
+
     fn pointer(&mut self, x: i32, y: i32, l: bool, r: bool) -> u32 {
+        self.erase_cursor();
         self.x = x.clamp(0, W as i32 - 1);
         self.y = y.clamp(0, H as i32 - 1);
+        self.draw_cursor();
         0x80000000
             | self.x as u32
             | ((self.y as u32) << 12)
@@ -101,7 +153,15 @@ impl Screen {
 
     pub(super) fn io(&mut self, c: &mut [u8], ram: &mut [u8], port: usize, read: bool) -> bool {
         let result = match (port, read) {
+            // Only a new client requesting KWZ2 opts in. Existing guests
+            // continue to supply frames with their cursor already included.
+            (0x5740, true) if get(c, RAX) as u32 == 0x4b575a32 => 0x4b575a32,
             (0x5740, true) => 0x4b575a31,
+            (0x574c, false) => {
+                return self
+                    .cursor(ram, get(c, 0x550), get(c, RAX) as u32 as usize)
+                    .is_some();
+            }
             (0x5744, false) => {
                 return self
                     .frame(ram, get(c, 0x550), get(c, RAX) as u32 as usize)

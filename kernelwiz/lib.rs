@@ -4,6 +4,8 @@ use core::ops::Range;
 pub mod acpi;
 pub mod bootfs;
 pub mod bootstage;
+#[cfg(any(feature = "svm-media", test))]
+pub mod cursor;
 pub mod efi;
 pub mod eltorito;
 pub mod events;

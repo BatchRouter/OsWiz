@@ -12,8 +12,14 @@ installed or downloaded. It requires the following inputs.
 * Set `REAL_STAGE` to a new private directory containing the extracted
   `usr/` tree from both original Debian packages. Use `dpkg-deb -x` on
   each package into the same empty parent and set `REAL_STAGE` to its
-  `usr` directory. Do not run installer scripts. Use the FileWiz package
-  pinned in `scripts/wiz-dev.json`. Both app binaries are checked again.
+  `usr` directory. Do not run installer scripts. Both app binaries are checked again.
+* The [ShellWiz v0.1.18 preview](https://github.com/BatchRouter/ShellWiz/releases/tag/v0.1.18)
+  Linux x64 package has SHA-256 `3fc002e48aedef8b081d9fedb4fe99b48e3e75cc524d664d13e947304add63c8`.
+  Its `usr/bin/shellwiz` has SHA-256 `8bbb02ff34d635be1b5db766cbfcd6f8163d4f020ed00f83ceae8db635ccc0aa`.
+  The [FileWiz v0.2.2 release](https://github.com/BatchRouter/FileWiz/releases/tag/v0.2.2)
+  Linux x64 package has SHA-256 `64a1e2bbd0b015d1ebccc417fd42ec11ab26bd181853691c82c8372c986b096f`.
+  Its `usr/bin/filewiz` has SHA-256 `385635addcdfa58ce7414b6d10980276bf0df091615be78e080e10c33b9a66d5`.
+  The earlier FileWiz pin in `scripts/wiz-dev.json` remains supported.
 * The [ShellWiz v0.1.17 Linux x64 prerelease](https://github.com/BatchRouter/ShellWiz/releases/tag/v0.1.17)
   ships `shellwiz-linux-x64.deb` with SHA-256
   `8f5933bf960b8e935406f5a5d3f234c2ab0ee3a520b9d3a88240c842da872f7d`.
@@ -54,6 +60,22 @@ files under `usr/`. The former must supply `usr/local/bin/wiz-link`.
 The guest starts that helper on display `:71` after X11 is ready. The
 session uses a Unix-only display socket and never opens a TCP listener.
 Run only in the disposable guest. The bridge and shell run as guest root.
+
+The display helper uses the XTest, XFixes and XDamage headers and libraries.
+Include `libxdamage-dev` in the build environment. Link version 2 sends
+the current XFixes shape separately. KernelWiz clips it at screen boundaries
+and redraws it from a clean backing buffer on tablet events. The guest
+uses XDamage regions for capture with periodic full refresh. It still
+submits a full buffer and the monitor compares the pages. Version 1 keeps
+the original in-frame cursor. The link needs a trusted, single-vCPU guest.
+
+On one QEMU TCG test, a 12-move replay at 1152×720 measured a median of
+633 ms with the old link and 63 ms with version 2. Both used the same
+ShellWiz 0.1.18 and FileWiz 0.2.2 builds. The slowest move still took
+610 ms. The timer covered QMP tablet injection until a screen dump showed
+changes at both old and new cursor positions. It includes the capture cost.
+Desktop startup took 73 and 90 seconds respectively. App rendering and
+Windows guest performance need their own measurements.
 
 For a **direct Linux control** with the existing local demo kernel and
 QEMU binaries, use the following command. The VM has no disk or network.

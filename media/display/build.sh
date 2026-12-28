@@ -7,7 +7,7 @@ dir=${1:?Pass a new overlay directory}
 mkdir "$dir"
 mkdir -p "$dir/usr/local/bin"
 cc -O2 -Wall -Wextra -Werror -I "${OSWIZ_X11_HEADERS:-/usr/include}" "$here/link.c" \
-    -l:libX11.so.6 -l:libXtst.so.6 -l:libXfixes.so.3 -o "$dir/usr/local/bin/wiz-link"
+    -l:libX11.so.6 -l:libXtst.so.6 -l:libXfixes.so.3 -l:libXdamage.so.1 -o "$dir/usr/local/bin/wiz-link"
 cc -O2 -Wall -Wextra -Werror "$here/console.c" -o "$dir/usr/local/bin/wiz-console"
 if [[ ${OSWIZ_MAC_WINDOWS:-0} == 1 ]]; then
     cc -std=c11 -O2 -Wall -Wextra -Werror -I "${OSWIZ_X11_HEADERS:-/usr/include}" \

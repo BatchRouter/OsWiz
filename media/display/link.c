@@ -5,15 +5,18 @@
 #include <X11/keysym.h>
 #include <X11/extensions/XTest.h>
 #include <X11/extensions/Xfixes.h>
+#include <X11/extensions/Xdamage.h>
 #include <sys/io.h>
 #include <sys/mman.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <time.h>
 #include <unistd.h>
 
-enum { W = 1152, H = 720, BYTES = W * H * 4, ID = 0x5740, FRAME = 0x5744, INPUT = 0x5748 };
+enum { W = 1152, H = 720, BYTES = W * H * 4, ID = 0x5740, FRAME = 0x5744,
+       INPUT = 0x5748, SHAPE = 0x574c, V1 = 0x4b575a31, V2 = 0x4b575a32, SIDE = 64 };
 
 static void key(Display *d, uint8_t byte) {
     static const KeySym special[] = { XK_Left, XK_Right, XK_Up, XK_Down,
@@ -74,6 +77,71 @@ static void cursor(Display *d, uint32_t *pixels) {
     XFree(img);
 }
 
+static void send_page(int port, const void *address) {
+    // Both buffers are page-aligned MAP_32BIT mappings. The monitor consumes
+    // the bytes synchronously before resuming the guest after this OUT.
+    __asm__ volatile ("outl %0,%w1" : : "a" ((uint32_t)(uintptr_t)address), "d" (port) : "memory");
+}
+
+static int send_cursor(Display *d, uint32_t *packet) {
+    XFixesCursorImage *img = XFixesGetCursorImage(d);
+    if (!img) return 0;
+    // Keep the hotspot inside the crop even for oversized custom cursors.
+    unsigned w = img->width > SIDE ? SIDE : img->width;
+    unsigned h = img->height > SIDE ? SIDE : img->height;
+    if (!w || !h || img->xhot >= img->width || img->yhot >= img->height) {
+        XFree(img);
+        return 0;
+    }
+    unsigned x = img->xhot < w ? 0 : img->xhot + 1U - w;
+    unsigned y = img->yhot < h ? 0 : img->yhot + 1U - h;
+    packet[0] = w | (h << 8) | ((img->xhot - x) << 16) | ((img->yhot - y) << 24);
+    for (unsigned j = 0; j < h; ++j)
+        for (unsigned i = 0; i < w; ++i)
+            packet[1 + j*w + i] = img->pixels[(size_t)(y+j)*img->width + x+i];
+    XFree(img);
+    send_page(SHAPE, packet);
+    return 1;
+}
+
+static int capture(Display *d, uint32_t *pixels, int x, int y, int w, int h) {
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x > W-w || y > H-h) return 0;
+    XImage *img = XGetImage(d, DefaultRootWindow(d), x, y, w, h, AllPlanes, ZPixmap);
+    if (!img || img->bytes_per_line != w * 4 || img->bits_per_pixel != 32 ||
+        img->byte_order != LSBFirst || img->red_mask != 0xff0000 ||
+        img->green_mask != 0xff00 || img->blue_mask != 0xff) {
+        if (img) XDestroyImage(img);
+        return 0;
+    }
+    if (w == W) memcpy(pixels + y*W, img->data, (size_t)h*W*4);
+    else for (int j = 0; j < h; ++j)
+        memcpy(pixels + (y+j)*W+x, img->data + j*img->bytes_per_line, (size_t)w*4);
+    XDestroyImage(img);
+    return 1;
+}
+
+static int update(Display *d, uint32_t *pixels, Damage damage, XserverRegion region, int full) {
+    if (!damage) return capture(d, pixels, 0, 0, W, H);
+    // Subtract before reading so paints racing the read cause a new event.
+    XDamageSubtract(d, damage, None, full ? None : region);
+    if (full) return capture(d, pixels, 0, 0, W, H);
+    int count = 0;
+    XRectangle *rects = XFixesFetchRegion(d, region, &count);
+    int ok = rects && count > 0 && count <= 12;
+    for (int i = 0; ok && i < count; ++i) {
+        XRectangle r = rects[i];
+        ok = capture(d, pixels, r.x, r.y, r.width, r.height);
+    }
+    if (rects) XFree(rects);
+    return ok || capture(d, pixels, 0, 0, W, H);
+}
+
+static uint64_t millis(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 int main(void) {
     char cmd[2048];
     FILE *f = fopen("/proc/cmdline", "r");
@@ -82,7 +150,10 @@ int main(void) {
         return 1;
     }
     fclose(f);
-    if (ioperm(ID, 12, 1) != 0 || inl(ID) != 0x4b575a31) {
+    if (ioperm(ID, 16, 1) != 0) return 1;
+    uint32_t version = V2;
+    __asm__ volatile ("inl %w1,%0" : "+a" (version) : "d" (ID));
+    if (version != V1 && version != V2) {
         fputs("KWL_LINK_UNAVAILABLE\n", stderr);
         return 1;
     }
@@ -96,23 +167,48 @@ int main(void) {
     }
     uint32_t *pixels = mmap(NULL, BYTES, PROT_READ | PROT_WRITE,
                             MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
-    if (pixels == MAP_FAILED) return 1;
+    uint32_t *packet = mmap(NULL, (1+SIDE*SIDE)*4, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+    if (pixels == MAP_FAILED || packet == MAP_FAILED) return 1;
+    int damage_event = -1;
+    Damage damage = None;
+    XserverRegion region = None;
+    Window root = DefaultRootWindow(d);
+    if (version == V2) {
+        XFixesSelectCursorInput(d, root, XFixesDisplayCursorNotifyMask);
+        if (XDamageQueryExtension(d, &damage_event, &error)) {
+            damage = XDamageCreate(d, root, XDamageReportNonEmpty);
+            region = XFixesCreateRegion(d, NULL, 0);
+        }
+    }
     fputs("KWL_LINK_READY\n", stderr);
+    fprintf(stderr, "KWL_LINK version=%d damage=%d\n", version == V2 ? 2 : 1, damage != None);
+    int dirty = 1, shape = version == V2;
+    uint64_t next = 0, refresh = 0;
     for (;;) {
-        XImage *img = XGetImage(d, DefaultRootWindow(d), 0, 0, W, H, AllPlanes, ZPixmap);
-        if (!img || img->bytes_per_line != W * 4 || img->bits_per_pixel != 32 ||
-            img->byte_order != LSBFirst || img->red_mask != 0xff0000) {
-            fputs("KWL_LINK_FORMAT_ERROR\n", stderr);
-            return 1;
+        if (poll_input(d) && !damage) dirty = 1;
+        while (XPending(d)) {
+            XEvent e;
+            XNextEvent(d, &e);
+            if (damage && e.type == damage_event + XDamageNotify) dirty = 1;
+            if (version == V2 && e.type == event + XFixesCursorNotify) shape = 1;
         }
-        memcpy(pixels, img->data, BYTES);
-        XDestroyImage(img);
-        cursor(d, pixels);
-        // Keep writes to the shared frame before the synchronous OUT.
-        __asm__ volatile ("outl %0,%w1" : : "a" ((uint32_t)(uintptr_t)pixels), "d" (FRAME) : "memory");
-        for (int i = 0; i < 12; ++i) {
-            usleep(30000);
-            if (poll_input(d)) break;
+        uint64_t now = millis();
+        if ((dirty && now >= next) || now >= refresh) {
+            if (!update(d, pixels, damage, region, now >= refresh)) {
+                fputs("KWL_LINK_FORMAT_ERROR\n", stderr);
+                return 1;
+            }
+            if (version == V1) cursor(d, pixels);
+            send_page(FRAME, pixels);
+            // A capture can itself take hundreds of milliseconds under TCG.
+            // Always leave a gap for input and for the apps to make progress.
+            uint64_t done = millis();
+            if (now >= refresh) refresh = done + (damage ? 4000 : 125);
+            dirty = 0;
+            next = done + (damage ? 65 : 33);
         }
+        if (shape) shape = !send_cursor(d, packet);
+        usleep(8000);
     }
 }

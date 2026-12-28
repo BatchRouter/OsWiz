@@ -149,6 +149,20 @@ pub fn present(pixels: &[u32], x: usize, y: usize, w: usize, h: usize) {
     }
 }
 
+#[cfg(feature = "svm-media")]
+pub fn cursor(area: kernelwiz::cursor::Area, pixels: &[u32], background: &[u32]) {
+    if !VIDEO_READY.load(Ordering::Acquire) {
+        return;
+    }
+    area.paint(pixels, background, |index, color| {
+        if index < WIDTH * HEIGHT {
+            // SAFETY: this is one aligned pixel inside the validated MMIO
+            // aperture used by present(). The backing image stays unchanged.
+            unsafe { core::ptr::write_volatile((VIDEO as *mut u32).add(index), color) };
+        }
+    });
+}
+
 fn controller_write(port: u16, byte: u8) -> bool {
     for _ in 0..10_000 {
         if in8(STATUS) & 2 == 0 {
