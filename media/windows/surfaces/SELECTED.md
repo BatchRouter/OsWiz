@@ -128,3 +128,10 @@ and Enter left its pixels unchanged. The ShellWiz close control removed
 it. A second Notepad opened in the same slot and accepted different text
 while the original editor and Character Map stayed open. The launcher
 covered the next close target. ACPI stopped Windows with exit code zero.
+
+The next run minimized the launcher before closing the remaining windows.
+All three slots closed independently. The panel's **Shut down Windows**
+action stopped the guest with exit code zero. ShellWiz stayed open and
+the third action disappeared on disconnect. The lab disk and firmware
+retained their sizes and modification times. The harness removed its
+temporary state after closing Linux.

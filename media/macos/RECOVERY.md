@@ -2,8 +2,9 @@
 
 This is a diskless experiment for an older x86-64 image. It boots Apple's
 original loader and Darwin kernel and reaches restore startup. A long
-diagnostic reached a spinning cursor over the verbose log. There is no confirmed graphical Recovery
-session, usable Mac desktop, persistent installation or Mac app handoff.
+diagnostic reached a spinning cursor over the verbose log. There is no
+confirmed graphical Recovery session, usable Mac desktop, persistent
+installation or Mac app handoff.
 For the separate Apple silicon IPSW path see [Mac host](README.md).
 
 ## What the graphics trace established
@@ -13,7 +14,7 @@ emulated Penryn CPUs, 2 GiB of RAM, standard VGA, a USB keyboard and a tablet.
 The second DVD must expose the partitioned recovery volume. A control run
 that attached the inner HFS+ bytes directly stalled waiting for the root device.
 
-For this diagnostic only, the local loader passed
+For the diagnostic runs only, the local loader passed
 `boot.efi -v debug=0x108 io=0xd serial=3` and QEMU captured serial output
 in a private file. The normal kit keeps its on-screen text. Keep raw logs
 private because they can include identifiers.
@@ -30,6 +31,11 @@ private because they can include identifiers.
   An arrow and then a spinning wait cursor appeared over the text. The
   last serial message was `Waiting for DSMOS...`. The first run ended
   earlier, so this does not establish that the CPU count caused the change.
+- A longer two-CPU run reproduced the same transition. The display client
+  attached around 560 seconds, followed by the wait cursor and the same
+  serial message. Allow at least ten minutes before evaluating this stage.
+  Neither the earlier CPU timeout nor the cursor proves that Recovery
+  has finished loading. Check the actual screen for interactive controls.
 - Adding `-x` to this diagnostic triggered Safe Mode. The Apple loader
   reported a memory allocation failure while loading the kernel cache. This
   happened earlier than the normal boot, before graphical startup.

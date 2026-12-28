@@ -22,10 +22,22 @@ pinned handoff CD and a separate, temporary Windows session. Choosing WSL2
 turns this option off. Clearing both restores the nested desktop. The boot
 mode of a new combined installer comes from its own verified base CD.
 
-To keep a [live Sierra console beside individual Windows apps](windows/HANDOFF.md#view-sierra-startup-beside-windows-apps),
-use the handoff command with `--intel-recovery` and the registered combined
-ISO digest. This requires an existing offline Windows preview with a matching
-Tiny11 DVD. The Intel VM has no installation disk or network.
+For a [live Sierra console beside individual Windows apps](windows/HANDOFF.md#view-sierra-startup-beside-windows-apps),
+select a handoff build containing the supported Intel Sierra recovery disc
+and Tiny11. Leave **Boot KernelWiz and hand off to Linux** checked and choose
+**Sierra + Windows apps**. Read the offline lab notice. When ShellWiz opens,
+select a Windows app to prepare Windows on first use. The preview disk is
+kept for subsequent boots. App session changes are temporary. Sierra has
+no installation disk or network. Its window shows restore startup.
+
+The equivalent command uses the selected ISO digest twice. A fresh
+deployment must use the same path and hash for both sources. A separate
+recovery build can be paired only with an existing preview, the same
+Tiny11 DVD and the same verified handoff desktop.
+
+```powershell
+python -B media/vm_library.py --preview-apps $build --handoff --on-demand --intel-recovery $build
+```
 
 To open the build picker directly with the kit environment set, run
 `python -B media/vm_library.py --picker`. In a kit with

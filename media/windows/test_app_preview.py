@@ -85,6 +85,28 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(source.iso_sha256, "5"*64)
             self.assertEqual(source.intel_sha256, "6"*64)
 
+    def test_first_combined_boot_waits_for_one_panel_request_and_binds_the_source(self):
+        opts = ["--handoff", "--recovery-iso", "original.iso", "--recovery-sha256", "b"*64,
+                "--intel-sha256", "6"*64] + self.install
+        with patch.object(preview.sys, "stderr", io.StringIO()):
+            for value, wrong in (("--recovery-iso", "different.iso"), ("--recovery-sha256", "f"*64)):
+                invalid = opts.copy()
+                invalid[invalid.index(value)+1] = wrong
+                with self.assertRaises(SystemExit):
+                    preview.arguments(self.argv + ["--on-demand"] + invalid)
+            with self.assertRaises(SystemExit):
+                preview.arguments(self.argv + ["--preload"] + opts)
+        with patch.object(preview, "prepare") as prepare:
+            demand, guest = self.idle(opts)
+            prepare.assert_not_called()
+            self.assertTrue(demand.args.prepare)
+            self.assertEqual(self.launch.call_args.kwargs["recovery"].iso, demand.args.source)
+            guest.sendall(b'{"mode":"preview-apps"}\n')
+            self.assertTrue(demand.start())
+            prepare.assert_called_once_with(demand.args, progress=demand)
+            with self.assertRaises(RuntimeError):
+                demand.start()
+
     def test_preload_resumes_one_offline_preview_only(self):
         with patch.object(preview, "prepare") as prepare:
             panel, guest = self.idle(["--fast"], preload=True)

@@ -392,6 +392,42 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("--state")+1], str(ready))
             self.assertNotIn("--prepare", cmd)
 
+    def test_combined_picker_confirms_first_boot_from_one_image_and_never_uses_ssh(self):
+        lib.library(self.root, create=True)
+        build = lib.Build(str(self.path), self.key, "d"*64, None, "e"*64)
+        lib.setup_state._write(self.root / (self.key + ".intel.json"), json.dumps(vars(build)).encode())
+        tk = Mock()
+        tk.ttk.Combobox.return_value.current.return_value = 0
+        tk.BooleanVar.side_effect = lambda **kw: Mock(get=Mock(return_value=kw["value"]))
+        confirm = tk.messagebox.askyesno
+        confirm.side_effect = [False, True]
+        with patch.dict(sys.modules, tkinter=tk), patch.object(lib.subprocess, "Popen") as launch, \
+                patch.object(lib, "connect_mac") as remote, patch.dict(
+                    os.environ, OSWIZ_HANDOFF_PREVIEW="1", OSWIZ_HANDOFF_SHA256="4"*64):
+            lib.picker(Mock(), self.root)
+            chosen = next(b.kwargs["command"] for b in tk.ttk.Button.call_args_list
+                          if b.kwargs.get("text") == "Sierra + Windows apps")
+            chosen()
+            self.assertIn("64 GiB", confirm.call_args.args[1])
+            self.assertIn("Sierra", confirm.call_args.args[1])
+            self.assertEqual(confirm.call_args.kwargs["default"], "no")
+            launch.assert_not_called()
+            launch.return_value.poll.return_value = None
+            chosen()
+            chosen()
+            self.assertEqual(launch.call_count, 1)
+            remote.assert_not_called()
+            cmd = launch.call_args.args[0]
+            for flag in ("--on-demand", "--handoff", "--prepare"):
+                self.assertIn(flag, cmd)
+            for flag in ("--preload", "--mac-apps", "--fast"):
+                self.assertNotIn(flag, cmd)
+            for flag in ("--recovery-iso", "--source"):
+                self.assertEqual(cmd[cmd.index(flag)+1], str(self.path))
+            for flag in ("--recovery-sha256", "--install-sha256"):
+                self.assertEqual(cmd[cmd.index(flag)+1], self.key)
+            self.assertFalse(Path(cmd[cmd.index("--state")+1]).exists())
+
     def test_local_recovery_keeps_original_disk_identity_and_dvd(self):
         build = self.register()
         flags = dict(handoff=True, preload=True, intel_recovery="f"*64)
@@ -401,6 +437,8 @@ class LibraryTests(unittest.TestCase):
         with patch.dict(os.environ, OSWIZ_HANDOFF_SHA256="4"*64):
             with self.assertRaisesRegex(ValueError, "prepared"):
                 lib.preview_command(self.root, self.key, **flags)
+            with self.assertRaisesRegex(ValueError, "same combined"):
+                lib.preview_command(self.root, self.key, handoff=True, on_demand=True, intel_recovery=source.iso)
             state = lib.preview_state(self.root, build, "d"*64)
             lib.setup_state._mkdir(state)
             lib.setup_state._write(state / "state.json", b"fixture")

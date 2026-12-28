@@ -50,8 +50,12 @@ def arguments(argv=None):
     args = parser.parse_args(argv)
     recovery = (args.recovery_iso, args.recovery_sha256, args.intel_sha256)
     if any(v is not None for v in recovery) and (
-            not all(recovery) or not args.handoff or args.prepare or args.mac_apps):
-        parser.error("Local recovery needs a pinned ISO and Intel image with an existing handoff preview")
+            not all(recovery) or not args.handoff or args.mac_apps):
+        parser.error("Local recovery needs a pinned ISO and Intel image with the handoff preview")
+    if args.recovery_iso is not None and args.prepare and (
+            not args.on_demand or args.source != args.recovery_iso
+            or args.install_sha256.lower() != args.recovery_sha256.lower()):
+        parser.error("First deployment requires Windows on demand and a single pinned combined ISO")
     accelerated = args.fast or args.handoff
     if args.preload and (not accelerated or args.on_demand or args.prepare or args.prepare_warm):
         parser.error("--preload needs an existing accelerated preview without --on-demand")

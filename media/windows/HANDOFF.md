@@ -69,6 +69,14 @@ The second command requires an existing prepared copy keyed by the exact build a
 
 ## View Sierra startup beside Windows apps
 
+For first use, select an Intel Sierra handoff build in **Test in VM**,
+keep the KernelWiz handoff option enabled and choose **Sierra + Windows apps**.
+The [VM library](../VM-LIBRARY.md) also supports this on the command line.
+Choose a Windows app in ShellWiz to request deployment. The same combined
+ISO must supply both recovery and the Tiny11 guest on first boot. Use a
+private fixed drive with room for installation and the temporary overlay.
+Preloading still requires a prepared disk.
+
 Use the digest of the registered build that prepared the Windows preview for `BUILD_DIGEST`. For `RECOVERY_DIGEST`, use the digest of the entire [combined Sierra ISO](../macos/RECOVERY.md). These can be the same build. Both must contain the same Tiny11 DVD. The recovery build must also contain the exact handoff desktop from the kit.
 
 ```powershell

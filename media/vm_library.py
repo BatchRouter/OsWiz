@@ -271,9 +271,13 @@ def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=F
         if not os.path.lexists(marker):
             raise ValueError("Incomplete preview directory. The launcher will not overwrite it.")
         setup_state._check(marker, marker.lstat().st_size)
-    elif warm or prepare_warm or preload or intel_recovery is not None:
+    elif warm or prepare_warm or preload:
         raise ValueError("The chosen preview disk has not been prepared")
     else:
+        # A first boot can deploy only from the same verified combined CD
+        # and only after an explicit request inside the Linux desktop.
+        if intel_recovery is not None and (not on_demand or source != build):
+            raise ValueError("Choose the same combined build for the first Windows app preview")
         driver = advanced / "Deployment"
         args += ["--prepare", "--source", preview_source(build),
                  "--helper", str(driver / "STAGE.EXE"), "--helper-sha256", kit_pin("HELPER"),
@@ -447,6 +451,11 @@ def picker(parent, root, preferred=None, *, standalone=False):
         action = ttk.Button(intel_row, text=label, command=lambda both=both: start(intel=True, both=both))
         action.pack(side="left", padx=(0, 8))
         intel_actions.append(action)
+    if handoff is not None:
+        combined = ttk.Button(intel_row, text="Sierra + Windows apps",
+                              command=lambda: start(preview=True, sierra=True))
+        combined.pack(side="left")
+        intel_actions.append(combined)
     ttk.Label(box, text="Previews discard Windows changes. Mac windows open view only by default.").grid(
         sticky="w", pady=(6, 0))
     mac_buttons = tk.BooleanVar(master=window, value=False)
@@ -467,7 +476,7 @@ def picker(parent, root, preferred=None, *, standalone=False):
     buttons = ttk.Frame(box)
     buttons.grid(sticky="e")
     running = False
-    def start(apps=False, mac=False, preview=False, intel=False, both=False, on_demand=False):
+    def start(apps=False, mac=False, preview=False, intel=False, both=False, on_demand=False, sierra=False):
         nonlocal running
         if running:
             return
@@ -486,13 +495,22 @@ def picker(parent, root, preferred=None, *, standalone=False):
             elif preview:
                 fast = gpu is not None and gpu.get()
                 direct = handoff is not None and handoff.get()
+                if sierra and (not direct or fast or not build.intel):
+                    raise ValueError("Select an Intel Sierra build and enable the KernelWiz handoff preview.")
                 on_demand = on_demand or fast or direct
                 cmd = preview_command(root, build.iso, mac=mac, on_demand=on_demand,
-                                      fast=fast, handoff=direct, auto_warm=fast or direct)
-                if "--prepare" in cmd and not messagebox.askyesno(
-                        "Preview Windows apps", ON_DEMAND_NOTICE if on_demand else PREVIEW_NOTICE,
-                        parent=window, default="no"):
-                    return
+                                      fast=fast, handoff=direct, auto_warm=fast or direct,
+                                      intel_recovery=build.iso if sierra else None)
+                if sierra or "--prepare" in cmd:
+                    notice = ON_DEMAND_NOTICE if on_demand else PREVIEW_NOTICE
+                    if sierra:
+                        if "--prepare" not in cmd:
+                            notice = ("Choose a Windows app in ShellWiz to start a temporary offline "
+                                      "Administrator session on the existing preview disk.")
+                        notice = ("Boot this ISO in ShellWiz with a read-only Sierra recovery console? "
+                                  "Expect startup logs. A Mac desktop is unavailable.\n\n" + notice)
+                    if not messagebox.askyesno("Preview Windows apps", notice, parent=window, default="no"):
+                        return
             else:
                 cmd = command(root, build.iso, apps=apps, mac=mac, temporary=apps and temporary.get())
             if mac:
@@ -514,7 +532,8 @@ def picker(parent, root, preferred=None, *, standalone=False):
         apps_button.state(["disabled"])
         include.state(["disabled"])
         overlay.state(["disabled"])
-        details.set("Starting the diskless test. Close the OsWiz VM window to stop all test guests." if intel else
+        details.set("Starting Sierra and ShellWiz. Choose a Windows app to start Tiny11." if sierra else
+                    "Starting the diskless test. Close the OsWiz VM window to stop all test guests." if intel else
                     "Starting ShellWiz. Choose a Windows app in Linux to start Windows. Keep the terminal open."
                     if on_demand else
                     "Starting an offline Windows preview. Keep the terminal open. First launch can take several minutes."
@@ -570,7 +589,7 @@ def picker(parent, root, preferred=None, *, standalone=False):
         overlay.state(["!disabled" if saved else "disabled"])
         temporary.set(False)
         mode = ("Resume the saved disk. After Windows setup, use Test installed apps to open apps inside ShellWiz."
-                if saved else "Review settings inside SetupWiz. Only an explicit install creates a new 64 GiB sparse VM disk.")
+                if saved else "Review settings inside SetupWiz. App previews use a separate Windows lab disk.")
         if build.ipsw:
             mode += " The Mac restore image needs a separate Apple silicon host."
         elif build.intel:
@@ -625,7 +644,7 @@ def main():
     parser.add_argument("--iso-sha256")
     feed = parser.add_mutually_exclusive_group()
     feed.add_argument("--intel-recovery", metavar="BUILD_SHA256",
-                      help="Show local Sierra startup beside prepared Windows apps with --handoff")
+                      help="Show Sierra startup with --handoff. For first use select the same build and --on-demand")
     feed.add_argument("--mac", action="store_true", help="Read a restore preview with --boot or selected Mac windows with --apps or --preview-apps")
     feed.add_argument("--mac-console", action="store_true", help="Read a view-only QEMU P6 display pipe with --apps")
     args = parser.parse_args()
