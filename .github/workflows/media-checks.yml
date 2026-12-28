@@ -63,6 +63,14 @@ jobs:
           DIRECT_MEDIA=1 OUT="$RUNNER_TEMP" bash media/build-kernel.sh
           rustc --edition 2021 --test media/desktop/ports.rs -o "$RUNNER_TEMP/ports-test"
           "$RUNNER_TEMP/ports-test"
+      - name: Compile the diskless Intel recovery loader without guest media
+        run: |
+          set -euo pipefail
+          rustup target add x86_64-unknown-uefi
+          manifest=media/macos/recovery-loader/Cargo.toml
+          cargo fmt --manifest-path "$manifest" --check
+          cargo build --locked --release --target x86_64-unknown-uefi --manifest-path "$manifest"
+          cargo clippy --locked --release --target x86_64-unknown-uefi --manifest-path "$manifest" -- -D warnings
       - name: Install X11 headers and an isolated display for the window tests
         run: |
           sudo apt-get -o Acquire::Retries=3 update

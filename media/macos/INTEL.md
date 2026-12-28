@@ -5,10 +5,10 @@ Windows DVD and a second EFI disc start together. For a single movable ShellWiz
 window choose **Test Intel ISO**. Both actions are offline, view only and
 diskless. Close the outer VM window to stop the session.
 
-The current test reached the Tiny11 Windows 11 language picker alongside
-the included Rust **Synthetic media** program. That exercises the two
-optical drives, firmware, live video and SetupWiz. It says nothing about a
-particular Apple installer reaching recovery, a desktop or an application.
+The [Sierra recovery test](RECOVERY.md) reached the Windows 11 language
+picker alongside real Intel restore startup logs. The earlier Rust
+**Synthetic media** fixture remains available to exercise firmware and
+live video without an Apple image. Both appear under the Intel EFI label.
 A generic Intel EFI ISO may stop at firmware or require hardware we do not
 provide. Treat the guest display as untrusted. Only boot images you trust.
 
@@ -52,12 +52,15 @@ architecture of the payload. On launch the host rechecks the combined
 digest and payloads, verifies the boot profile, and opens separate
 read-only ranges of the same file. Each QEMU process gets a private copy
 of its UEFI variables. The Intel VM has no network, installation disk,
-shared folders, host input, proprietary firmware or automatic boot helper.
+shared folders or host input. The Sierra profile also attaches a verified
+optical volume inside its own ISO. Its guest loader runs under OVMF.
 
 ## How the windows arrive
 
-KernelWiz boots Linux and ShellWiz under QEMU TCG. The Windows host runs
-the x86-64 optical guests in separate WHPX VMs. The in-guest SetupWiz
+KernelWiz hands off to Linux with ShellWiz. The handoff image uses WHPX
+and the older desktop image uses TCG. The Windows host launches separate
+VMs for Tiny11 and the Intel disc. Tiny11 and generic EFI media use WHPX.
+The pinned Sierra profile uses TCG CPU emulation. The in-guest SetupWiz
 receives only their pixels and local progress messages over the private
 console. Its exact `OWS1` profile byte `0x82` requests a diskless preview.
 The second feed reuses the bounded PNG decoder and its independent frame

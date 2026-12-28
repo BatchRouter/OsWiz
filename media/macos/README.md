@@ -1,5 +1,9 @@
 # A macOS VM on a companion Mac
 
+For the separate offline Intel Sierra experiment on Windows see
+[Recovery boot test](RECOVERY.md). The Apple silicon workflow below uses
+a different processor architecture, image format and host.
+
 KernelWiz boots first on the PC. Its isolated Linux guest displays a
 companion desktop through a private VirtIO channel. The Linux host can run
 SSH while the guest remains offline. A compatible Mac owns the macOS VM,
@@ -37,8 +41,10 @@ disk, installer DMG or renamed ISO is outside this restore path.
 ## Provision once on the Mac
 
 The [OsWiz Mac host tool](host/README.md) is the local implementation.
-It has not been compiled or run on macOS in this lab. The following
-instructions describe Apple's reference implementation as an alternative.
+The [hosted macOS checks](https://github.com/BatchRouter/OsWiz/actions/runs/52392443080)
+compiled and verified the host tool and exercised synthetic inputs. An IPSW
+restore still requires testing on a compatible Mac. The instructions below
+describe Apple's reference implementation as an alternative.
 
 1. Check the [terms for the release](https://www.apple.com/legal/sla/) and intended
    use. For example, [Tahoe §2B(iii)](https://www.apple.com/legal/sla/docs/macOSTahoe.pdf)

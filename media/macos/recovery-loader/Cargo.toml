@@ -1,0 +1,16 @@
+[package]
+name = "recovery"
+edition = "2021"
+version = "0.1.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+uefi-raw = "=0.18.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+codegen-units = 1

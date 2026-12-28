@@ -48,6 +48,29 @@ class IntelTests(unittest.TestCase):
             for name in ("-netdev", "-vnc", "-hda", "-virtfs"):
                 self.assertNotIn(name, cmd)
 
+    def test_sierra_has_two_read_only_optical_ranges_and_its_own_cpu(self):
+        size = lab.recovery_iso.DISC_SIZE
+        region = lab.Extent(1 << 20, size + (5 << 20))
+        dvd = lab.Extent(region.start + (2 << 20), size)
+        cmd = lab.disc_command("qemu", self.path, region, recovery=dvd)
+        self.assertIn("tcg,thread=multi", cmd)
+        self.assertIn("Penryn", cmd)
+        self.assertEqual(cmd[cmd.index("-m")+1], "2048")
+        self.assertEqual(cmd[cmd.index("-smp")+1], "2")
+        self.assertEqual(cmd[cmd.index("-nic")+1], "none")
+        self.assertEqual(cmd.count("-drive"), 2)
+        blocks = [json.loads(cmd[i+1]) for i, opt in enumerate(cmd) if opt == "-blockdev"]
+        self.assertEqual(len(blocks), 2)
+        for block, part in zip(blocks, (region, dvd)):
+            self.assertEqual((block["offset"], block["size"]), (part.start, part.length))
+            self.assertEqual(block["driver"], "raw")
+            self.assertTrue(block["read-only"] and block["file"]["read-only"])
+            self.assertEqual(block["file"]["filename"], str(self.path.absolute()))
+        for bad in (lab.Extent(0, size), lab.Extent(dvd.start + 1, size),
+                    lab.Extent(dvd.start, size - 2048), lab.Extent(dvd.start + (4 << 20), size)):
+            with self.assertRaisesRegex(ValueError, "nested recovery"):
+                lab.disc_command("qemu", self.path, region, recovery=bad)
+
     def test_wrong_image_or_profile_stops_before_guest(self):
         args = SimpleNamespace(iso_sha256="b"*64, intel_sha256="c"*64, dvd_sha256="d"*64)
         cd = Mock()

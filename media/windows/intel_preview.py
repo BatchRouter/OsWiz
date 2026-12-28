@@ -17,7 +17,9 @@ import whpx
 import mac_console
 import setup_host
 import setup_state
+from disc import Archive, Extent, SECTOR
 from integration.macwindows import bridge
+from macos import recovery_iso
 from refresh import layout
 
 
@@ -43,29 +45,52 @@ def media(cd, args):
     return intel, windows
 
 
-def disc_command(qemu, outer, region, *, compact=False):
-    # No disk, network, boot arguments, identity material or firmware from the ISO.
+def recovery_volume(cd, intel):
+    with Archive(cd.stream, intel) as stream:
+        part = recovery_iso.volume(stream, intel.length)
+    cd.unchanged()
+    if part is not None:
+        return Extent(intel.start + part.start, part.length)
+    return None
+
+
+def disc_command(qemu, outer, region, *, compact=False, recovery=None):
+    # No writable disk, network, machine settings or OVMF from the ISO.
     # QEMU opens just this read-only raw extent without auto-detecting its format.
     cmd = whpx.machine(qemu)
-    if compact:
+    if compact or recovery is not None:
         cmd[cmd.index("-m") + 1] = "2048"
         cmd[cmd.index("-smp") + 1] = "2"
-    return cmd + whpx.optical(outer, region.start, region.length) + [
+    cmd += whpx.optical(outer, region.start, region.length)
+    if recovery is not None:
+        if (recovery.length != recovery_iso.DISC_SIZE or recovery.start % SECTOR
+                or recovery.start < region.start + 16 * SECTOR
+                or recovery.start + recovery.length > region.start + region.length):
+            raise ValueError("Invalid nested recovery DVD")
+        # The Sierra loader publishes timing for this TCG CPU only.
+        cmd[cmd.index("-accel") + 1] = "tcg,thread=multi"
+        cmd[cmd.index("-cpu") + 1] = "Penryn"
+        raw = {"driver": "raw", "node-name": "recovery", "read-only": True,
+               "offset": recovery.start, "size": recovery.length,
+               "file": {"driver": "file", "filename": str(outer.absolute()), "read-only": True}}
+        cmd += ["-blockdev", json.dumps(raw), "-device", "ide-cd,bus=ide.3,drive=recovery,id=base"]
+    return cmd + [
         "-boot", "order=d,strict=on", "-display", "none"]
 
 
 @contextmanager
-def guest(qemu, cd, folder, flash, name, region, *, compact=False):
+def guest(qemu, cd, folder, flash, name, region, *, compact=False, recovery=None):
     folder.mkdir(mode=0o700)
     split = whpx.uefi.READER_FIRMWARE[0][1]
     (folder / "vars.fd").write_bytes(flash[:split])
     (folder / "code.fd").write_bytes(flash[split:])
-    command = disc_command(qemu, cd.path, region, compact=compact)
+    command = disc_command(qemu, cd.path, region, compact=compact, recovery=recovery)
     cd.unchanged()
     with whpx.process(command, folder, folder / "unused.log", name) as (session, timer):
         cd.unchanged()
         timer.cancel()
-        print(f"Booting {name} via WHPX from read-only offset {region.start}, "
+        engine = "TCG (experimental Intel recovery)" if recovery is not None else "WHPX"
+        print(f"Booting {name} via {engine} from read-only offset {region.start}, "
               f"{region.length} bytes. No installation disk.", flush=True)
         yield session
 
@@ -162,6 +187,7 @@ def run(args):
     qemu = str(Path(qemu).absolute())
     with whpx.Disc(args.iso) as cd, tempfile.TemporaryDirectory(prefix="ow-efi-") as tmp:
         intel, windows = media(cd, args)
+        recovery = recovery_volume(cd, intel)
         flash = whpx.uefi.firmware(args.ovmf, reader="preview")
         folder = Path(tmp) / "vm"
         setup_state._mkdir(folder)
@@ -192,7 +218,7 @@ def run(args):
                 connection = setup_host.cable(folder / mac_link) if mac_link else nullcontext()
             with connection as channel, guest(
                     qemu, cd, folder / "intel", flash, "Intel EFI disc", intel,
-                    compact=args.with_windows) as vm:
+                    compact=args.with_windows, recovery=recovery) as vm:
                 if channel:
                     channel.settimeout(120)
                 display = Display(desktop, vm, channel, folder / "intel.ppm")
