@@ -4,8 +4,34 @@ This opt-in Linux runner reads one binary stream from standard input. It
 starts a read-only KernelWiz CD with a private Mac VirtIO console in PCI
 slot 11. The guest opens [mac-viewer](README.md) on `/run/wiz/macos.sock`
 after ShellWiz has mapped its desktop and taskbar. Each selected window
-gets a separate, read-only X11 window. There is no guest input route to
-the provider, clipboard, host share, writable VM disk or network adapter.
+gets a separate X11 window. The default is read-only. There is no
+clipboard, host share, writable VM disk or network adapter.
+
+## Button return pipe
+
+Use the fresh CD build below with an explicitly authorized
+[Mac button provider](../../macos/windows/README.md#try-a-button-in-an-individual-window).
+The bridge requires live WZM1 input on a pipe and a separate write-only
+pipe on descriptor 3. Supply private FIFOs through a trusted transport.
+Do not use regular files, an untrusted sender or a pipe from an earlier
+session. Open the transport ends before launching. The bridge prints
+its ready message when the guest viewer connects.
+
+```sh
+python3 -B media/integration/macwindows/bridge.py "$iso" --iso-sha256 "$expected" \
+  --buttons < "$FRAME_PIPE" 3> "$BUTTON_PIPE"
+```
+
+The bridge replaces the first WZM1 magic with `WZB1` on the guest socket
+only. This opts in the X11 viewer, whose title then says **Buttons enabled**.
+Each left press returns 20 bytes in little-endian `<4sIIIHH` order, with
+magic `WZB1`, source PID, window ID, last displayed sequence **for that
+window**, then unsigned local x and y. The bridge checks current dimensions
+and revision before forwarding. Stale input and input for a full pipe can
+be dropped. A blocked or failed return path never retries a press.
+The Mac rechecks the target and limits each displayed revision to one
+activation attempt. No keyboard events cross the bridge. Synthetic
+`--check` mode and ordinary WZM1 replay leave the return path disabled.
 
 ## Build a dedicated CD
 

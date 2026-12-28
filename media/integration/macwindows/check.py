@@ -8,6 +8,7 @@ import tempfile
 import time
 
 from Xlib import X, display, protocol
+from Xlib.ext import xtest
 
 
 def record(seq, wid, op, box, damage=(0, 0, 0, 0), pixel=b"", pid=123):
@@ -37,7 +38,7 @@ def geometry(win):
     return g.x, g.y, g.width, g.height
 
 
-def live(binary):
+def live(binary, buttons=False):
     d = display.Display()
     root = d.screen().root
 
@@ -54,13 +55,13 @@ def live(binary):
             peer, _ = server.accept()
             with peer:
                 peer.settimeout(3)
-                peer.sendall(first[:13])
+                peer.sendall((b"WZB1" if buttons else b"WZM1") + first[4:13])
                 peer.sendall(first[13:] + key(2, 20, b, blue))
                 eventually(lambda: len(windows()) == 2 and
                            all(w.get_attributes().map_state == X.IsViewable for w in windows()))
                 by_name = {w.get_wm_class()[0]: w for w in windows()}
                 left, right = by_name["oswiz-mac-10"], by_name["oswiz-mac-20"]
-                assert left.get_wm_name() == "Mac - PID 123 - Window 10"
+                assert left.get_wm_name() == "Mac - PID 123 - Window 10" + (" - Buttons enabled" if buttons else "")
                 assert left.get_wm_class()[1] == "OsWizMacWindow"
                 assert geometry(left) == a and geometry(right) == b
                 eventually(lambda: rgb(left) == red[:3] and rgb(right) == blue[:3])
@@ -79,6 +80,17 @@ def live(binary):
                 eventually(lambda: geometry(right) == (412, 60, 120, 90))
                 eventually(lambda: rgb(right, 119, 89) == green[:3])
                 assert rgb(left, 5, 6) == green[:3] and rgb(left) == red[:3]
+                if buttons:
+                    # The test wrapper supplies its own isolated Xvfb.
+                    for x, y, wid, revision in [(70, 50, 10, 3), (412, 60, 20, 5)]:
+                        xtest.fake_input(d, X.MotionNotify, x=x + 9, y=y + 33)
+                        xtest.fake_input(d, X.ButtonPress, 3)
+                        xtest.fake_input(d, X.ButtonRelease, 3)
+                        xtest.fake_input(d, X.ButtonPress, 1)
+                        xtest.fake_input(d, X.ButtonRelease, 1)
+                        d.sync()
+                        data = peer.recv(20, socket.MSG_WAITALL)
+                        assert struct.unpack("<4sIIIHH", data) == (b"WZB1", 123, wid, revision, 9, 33)
                 peer.sendall(record(6, 10, 4, zero))
                 eventually(lambda: windows() == [right])
                 right.send_event(protocol.event.ClientMessage(
@@ -104,12 +116,15 @@ def replay(binary, stream, expected):
 
 
 if __name__ == "__main__":
-    binary = sys.argv[1]
+    if sys.argv[1] != "--private-xvfb":
+        raise SystemExit("Run through test.sh on a private Xvfb")
+    binary = sys.argv[2]
     zero = (0, 0, 0, 0)
     a, b = (20, 30, 80, 60), (300, 30, 90, 70)
     red, green, blue = (bytes.fromhex(c) for c in ("0000ffff", "00ff00ff", "ff0000ff"))
     first = key(1, 10, a, red)
     live(binary)
+    live(binary, buttons=True)
     replay(binary, first, 0)
     bad = [
         b"", first[:12], first[:-1], b"bad!" + first[4:], key(1, 0, a, red),
@@ -124,7 +139,7 @@ if __name__ == "__main__":
     ]
     for data in bad:
         replay(binary, data, 1)
-    if len(sys.argv) > 2:
-        replay(binary, pathlib.Path(sys.argv[2]).read_bytes(), 0)
+    if len(sys.argv) > 3:
+        replay(binary, pathlib.Path(sys.argv[3]).read_bytes(), 0)
         print("Provider fixture replay passed")
     print(f"Two-window X11 checks passed, {len(bad)} invalid streams rejected")

@@ -75,6 +75,31 @@ struct Tests {
         try reject { try update(&p, 92, bounds, Data(count: 15)) }
         try reject { try update(&p, 92, bounds, pixels, stride: 7) }
         let full = try update(&p, 92, bounds, pixels, stride: 12)!
+        func button(_ pid: UInt32 = 123, _ id: UInt32 = 92, _ revision: UInt32 = 1,
+                    _ xy: UInt32 = 0x10001) throws -> ButtonRequest {
+            var data = Data("WZB1".utf8)
+            for value in [pid, id, revision, xy] {
+                var word = value.littleEndian
+                withUnsafeBytes(of: &word) { data.append(contentsOf: $0) }
+            }
+            return try ButtonRequest(data)
+        }
+        try reject { try ButtonRequest(Data(count: 20)) }
+        try reject { try ButtonRequest(Data("WZB1".utf8)) }
+        try equal(p.consume(try button(), current: bounds), false)
+        var interactive = Publisher(try Selection(["capture-buttons"] + args.dropFirst()))
+        _ = try update(&interactive, 92, bounds, pixels, stride: 12)
+        _ = try update(&interactive, 93, bounds, pixels, stride: 12)
+        for invalid in try [button(99), button(123, 94), button(123, 93), button(123, 92, 0),
+                            button(123, 92, 1, 2), button(123, 92, 1, 0x20000)] {
+            try equal(interactive.consume(invalid, current: bounds), false)
+        }
+        try equal(interactive.consume(try button(), current: Bounds(-7, 24, 2, 2)), false)
+        try equal(interactive.consume(try button(), current: bounds), true)
+        try equal(interactive.consume(try button(), current: bounds), false)
+        _ = interactive.close(93)
+        try equal(interactive.consume(try button(123, 93, 3), current: bounds), false)
+        print("PASS opt-in button routing, bounds, stale revisions, replay and retirement")
         try equal(full.count, 56)
         try equal(full[16..<20], Data([248, 255, 255, 255]))
         try equal(full.suffix(16), Data(0..<8) + Data(12..<20))

@@ -6,6 +6,11 @@ import AppKit
 final class Sample: NSObject, NSApplicationDelegate {
     private var panels: [NSWindow] = []
 
+    @objc private func addOne(_ sender: NSButton) {
+        sender.tag += 1
+        sender.title = "Press count: \(sender.tag)"
+    }
+
     static func main() {
         let delegate = Sample()
         let app = NSApplication.shared
@@ -28,7 +33,9 @@ final class Sample: NSObject, NSApplicationDelegate {
             slider.maxValue = 100
             slider.doubleValue = Double(25 + index * 50)
             slider.trackFillColor = index == 0 ? .systemBlue : .systemGreen
-            let stack = NSStackView(views: [label, slider])
+            let counter = NSButton(title: "Press count: 0", target: self, action: #selector(addOne(_:)))
+            counter.tag = 0
+            let stack = NSStackView(views: [label, slider, counter])
             stack.orientation = .vertical
             stack.spacing = 16
             stack.translatesAutoresizingMaskIntoConstraints = false

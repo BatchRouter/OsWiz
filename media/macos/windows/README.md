@@ -1,10 +1,11 @@
 # Publish selected Mac windows
 
-Run this one-way provider **inside the companion macOS guest**. The guest
+Run this provider **inside the companion macOS guest**. The guest
 needs macOS 14.2+ on Apple silicon. This is separate from Screen Sharing.
-The existing VNC route still displays an entire desktop. The provider has
-no remote-control channel, clipboard, file recorder, listener or network
-client. It writes binary frames to a pipe or socket supplied by the caller.
+The existing VNC route still displays an entire desktop. Ordinary `capture`
+is read-only. The opt-in button mode below accepts a narrow set of requests.
+There is no clipboard, file recorder, listener or network client. Binary
+frames go to a pipe or socket supplied by the caller.
 
 ## Test without capturing anything
 
@@ -85,6 +86,50 @@ It excludes child windows, shadows, cursor and audio. There is no display
 capture fallback. A missing, minimized or unlisted window is retired when
 it disappears from the on-screen list. A changed frame geometry during
 capture discards that sample. Protected content may be unavailable.
+
+## Try a button in an individual window
+
+The optional `capture-buttons` mode requires a **trusted duplex transport**
+and a [new Linux viewer and bridge](../../integration/macwindows/BRIDGE.md#button-return-pipe).
+No transport between machines is bundled. Use only a disposable guest
+and an app without sensitive data. A button can modify or delete data.
+Grant Accessibility permission in guest Privacy & Security only if you
+trust the helper and its launching terminal. This permission can affect
+other apps. Revoke it and screen recording permission after the test.
+
+1. Start the new WindowSample app, list its windows as above and bring the
+   intended window to the front. Use fresh private pipes for each session.
+2. With the Linux side ready, provide the reverse pipe on standard input
+   and a trusted frame pipe on standard output. Substitute the current
+   process and window IDs. The paths below refer to existing private FIFOs.
+
+   ```sh
+   "$bin/oswiz-windows" capture-buttons org.oswiz.WindowSample 2145 101,202 300 \
+     < "$BUTTON_PIPE" > "$FRAME_PIPE"
+   ```
+
+3. Confirm the process and windows on the Mac and select **Allow Buttons**.
+   Keep the intended guest window focused. In ShellWiz, click its **Press
+   count** button. Check that the corresponding Mac window increments
+   once, the second counter stays unchanged and the updated pixels return.
+   Change focus inside the Mac guest to exercise the other window.
+4. Control-C ends the session. Button processing also stops at the round
+   limit or after two minutes. Do not reuse a pipe containing old requests.
+
+The provider checks [Accessibility trust](https://developer.apple.com/documentation/applicationservices/1460720-axisprocesstrusted)
+and uses [application-scoped hit testing](https://developer.apple.com/documentation/applicationservices/1462077-axuielementcopyelementatposition)
+followed by [AXPress](https://developer.apple.com/documentation/applicationservices/1462091-axuielementperformaction)
+on an enabled button in the selected, focused window. It checks matching
+window geometry, rejects ambiguous same-process overlaps and skips the
+top 32 points. No global pointer, keyboard, text or focus events are
+posted. Other controls, custom drawing and background windows may not
+respond. An attempted action consumes the displayed revision, even on
+failure. Wait for a new frame before clicking again.
+
+Portable tests exercised packet validation and rejection of stale,
+duplicate, off-window and retired targets. Native permission prompts,
+Accessibility actions and the complete Mac-to-ShellWiz round trip still
+need verification on an Apple silicon Mac.
 
 ## WZM1 protocol
 

@@ -1,5 +1,7 @@
 """Private WZM1 bridge checks. No guest, provider, desktop or network required."""
 import io
+import os
+import select
 from pathlib import Path
 import socket
 import tempfile
@@ -18,6 +20,37 @@ def close(seq=2):
 
 
 class BridgeTests(unittest.TestCase):
+    def test_scoped_buttons(self):
+        read, write = os.pipe()
+        self.addCleanup(os.close, read)
+        self.addCleanup(os.close, write)
+        with tempfile.TemporaryFile() as output:
+            with self.assertRaises(ValueError):
+                bridge.validate_buttons(output.fileno())
+        with self.assertRaises(ValueError):
+            bridge.validate_buttons(read)
+        with self.assertRaises(ValueError):
+            bridge.run(Path("unused.iso"), io.BytesIO(), check=True, buttons=write)
+        link, peer = socket.socketpair()
+        with link, peer:
+            peer.settimeout(2)
+            session = Mock()
+
+            def wait(ready, timeout):
+                data = peer.recv(len(key()))
+                self.assertEqual(data, b"WZB1" + key()[4:])
+                for fields in [(0, 1, 1, 1, 0), (41, 2, 1, 1, 0), (41, 1, 2, 1, 0),
+                               (41, 1, 1, 2, 0), (41, 1, 1, 1, 1)]:
+                    peer.sendall(bridge.BUTTON.pack(b"WZB1", *fields))
+                packet = bridge.BUTTON.pack(b"WZB1", 41, 1, 1, 1, 0)
+                peer.sendall(packet[:3])
+                peer.sendall(packet[3:])
+                self.assertTrue(select.select([read], [], [], 2)[0])
+                self.assertEqual(os.read(read, 100), packet)
+
+            session.wait.side_effect = wait
+            bridge.stream(session, link, io.BytesIO(key()), False, None, buttons=write)
+
     def test_bad_streams(self):
         first = key()
         for data in (b"", b"RFB 003.889\n" + bytes(40), first[:34], first[:-1], key(pid=0),

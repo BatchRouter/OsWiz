@@ -1,4 +1,4 @@
-// Read-only WZM1 viewer. Each CGWindowID owns its own X11 window and backing image.
+// WZM1 surfaces are read-only unless the local bridge negotiates WZB1.
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <errno.h>
@@ -14,7 +14,7 @@
 enum { KEY = 1, PATCH, MOVE, CLOSE };
 enum { MAX_WINDOWS = 4, MAX_WIDTH = 2048, MAX_HEIGHT = 1536, HEADER = 40 };
 struct surface {
-    uint32_t id;
+    uint32_t id, revision;
     Window window;
     XImage *image;
     int32_t x, y;
@@ -27,6 +27,7 @@ struct record {
 };
 static struct surface surfaces[MAX_WINDOWS];
 static uint32_t pid, seq;
+static int buttons = -1;
 static Display *display;
 static int screen;
 static Atom protocols, delete_window;
@@ -109,7 +110,8 @@ static int apply(struct record *r, const unsigned char *pixels) {
         int created = !s->window;
         if (created) {
             char title[80], instance[48];
-            snprintf(title, sizeof title, "Mac - PID %u - Window %u", pid, s->id);
+            snprintf(title, sizeof title, "Mac - PID %u - Window %u%s", pid, s->id,
+                     buttons >= 0 ? " - Buttons enabled" : "");
             snprintf(instance, sizeof instance, "oswiz-mac-%u", s->id);
             XClassHint cls = { instance, "OsWizMacWindow" };
             s->window = XCreateSimpleWindow(display, RootWindow(display, screen),
@@ -120,7 +122,7 @@ static int apply(struct record *r, const unsigned char *pixels) {
                             XInternAtom(display, "UTF8_STRING", False), 8, PropModeReplace,
                             (const unsigned char *)title, (int)strlen(title));
             XSetWMProtocols(display, s->window, &delete_window, 1);
-            XSelectInput(display, s->window, ExposureMask);
+            XSelectInput(display, s->window, ExposureMask | (buttons >= 0 ? ButtonPressMask : 0));
         }
         XSizeHints hints = { .flags = USPosition | PMinSize | PMaxSize,
                              .x = x, .y = y, .min_width = r->w, .max_width = r->w,
@@ -133,6 +135,7 @@ static int apply(struct record *r, const unsigned char *pixels) {
     }
     s->x = r->x;
     s->y = r->y;
+    s->revision = seq + 1;
     if (r->op != MOVE) {
         for (int i = 0; i < r->dh; ++i)
             memcpy(s->image->data + ((r->dy + i) * r->w + r->dx) * 4,
@@ -140,6 +143,22 @@ static int apply(struct record *r, const unsigned char *pixels) {
         paint(s, r->dx, r->dy, r->dw, r->dh);
     }
     return 0;
+}
+
+static void press(struct surface *s, const XButtonEvent *event) {
+    if (buttons < 0 || !s->revision || event->send_event || event->button != Button1 ||
+        event->x < 0 || event->y < 0 || event->x >= s->image->width || event->y >= s->image->height)
+        return;
+    // Only window-local points. Never send desktop coordinates, key state or text.
+    unsigned char packet[20] = {'W', 'Z', 'B', '1'};
+    uint32_t fields[] = {pid, s->id, s->revision, (uint32_t)event->x | (uint32_t)event->y << 16};
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j)
+            packet[4 + 4*i + j] = (unsigned char)(fields[i] >> (8*j));
+    if (send(buttons, packet, sizeof packet, MSG_DONTWAIT | MSG_NOSIGNAL) != sizeof packet) {
+        shutdown(buttons, SHUT_WR);
+        buttons = -1;
+    }
 }
 
 static void dispatch(void) {
@@ -151,7 +170,8 @@ static void dispatch(void) {
             if (!s->window || e.xany.window != s->window) continue;
             if (e.type == Expose && !e.xexpose.count)
                 paint(s, 0, 0, s->image->width, s->image->height);
-            // WZM1 is one-way. A local close only hides this viewer window.
+            if (e.type == ButtonPress) press(s, &e.xbutton);
+            // A local close only hides this viewer window.
             if (e.type == ClientMessage && e.xclient.message_type == protocols &&
                 e.xclient.format == 32 && (Atom)e.xclient.data.l[0] == delete_window)
                 XUnmapWindow(display, s->window);
@@ -181,6 +201,10 @@ static int run(int fd) {
         have += (size_t)n;
         if (have < need) continue;
         if (buf == header) {
+            if (!seq && fd != STDIN_FILENO && !memcmp(header, "WZB1", 4)) {
+                buttons = fd;
+                memcpy(header, "WZM1", 4);
+            }
             if (decode(header, &r)) return 1;
             need = (size_t)r.dw * r.dh * 4;
             have = 0;

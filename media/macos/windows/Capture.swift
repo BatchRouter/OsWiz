@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
 import CoreMedia
 import CoreVideo
@@ -105,6 +106,86 @@ struct Capture {
         if let data { try FileHandle.standardOutput.write(contentsOf: data) }
     }
 
+    private static func authorizeButtons(_ choice: Selection) throws {
+        var info = stat()
+        guard fstat(STDIN_FILENO, &info) == 0, info.st_mode & S_IFMT == S_IFIFO,
+              fcntl(STDIN_FILENO, F_GETFL) & O_ACCMODE == O_RDONLY,
+              AXIsProcessTrusted() else {
+            throw WindowError("Button mode needs a private input pipe and guest Accessibility permission.")
+        }
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        application.activate()
+        let alert = NSAlert()
+        alert.messageText = "Allow the pipe sender to press buttons in \(choice.bundle)?"
+        alert.informativeText = """
+        Process \(choice.pid), windows \(choice.windows), up to \(choice.samples) rounds or 2 minutes.
+        A button can change data. Use a disposable guest and a trusted sender only.
+        Bring the selected app window to the front after allowing. Control-C ends this session.
+        """
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Allow Buttons")
+        guard alert.runModal() == .alertSecondButtonReturn else { throw WindowError("Cancelled.") }
+        application.hide(nil)
+    }
+
+    private static func readButton(_ pending: inout Data) throws -> ButtonRequest? {
+        var source = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+        let ready = poll(&source, 1, 0)
+        if ready == 0 { return nil }
+        guard ready > 0 else { throw WindowError("Cannot poll the button pipe.") }
+        let remaining = 20 - pending.count
+        var bytes = [UInt8](repeating: 0, count: remaining)
+        let n = read(STDIN_FILENO, &bytes, remaining)
+        guard n > 0 else { throw WindowError("Button sender disconnected.") }
+        pending.append(contentsOf: bytes.prefix(n))
+        guard pending.count == 20 else { return nil }
+        defer { pending.removeAll(keepingCapacity: true) }
+        return try ButtonRequest(pending)
+    }
+
+    private static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+        var result: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, key as CFString, &result) == .success else { return nil }
+        return result
+    }
+
+    private static func press(_ button: ButtonRequest, app: NSRunningApplication,
+                              current: [SCWindow], publisher: inout Publisher) throws {
+        guard AXIsProcessTrusted(), !app.isTerminated, app.isActive,
+              let window = selected(current, button.id, publisher) else { return }
+        let frame = try bounds(window)
+        let point = CGPoint(x: window.frame.minX + CGFloat(button.x) + 0.5,
+                            y: window.frame.minY + CGFloat(button.y) + 0.5)
+        guard button.y >= 32, window.frame.contains(point),
+              current.filter({ $0.owningApplication?.processID == app.processIdentifier &&
+                  $0.frame.contains(point) }).count == 1,
+              publisher.consume(button, current: frame) else { return }
+        // Use the chosen process's hit test and a specific AX button. Never
+        // post mouse events, dispatch keys or activate a background process.
+        let target = AXUIElementCreateApplication(app.processIdentifier)
+        var hit: AXUIElement?
+        var pid: pid_t = 0
+        guard AXUIElementCopyElementAtPosition(target, Float(point.x), Float(point.y), &hit) == .success,
+              let hit, AXUIElementGetPid(hit, &pid) == .success, pid == app.processIdentifier,
+              attribute(hit, kAXRoleAttribute) as? String == kAXButtonRole,
+              attribute(hit, kAXEnabledAttribute) as? Bool == true,
+              let owner = attribute(hit, kAXWindowAttribute), CFGetTypeID(owner) == AXUIElementGetTypeID(),
+              let focused = attribute(target, kAXFocusedWindowAttribute), CFEqual(owner, focused) else { return }
+        let axWindow = owner as! AXUIElement
+        var origin = CGPoint.zero
+        var size = CGSize.zero
+        guard let position = attribute(axWindow, kAXPositionAttribute),
+              let extent = attribute(axWindow, kAXSizeAttribute),
+              CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(extent) == AXValueGetTypeID(),
+              AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(extent as! AXValue, .cgSize, &size),
+              CGRect(origin: origin, size: size) == window.frame,
+              !app.isTerminated, app.isActive else { return }
+        // Do not retry. The app can complete a press even if AX times out.
+        _ = AXUIElementPerformAction(hit, kAXPressAction as CFString)
+    }
+
     private static func publish(_ choice: Selection) async throws {
         guard let app = NSRunningApplication(processIdentifier: pid_t(choice.pid)),
               app.bundleIdentifier == choice.bundle, !app.isTerminated else {
@@ -118,9 +199,13 @@ struct Capture {
             }
             _ = try bounds(window)
         }
+        if choice.buttons { try authorizeButtons(choice) }
+        let deadline = ContinuousClock.now + .seconds(120)
+        var pending = Data()
         // Keep only the last raster per window. Blocking writes apply backpressure.
         for round in 0..<choice.samples {
             if round > 0 { try await Task.sleep(nanoseconds: 200_000_000) }
+            if choice.buttons && ContinuousClock.now >= deadline { break }
             guard !app.isTerminated, NSRunningApplication(processIdentifier: pid_t(choice.pid)) == app else { break }
             let candidates = try await available(choice.bundle)
             for id in publisher.active {
@@ -142,6 +227,11 @@ struct Capture {
                 try write(encode(sample, id: id, frame: frame, publisher: &publisher))
             }
             if publisher.active.isEmpty { break }
+            if choice.buttons, let button = try readButton(&pending) {
+                let current = try await available(choice.bundle)
+                guard ContinuousClock.now < deadline else { break }
+                try press(button, app: app, current: current, publisher: &publisher)
+            }
         }
         for id in publisher.active { try write(publisher.close(id)) }
     }

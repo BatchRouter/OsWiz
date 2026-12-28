@@ -6,6 +6,7 @@ struct WindowError: LocalizedError {
 }
 
 struct Selection {
+    let buttons: Bool
     let bundle: String
     let pid: UInt32
     let windows: [UInt32]
@@ -21,10 +22,10 @@ struct Selection {
     }
 
     init(_ args: [String]) throws {
-        guard args.count == 5, args[0] == "capture", Self.validBundle(args[1]),
+        guard args.count == 5, ["capture", "capture-buttons"].contains(args[0]), Self.validBundle(args[1]),
               let process = Int32(args[2]), process > 0, String(process) == args[2],
               let count = Int(args[4]), (1...300).contains(count), String(count) == args[4] else {
-            throw WindowError("Usage: oswiz-windows list BUNDLE_ID | capture BUNDLE_ID PID WINDOW_IDS SAMPLES")
+            throw WindowError("Usage: oswiz-windows list BUNDLE_ID | capture|capture-buttons BUNDLE_ID PID WINDOW_IDS SAMPLES")
         }
         let ids = args[3].split(separator: ",", omittingEmptySubsequences: false)
         guard (1...4).contains(ids.count) else { throw WindowError("Select one to four windows.") }
@@ -34,8 +35,28 @@ struct Selection {
         }
         guard Set(windows).count == windows.count else { throw WindowError("Duplicate window ID.") }
         bundle = args[1]
+        buttons = args[0] == "capture-buttons"
         pid = UInt32(process)
         samples = count
+    }
+}
+
+struct ButtonRequest {
+    let pid, id, revision: UInt32
+    let x, y: Int
+
+    init(_ data: Data) throws {
+        guard data.count == 20, data.starts(with: "WZB1".utf8) else {
+            throw WindowError("Invalid button packet.")
+        }
+        func field(_ offset: Int) -> UInt32 {
+            data.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
+        }
+        pid = field(4)
+        id = field(8)
+        revision = field(12)
+        x = Int(field(16) & 65535)
+        y = Int(field(16) >> 16)
     }
 }
 
@@ -107,6 +128,7 @@ private extension Data {
 struct Publisher {
     let selection: Selection
     private var previous: [UInt32: Snapshot] = [:]
+    private var revisions: [UInt32: UInt32] = [:]
     private var sequence: UInt32 = 0
     private(set) var active: [UInt32]
 
@@ -122,6 +144,7 @@ struct Publisher {
     private mutating func header(_ id: UInt32, op: UInt32, frame: Bounds?,
                                  damage: (Int, Int, Int, Int) = (0, 0, 0, 0)) -> Data {
         sequence += 1
+        if selection.buttons { revisions[id] = sequence }
         var data = Data("WZM1".utf8)
         data.little(selection.pid)
         data.little(id)
@@ -157,5 +180,15 @@ struct Publisher {
         active.removeAll { $0 == id }
         guard previous.removeValue(forKey: id) != nil else { return nil }
         return header(id, op: 4, frame: nil)
+    }
+
+    // At most one activation attempt per displayed revision. A stale or
+    // retired window must never inherit an action from a different surface.
+    mutating func consume(_ button: ButtonRequest, current: Bounds) -> Bool {
+        guard selection.buttons, selection.pid == button.pid, active.contains(button.id),
+              revisions[button.id] == button.revision, previous[button.id]?.frame == current,
+              button.x < current.width, button.y < current.height else { return false }
+        revisions.removeValue(forKey: button.id)
+        return true
     }
 }

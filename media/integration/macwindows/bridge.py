@@ -4,6 +4,9 @@ import hashlib
 import io
 import json
 import os
+import select
+import stat
+import threading
 from pathlib import Path
 import signal
 import socket
@@ -20,6 +23,7 @@ from integration.native_windows import Session, pinned
 from relay import private
 
 HEADER = struct.Struct("<4sIIIiiHHHHHHI")
+BUTTON = struct.Struct("<4sIIIHH")
 FIXTURE = "22b7a99a8b88fcb0ea13aedd53c3fe894806b1674bc3bf2fec397b6125f77fa3"
 
 
@@ -121,15 +125,71 @@ def wait_for(session, marker, seconds):
     return session.wait(ready, seconds)
 
 
-def stream(session, link, source, check, evidence):
-    for n, (data, marker) in enumerate(records(source), 1):
-        link.sendall(data)
-        wait_for(session, marker, 120)
-        if check and n in STAGES:
-            settle(session, n, evidence)
+def validate_buttons(fd):
+    import fcntl
+    if not stat.S_ISFIFO(os.fstat(fd).st_mode) or fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE != os.O_WRONLY:
+        raise ValueError("Buttons require a dedicated write-only pipe on fd 3")
 
 
-def run(iso, source, check=False, evidence=None):
+def forward_buttons(link, fd, revisions):
+    # One 20-byte atomic pipe write per click. Never block the frame path
+    # waiting for a click when the app has nothing new to draw.
+    pending = bytearray()
+    while True:
+        try:
+            data = link.recv(BUTTON.size - len(pending))
+            if not data:
+                return
+            pending.extend(data)
+            if len(pending) < BUTTON.size:
+                continue
+            magic, pid, wid, revision, x, y = BUTTON.unpack(pending)
+            pending.clear()
+            if magic != b"WZB1":
+                return
+            current = revisions.get((pid, wid))
+            if current and current[0] == revision and x < current[1] and y < current[2]:
+                if select.select([], [fd], [], 0)[1]:
+                    os.write(fd, BUTTON.pack(magic, pid, wid, revision, x, y))
+        except socket.timeout:
+            continue
+        except OSError:
+            return
+
+
+def stream(session, link, source, check, evidence, buttons=None):
+    revisions = {}
+    if buttons is not None:
+        if check:
+            raise ValueError("The synthetic replay cannot send input")
+        validate_buttons(buttons)
+        worker = threading.Thread(target=forward_buttons, args=(link, buttons, revisions), daemon=True)
+        worker.start()
+    try:
+        for n, (data, marker) in enumerate(records(source), 1):
+            if buttons is not None:
+                _, pid, wid, seq, _, _, w, h, *_, op = HEADER.unpack_from(data)
+                if op == 4:
+                    revisions.pop((pid, wid), None)
+                else:
+                    revisions[pid, wid] = (seq, w, h)
+                if n == 1:
+                    data = b"WZB1" + data[4:]
+            link.sendall(data)
+            wait_for(session, marker, 120)
+            if check and n in STAGES:
+                settle(session, n, evidence)
+    finally:
+        if buttons is not None:
+            link.shutdown(socket.SHUT_RD)
+            worker.join(timeout=1)
+
+
+def run(iso, source, check=False, evidence=None, buttons=None):
+    if buttons is not None:
+        if check:
+            raise ValueError("Use buttons only for live sessions")
+        validate_buttons(buttons)
     if evidence is not None:
         if not check:
             raise ValueError("Screenshots require the synthetic --check fixture")
@@ -154,7 +214,7 @@ def run(iso, source, check=False, evidence=None):
                     link.settimeout(120)
                     link.connect(str(port))
                     print("WZM1 viewer ready. Reading stdin.", flush=True)
-                    stream(session, link, source, check, evidence)
+                    stream(session, link, source, check, evidence, buttons)
                 session.request("quit")
                 if vm.wait(timeout=20):
                     raise RuntimeError("Unexpected QEMU exit")
@@ -176,6 +236,7 @@ def main():
     parser.add_argument("iso", type=Path)
     parser.add_argument("--iso-sha256", required=True)
     parser.add_argument("--check", action="store_true", help="Verify the Swift fixture headlessly")
+    parser.add_argument("--buttons", action="store_true", help="Return local button presses on private pipe fd 3")
     parser.add_argument("--evidence", type=Path, help="New folder for synthetic guest PNGs")
     args = parser.parse_args()
     if sys.platform != "linux" or sys.stdin.isatty():
@@ -186,7 +247,9 @@ def main():
         signal.alarm(30 if args.check else 1800)
         source = fixture(sys.stdin.buffer) if args.check else sys.stdin.buffer
         signal.alarm(1800)
-        run(pinned(args.iso, args.iso_sha256), source, args.check, args.evidence)
+        if args.buttons and not stat.S_ISFIFO(os.fstat(0).st_mode):
+            raise ValueError("Use an explicit live input pipe for --buttons")
+        run(pinned(args.iso, args.iso_sha256), source, args.check, args.evidence, 3 if args.buttons else None)
         if args.check:
             print("Verified two WZM1 windows in the diskless guest.")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:

@@ -1,11 +1,13 @@
 # Mac application windows on X11
 
-`viewer.c` displays the one-way WZM1 output of the
+`viewer.c` displays the WZM1 output of the
 [Swift provider](../../macos/windows/Windows.swift). Each selected window gets
 its own X11 top-level window, titled with its source PID and CGWindowID. The
 WM_CLASS instance is `oswiz-mac-ID` and the class is `OsWizMacWindow`.
 Source pixels, position, size and lifetime update independently. Closing an X11
-window hides its local view until the stream ends. There is no input channel.
+window hides its local view until the stream ends. The default is read-only.
+The [optional button return pipe](BRIDGE.md#button-return-pipe) requires a
+fresh viewer build and explicit enablement at both ends.
 
 ## Build and test
 
@@ -30,7 +32,9 @@ sh "$src/test.sh" "$lab/mac-viewer" "$lab/windows.wzm"
 
 The socket test reads back X11 pixels and geometry across creation, a partial
 patch with a simultaneous move, an independent move and resize, exposure,
-local hide and remote close. The optional file replay checks decoding through
+local hide and remote close. A second private Xvfb run uses XTEST to check
+per-window left-button coordinates and revision numbers after a partial
+patch and resize. Right clicks are ignored. The optional file replay checks decoding through
 EOF. It has no playback delay, so windows may disappear immediately.
 
 ## Guest integration
