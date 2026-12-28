@@ -13,6 +13,16 @@ installed or downloaded. It requires the following inputs.
   `usr/` tree from both original Debian packages. Use `dpkg-deb -x` on
   each package into the same empty parent and set `REAL_STAGE` to its
   `usr` directory. Do not run installer scripts. Both app binaries are checked again.
+* [ShellWiz v0.1.19](https://github.com/BatchRouter/ShellWiz/releases/tag/v0.1.19)
+  at `c4bd0e8e0871024adcb4edf2a2fa1612dd0b65bb` has Linux x64 package SHA-256
+  `74e67c6f1e3ef067845557544ac128fc11e4822bc6063385cdc284dedadedea5`
+  and executable SHA-256 `16bd1fdab05b9d227b77afc56468179b1c97b33de67b77aa107c5b840d3fcb17`.
+  [FileWiz v0.3.0](https://github.com/BatchRouter/FileWiz/releases/tag/v0.3.0)
+  at `d270b8953dac29da112fd675852ab4e34c876a7c` has Linux x64 package SHA-256
+  `c932187f552c310acd23a6cb1a793c307f390b634589467cdfd03218da3104cd`
+  and executable SHA-256 `d4965dce2cc2a283985832c6f7ee8af8006a92c0c7b045300db67d3a9b94f66a`.
+  Keep the standalone FileWiz executable and desktop entries even though
+  this ShellWiz version also embeds FileWiz in its own file browser.
 * The [ShellWiz v0.1.18 preview](https://github.com/BatchRouter/ShellWiz/releases/tag/v0.1.18)
   Linux x64 package has SHA-256 `3fc002e48aedef8b081d9fedb4fe99b48e3e75cc524d664d13e947304add63c8`.
   Its `usr/bin/shellwiz` has SHA-256 `8bbb02ff34d635be1b5db766cbfcd6f8163d4f020ed00f83ceae8db635ccc0aa`.
@@ -76,6 +86,16 @@ ShellWiz 0.1.18 and FileWiz 0.2.2 builds. The slowest move still took
 changes at both old and new cursor positions. It includes the capture cost.
 Desktop startup took 73 and 90 seconds respectively. App rendering and
 Windows guest performance need their own measurements.
+
+The v0.1.19/v0.3.0 desktop also passed a diskless session with KernelWiz
+under TCG and Tiny11 PE under WHPX. ShellWiz mapped its desktop and
+taskbar. The Windows session panel minimized as the two editor windows
+arrived. The test compared text pixels on both displays, closed one editor
+and typed into the other. The simultaneous Mac input stream contained
+synthetic Swift frames. A separate resume test used a temporary Windows
+disk overlay and a private copy of UEFI variables. First-run setup appeared
+inside the session panel. F12 returned from the larger controls view, and
+ACPI shutdown succeeded. This does not test signed-in application launches.
 
 For a **direct Linux control** with the existing local demo kernel and
 QEMU binaries, use the following command. The VM has no disk or network.

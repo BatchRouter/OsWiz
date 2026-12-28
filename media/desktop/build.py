@@ -57,11 +57,12 @@ def payload():
     for name in ("Xtigervnc", "xkbcomp", "xwininfo", "xprop", "xmessage", "openbox",
                  "xcompmgr", "dbus-run-session", "dbus-daemon", "dbus-uuidgen", "gsettings"):
         files[f"usr/bin/{name}"] = source(f"usr/bin/{name}")
-    # Linux x64 releases v0.1.18, v0.1.17, PR 123 and the earlier preview.
+    # Linux x64 releases v0.1.19 to v0.1.17, PR 123 and the earlier preview.
     # Pin the executable itself. A package digest alone does not bind
     # a previously extracted staging tree to that package.
     shell = STAGE / "bin/shellwiz"
     if hashlib.sha256(shell.read_bytes()).hexdigest() not in {
+        "16bd1fdab05b9d227b77afc56468179b1c97b33de67b77aa107c5b840d3fcb17",
         "8bbb02ff34d635be1b5db766cbfcd6f8163d4f020ed00f83ceae8db635ccc0aa",
         "1435e9e87bf890e828924716f7006ad499b806489526b8dec47e895725c3d7cb",
         "c0d060c148ab162329099c09c3cd0468fb278231aac205b5bb4724fff850343c",
@@ -71,6 +72,7 @@ def payload():
     files["usr/bin/shellwiz"] = shell
     filewiz = STAGE / "bin/filewiz"
     if hashlib.sha256(filewiz.read_bytes()).hexdigest() not in {
+        "d4965dce2cc2a283985832c6f7ee8af8006a92c0c7b045300db67d3a9b94f66a",
         "385635addcdfa58ce7414b6d10980276bf0df091615be78e080e10c33b9a66d5",
         "da7cea0ad34e9d772adcd136ba50f3ae2ecc75997206013b7f44aacbef23c8e5",
     }:
