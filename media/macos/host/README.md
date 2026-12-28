@@ -28,6 +28,13 @@ iso="/absolute/path/to/Private.iso"
 bash "$launcher" setup "$vm" "$iso" "${MAC_SHA:?Set the original IPSW SHA-256}"
 ```
 
+To make the app-window provider and network helper available on the first
+boot, append `--guest-tools` to that command or to `resume`. This requires
+a macOS 14.2+ SDK and guest. The launcher builds the tools before importing
+or installing. Only the confirmed **BOOT** step attaches the read-only
+share. After Setup Assistant, follow [Transfer guest tools offline](#transfer-guest-tools-offline)
+without restarting. The option never carries over to another launch.
+
 The script builds the host in a temporary directory, checks virtualization
 support and runs the [Swift importer](IMPORT.md). It verifies the IPSW
 before publishing it beside the new bundle as `OsWiz.vm.ipsw`. Apple’s
@@ -103,10 +110,13 @@ It complements the [portable digest check](../README.md#inspect-the-restore-imag
 A compatible model alone cannot guarantee successful installation.
 
 When ready to provision the VM, run these two commands in order. The
-destination's parent must already exist. Installation runs in the terminal.
+destination's parent must already exist. Keep the terminal and native VM window open.
 The host reports [restore progress](https://developer.apple.com/documentation/virtualization/vzmacosinstaller/progress)
 to standard error. Wait for the success message and exit code 0 even if
-progress already shows 100%. The native window appears on boot.
+progress already shows 100%. During installation, the native window shows
+the [VM framebuffer](https://developer.apple.com/documentation/virtualization/vzvirtualmachineview)
+when the guest provides video. It may stay blank. Its title also shows
+restore progress. Closing the window cannot request a stop during restore.
 
 ```sh
 "$tool" install "$image" "$vm" && "$tool" boot "$vm"
@@ -122,6 +132,39 @@ limits. Resize the native window to request a matching guest resolution on
 supported systems. Host folder sharing is off by default. This app leaves
 microphone, USB passthrough, SSH service and Screen Sharing disabled or
 unchanged.
+
+### Installer events
+
+The `install` and `boot` commands write newline-delimited events to standard
+output alongside human-readable messages. Filter for the exact prefix
+`OSWIZ_MAC_EVENT ` and decode the remainder of each matching line as JSON.
+An example event looks like this.
+
+```text
+OSWIZ_MAC_EVENT {"stage":"installing","progress":0.427,"message":"Restoring macOS on the Mac."}
+```
+
+| Stage | Meaning |
+|---|---|
+| `installing` | Apple's observed `fractionCompleted` between 0 and 1, without rounding. A value of 1 alone does not establish success. |
+| `installed` | Apple's installer reported success and the host saved the VM identity. |
+| `setup` | The immediate post-install boot started. Wait for Setup Assistant and complete it manually on the Mac. |
+| `running` | An ordinary or Recovery VM start succeeded. |
+| `stopped` | The guest shut down normally. |
+| `failed` | Host operation failed. Progress is the last observed fraction, or zero without a measurement. See local standard error. |
+
+After restore, progress stays at 1 for successful boot and shutdown events.
+This measures restore only. No event confirms that a desktop is visible,
+the guest account is configured or a user has signed in. The launcher
+marks its first confirmed boot with `OSWIZ_MAC_FIRST_BOOT=1`. Set this
+variable on a direct `oswiz-mac boot` invocation to request the same
+handoff. Recovery ignores it. The launcher, compiler and importer can
+also fail before the host produces an event. Always check process exit
+status and require the expected success event.
+
+The native view stays on the Mac. The event stream carries no video,
+credentials or Setup Assistant responses. A shared installer should
+forward only event lines. Keep ordinary terminal output private.
 
 Use the guest's Apple menu to shut down. Closing the
 [VZVirtualMachineView](https://developer.apple.com/documentation/virtualization/vzvirtualmachineview)
@@ -152,9 +195,10 @@ login screen or Setup Assistant before interacting with the OS.
 
 ## Transfer guest tools offline
 
-After Setup Assistant, shut down the guest. With a macOS 14.2+ SDK on
-the Apple silicon host and a macOS 14.2+ guest, run this from the same
-host terminal as setup.
+If you started with `--guest-tools`, go straight to step 1 below.
+Otherwise shut down the guest after Setup Assistant. With a macOS 14.2+
+SDK on the Apple silicon host and a macOS 14.2+ guest, run this from the
+same host terminal as setup.
 
 ```sh
 bash "$launcher" boot "$vm" --guest-tools
@@ -163,8 +207,8 @@ bash "$launcher" boot "$vm" --guest-tools
 The launcher builds the IP helper, window provider and sample locally.
 The host attaches only a temporary, read-only [VirtioFS share](https://developer.apple.com/documentation/virtualization/vzvirtiofilesystemdeviceconfiguration)
 for this session. Keep the launcher running. The VM title indicates the
-share is enabled. No path argument is accepted. Normal boots, setup and
-Recovery leave the share detached.
+share is enabled. No path argument is accepted. Installation, Recovery
+and boots without the explicit option leave the share detached.
 
 1. In **guest Finder**, choose Go → Computer and locate the automatically
    mounted shared volume. Copy `oswiz-guest-ip`, `oswiz-windows` and
@@ -263,7 +307,7 @@ valid OS image or starts a VM.
 The launcher tests use an unprivileged account and a private pseudo-terminal
 to exercise actual Bash prompts, cached-media hashing, cancellation, failure
 handling and existing-bundle reuse. They substitute mock platform commands,
-compilation, signing, archiving, importer and VM operations. The seven cases passed under
+compilation, signing, archiving, importer and VM operations. The ten cases passed under
 Ubuntu 24.04 WSL2. A real Mac launcher run remains unverified.
 
 On Linux without Swift the script still runs the launcher tests and checks

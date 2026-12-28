@@ -9,6 +9,25 @@ struct PortableTests {
     }
 
     static func run(_ root: URL) throws {
+        let prefix = Data("OSWIZ_MAC_EVENT ".utf8)
+        for stage: MacEvent.Stage in [.installing, .installed, .setup, .running, .stopped, .failed] {
+            let line = try MacEvent(stage, fraction: 0.12345).line()
+            let expected = stage == .installing || stage == .failed ? 0.12345 : 1
+            guard line.starts(with: prefix), line.last == 10, line.filter({ $0 == 10 }).count == 1,
+                  let fields = try JSONSerialization.jsonObject(with: Data(line.dropFirst(prefix.count)))
+                    as? [String: Any], fields.count == 3,
+                  fields["stage"] as? String == stage.rawValue, fields["progress"] as? Double == expected,
+                  let message = fields["message"] as? String, !message.isEmpty else {
+                throw HostError("Invalid installer event for \(stage)")
+            }
+        }
+        for value in [Double.nan, .infinity, -1, 1.1] {
+            try reject("invalid progress") { _ = try MacEvent(.installing, fraction: value).line() }
+        }
+        _ = try MacEvent(.installing, fraction: 0).line()
+        _ = try MacEvent(.installing, fraction: 1).line()
+        print("PASS installer events, unrounded fractions and manual handoff")
+
         let files = FileManager.default
         let image = root.appendingPathComponent("Synthetic restore.IPSW")
         let vm = root.appendingPathComponent("Fresh.vm")

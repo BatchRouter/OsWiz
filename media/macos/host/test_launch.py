@@ -48,6 +48,11 @@ case ${0##*/} in
             check) [[ $# == 2 && $2 == "$VM" && -f $2/Installed.plist ]] ;;
             boot)
                 [[ $2 == "$VM" && -f $2/Installed.plist ]]
+                if grep -qx install "$LOG"; then
+                    [[ $OSWIZ_MAC_FIRST_BOOT == 1 ]]
+                else
+                    [[ $OSWIZ_MAC_FIRST_BOOT == 0 ]]
+                fi
                 tools="${0%/*}/OsWiz Tools"
                 if [[ ${3:-} == --guest-tools ]]; then
                     [[ $# == 3 && -x "$tools/oswiz-guest-ip" && -x "$tools/oswiz-windows" ]]
@@ -123,9 +128,31 @@ class LaunchTest(unittest.TestCase):
         self.vm.mkdir()
         (self.vm / "Installed.plist").write_text("ok")
         self.launch("boot", self.vm, "--guest-tools", expected="capabilities check boot tools", success=True)
-        self.launch("boot", self.vm, "--guest-tools", fail="archive", expected="capabilities check")
+        self.launch("boot", self.vm, "--guest-tools", fail="archive", expected="capabilities")
         self.launch("boot", self.vm, "--guest-tools", "--recovery")
         self.launch("boot", self.vm, "--guest-tools", self.root)
+        self.launch("boot", self.vm, expected="capabilities check boot", success=True)
+
+    def test_setup_with_guest_tools(self):
+        setup = ("setup", self.vm, self.iso, SHA)
+        self.launch(*setup, "--recovery")
+        self.launch(*setup, "--guest-tools", self.root)
+        self.launch(*setup, "--guest-tools", fail="archive", expected="capabilities")
+        self.assertFalse(self.cache.exists())
+        self.assertFalse(self.vm.exists())
+        self.launch(*setup, "--guest-tools", answers="INSTALL\nBOOT\n",
+                    expected="capabilities import inspect install check boot tools", success=True)
+        self.launch("boot", self.vm, expected="capabilities check boot", success=True)
+
+    def test_resume_with_guest_tools(self):
+        self.cache.write_bytes(b"synthetic restore")
+        self.launch("resume", self.vm, SHA, "--recovery")
+        self.launch("resume", self.vm, SHA, "--guest-tools", answers="INSTALL\nBOOT\n",
+                    expected="capabilities inspect install check boot tools", success=True)
+
+    def test_cancel_first_boot_with_guest_tools(self):
+        self.launch("setup", self.vm, self.iso, SHA, "--guest-tools", answers="INSTALL\n\n",
+                    expected="capabilities import inspect install check")
         self.launch("boot", self.vm, expected="capabilities check boot", success=True)
 
     def test_cancel_rehash_resume(self):

@@ -6,10 +6,10 @@ umask 077
 usage() {
     cat <<'EOF'
 Usage on Apple silicon, using absolute paths:
-  bash launch.sh setup NEW_BUNDLE PRIVATE_ISO IPSW_SHA256
-  bash launch.sh resume NEW_BUNDLE IPSW_SHA256
+  bash launch.sh setup NEW_BUNDLE PRIVATE_ISO IPSW_SHA256 [--guest-tools]
+  bash launch.sh resume NEW_BUNDLE IPSW_SHA256 [--guest-tools]
   bash launch.sh boot EXISTING_BUNDLE [--recovery | --guest-tools]
-Guest tools attaches a temporary read-only share with the IP and window tools.
+Guest tools attaches a temporary read-only share only on the requested boot.
 Setup caches NEW_BUNDLE.ipsw. Resume rechecks that file before provisioning.
 Existing bundles are never overwritten. Only boot can start an existing VM.
 EOF
@@ -43,8 +43,20 @@ launch_main() (
     boot_mode=
     case "$action" in
         -h|--help) usage; exit 0 ;;
-        setup) [[ $# == 4 ]] || { usage >&2; exit 2; }; iso=$3; digest=$4 ;;
-        resume) [[ $# == 3 ]] || { usage >&2; exit 2; }; digest=$3 ;;
+        setup)
+            if [[ $# == 5 && $5 == --guest-tools ]]; then
+                boot_mode=$5
+            elif [[ $# != 4 ]]; then
+                usage >&2; exit 2
+            fi
+            iso=$3; digest=$4 ;;
+        resume)
+            if [[ $# == 4 && $4 == --guest-tools ]]; then
+                boot_mode=$4
+            elif [[ $# != 3 ]]; then
+                usage >&2; exit 2
+            fi
+            digest=$3 ;;
         boot)
             if [[ $# == 3 && ( ${3:-} == --recovery || ${3:-} == --guest-tools ) ]]; then
                 boot_mode=$3
@@ -92,6 +104,18 @@ launch_main() (
     /bin/bash "$src/build.sh" "$scratch/bin"
     host="$scratch/bin/oswiz-mac"
     "$host" capabilities
+    # Fail before a large import or a persistent restore if the selected
+    # SDK cannot build the optional guest binaries. Only boot gets this share.
+    if [[ $boot_mode == --guest-tools ]]; then
+        /bin/bash "$src/../windows/build.sh" "$scratch/windows"
+        tools="$scratch/bin/OsWiz Tools"
+        mkdir -m 700 "$tools"
+        cp "$scratch/bin/oswiz-guest-ip" "$scratch/windows/oswiz-windows" "$tools/"
+        ditto -c -k --keepParent "$scratch/windows/WindowSample.app" "$tools/WindowSample.zip"
+        chmod 444 "$tools/WindowSample.zip"
+        chmod 555 "$tools/oswiz-guest-ip" "$tools/oswiz-windows"
+        chmod 755 "$tools"
+    fi
 
     if [[ $action == setup ]]; then
         xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 \
@@ -114,20 +138,17 @@ launch_main() (
     fi
 
     "$host" check "$vm"
+    export OSWIZ_MAC_FIRST_BOOT=0
     if [[ $action != boot ]]; then
         echo 'Installation completed. You can also use boot later without the ISO.'
+        if [[ $boot_mode == --guest-tools ]]; then
+            echo 'This first boot will include the read-only guest tools share.'
+        fi
         confirm BOOT
+        export OSWIZ_MAC_FIRST_BOOT=1
     fi
     printf 'Guest IP helper available during this session at %s\n' "$scratch/bin/oswiz-guest-ip"
     if [[ $boot_mode == --guest-tools ]]; then
-        /bin/bash "$src/../windows/build.sh" "$scratch/windows"
-        tools="$scratch/bin/OsWiz Tools"
-        mkdir -m 700 "$tools"
-        cp "$scratch/bin/oswiz-guest-ip" "$scratch/windows/oswiz-windows" "$tools/"
-        ditto -c -k --keepParent "$scratch/windows/WindowSample.app" "$tools/WindowSample.zip"
-        chmod 444 "$tools/WindowSample.zip"
-        chmod 555 "$tools/oswiz-guest-ip" "$tools/oswiz-windows"
-        chmod 755 "$tools"
         echo 'Guest tools are shared read-only for this boot. Copy the three files from the shared volume in Finder.'
     fi
     if [[ -n $boot_mode ]]; then

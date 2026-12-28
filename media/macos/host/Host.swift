@@ -2,7 +2,10 @@ import AppKit
 import Darwin
 import Virtualization
 
-func fail(_ error: Error) -> Never {
+func fail(_ error: Error, fraction: Double = 0) -> Never {
+    if ["install", "boot"].contains(CommandLine.arguments.dropFirst().first ?? "") {
+        MacEvent(.failed, fraction: fraction).emit()
+    }
     FileHandle.standardError.write(Data("oswiz-mac: \(error.localizedDescription)\n".utf8))
     exit(1)
 }
@@ -14,7 +17,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
     private var bundle: GuestBundle?
     private var installer: VZMacOSInstaller?
     private var installationProgress: NSKeyValueObservation?
-    private var lastProgress = -1
+    private var lastFraction: Double?
     private var vm: VZVirtualMachine?
     private var window: NSWindow?
 
@@ -24,6 +27,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
     }
 
     static func main() {
+        signal(SIGPIPE, SIG_IGN)
         do {
             guard geteuid() != 0 else { throw HostError("Run as a regular Mac user.") }
             umask(0o077)
@@ -46,7 +50,10 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
             let host = Host(command)
             let app = NSApplication.shared
             app.delegate = host
-            if case .boot = host.command { app.setActivationPolicy(.regular) }
+            switch host.command {
+            case .install, .boot: app.setActivationPolicy(.regular)
+            default: break
+            }
             withExtendedLifetime(host) { app.run() }
         } catch { fail(error) }
     }
@@ -85,6 +92,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
         vm = machine
         let restore = VZMacOSInstaller(virtualMachine: machine, restoringFromImageAt: source)
         installer = restore
+        display(machine, title: "Installing macOS", installing: true)
         print("Installing macOS. Leave this process running until installation completes.")
         installationProgress = restore.progress.observe(\.fractionCompleted, options: [.initial, .new]) {
             [weak self] progress, _ in
@@ -92,18 +100,25 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
             guard (0.0...1.0).contains(fraction) else { return }
             let percent = Int(fraction * 100)
             DispatchQueue.main.async {
-                guard let self, percent > self.lastProgress else { return }
-                self.lastProgress = percent
+                guard let self, fraction != self.lastFraction else { return }
+                let previous = self.lastFraction
+                self.lastFraction = fraction
+                MacEvent(.installing, fraction: fraction).emit()
+                if let previous, Int(previous * 100) == percent { return }
+                self.window?.title = "OsWiz · Installing macOS · \(percent)%"
                 FileHandle.standardError.write(Data("Restore progress \(percent)%\n".utf8))
             }
         }
         restore.install { result in
-            do {
-                try result.get()
-                try store.markInstalled(identity)
-                print("Restore complete. Use boot to open Setup Assistant.")
-                exit(0)
-            } catch { fail(error) }
+            DispatchQueue.main.async {
+                do {
+                    try result.get()
+                    try store.markInstalled(identity)
+                    MacEvent(.installed).emit()
+                    print("Restore complete. Use boot to open Setup Assistant.")
+                    exit(0)
+                } catch { fail(error, fraction: self.lastFraction ?? 0) }
+            }
         }
     }
 
@@ -125,32 +140,38 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
         vm = machine
         machine.delegate = self
 
-        let frame = NSRect(x: 0, y: 0, width: 1120, height: 700)
-        let view = VZVirtualMachineView(frame: frame)
-        view.virtualMachine = machine
-        view.automaticallyReconfiguresDisplay = true
-        let panel = NSWindow(contentRect: frame,
-                             styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                             backing: .buffered, defer: false)
-        window = panel
-        panel.delegate = self
         let recovery = mode == .recovery
         let title = recovery ? "macOS Recovery" : (mode == .guestTools ? "macOS · Read-only guest tools" : "macOS")
-        panel.title = "OsWiz · \(title) · \(destination.lastPathComponent)"
-        panel.contentView = view
-        panel.center()
-        panel.makeKeyAndOrderFront(nil)
-        panel.makeFirstResponder(view)
-        NSApp.activate()
+        display(machine, title: "\(title) · \(destination.lastPathComponent)", installing: false)
+        let setup = !recovery && ProcessInfo.processInfo.environment["OSWIZ_MAC_FIRST_BOOT"] == "1"
         let options = VZMacOSVirtualMachineStartOptions()
         options.startUpFromMacOSRecovery = recovery
         machine.start(options: options) { error in
             if let error { fail(error) }
+            MacEvent(setup ? .setup : .running).emit()
             print("\(title) VM started. NAT adapter \(identity.address).")
             if !recovery {
                 print("For ShellWiz, confirm the guest IP and Screen Sharing inside macOS.")
             }
         }
+    }
+
+    private func display(_ machine: VZVirtualMachine, title: String, installing: Bool) {
+        let frame = NSRect(x: 0, y: 0, width: 1120, height: 700)
+        let view = VZVirtualMachineView(frame: frame)
+        view.virtualMachine = machine
+        view.automaticallyReconfiguresDisplay = !installing
+        let panel = NSWindow(contentRect: frame,
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                             backing: .buffered, defer: false)
+        window = panel
+        panel.delegate = self
+        panel.title = "OsWiz · \(title)"
+        panel.contentView = view
+        panel.center()
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(view)
+        NSApp.activate()
     }
 
     private func requestShutdown() {
@@ -163,7 +184,8 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        requestShutdown()
+        // Apple forbids interrupting the VM during a restore.
+        if case .boot = command { requestShutdown() }
         return false
     }
 
@@ -173,6 +195,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
     }
 
     func guestDidStop(_ virtualMachine: VZVirtualMachine) {
+        MacEvent(.stopped).emit()
         print("Guest shut down.")
         exit(0)
     }

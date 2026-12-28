@@ -84,6 +84,15 @@ expect_failure() {
     grep -F "$phrase" "$scratch/log"
 }
 expect_failure 'Usage:' install
+python3 - "$scratch/log" <<'PY'
+import json
+from pathlib import Path
+import sys
+prefix = "OSWIZ_MAC_EVENT "
+events = [json.loads(line[len(prefix):]) for line in Path(sys.argv[1]).read_text().splitlines()
+          if line.startswith(prefix)]
+assert len(events) == 1 and events[0]["stage"] == "failed" and events[0]["progress"] == 0
+PY
 expect_failure 'Usage:' boot --recovery
 expect_failure 'Usage:' boot "$scratch/missing" --unknown
 expect_failure 'Usage:' check "$scratch/missing" --recovery

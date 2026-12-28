@@ -5,6 +5,54 @@ import Darwin
 import Glibc
 #endif
 
+// Emit only fixed text. Framework errors, local paths and guest identifiers
+// belong in local diagnostics, never in the installer's event stream.
+struct MacEvent: Encodable {
+    enum Stage: String, Encodable {
+        case installing, installed, setup, running, stopped, failed
+    }
+
+    let stage: Stage
+    let progress: Double
+    let message: String
+
+    init(_ stage: Stage, fraction: Double = 0) {
+        self.stage = stage
+        switch stage {
+        case .installing:
+            progress = fraction
+            message = "Restoring macOS on the Mac."
+        case .failed:
+            progress = fraction
+            message = "Mac operation failed. Check the Mac terminal for details."
+        case .installed:
+            progress = 1
+            message = "Restore complete. Boot the VM to continue setup."
+        case .setup:
+            progress = 1
+            message = "VM started. Complete Setup Assistant in the Mac window when it appears."
+        case .running:
+            progress = 1
+            message = "Mac VM started."
+        case .stopped:
+            progress = 1
+            message = "Mac VM shut down."
+        }
+    }
+
+    func line() throws -> Data {
+        guard (0.0...1.0).contains(progress) else { throw HostError("Invalid installer fraction.") }
+        return try Data("OSWIZ_MAC_EVENT ".utf8) + JSONEncoder().encode(self) + Data([10])
+    }
+
+    func emit() {
+        guard let data = try? line() else { return }
+        fflush(stdout)
+        // A disconnected monitor must not abort a restore.
+        try? FileHandle.standardOutput.write(contentsOf: data)
+    }
+}
+
 enum BootMode: String {
     case standard = ""
     case recovery = "--recovery"
