@@ -283,6 +283,10 @@ fn keyboard(byte: u8) -> Option<Event> {
         0x39 => b' ',
         0x3e if alt => 0x8a,
         0x3b..=0x3e => 0x86 + (code - 0x3b),
+        // Keep 0x8a reserved for Alt+F4. Set 1 puts F11 and F12
+        // after the numeric keypad. See the Linux display link table.
+        0x3f..=0x44 if !extended => 0x8b + (code - 0x3f),
+        0x57..=0x58 if !extended => 0x91 + (code - 0x57),
         0x53 if extended => 127,
         0x4b => 0x80,
         0x4d => 0x81,

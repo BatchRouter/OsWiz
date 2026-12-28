@@ -20,9 +20,12 @@ enum { W = 1152, H = 720, BYTES = W * H * 4, ID = 0x5740, FRAME = 0x5744,
 
 static void key(Display *d, uint8_t byte) {
     static const KeySym special[] = { XK_Left, XK_Right, XK_Up, XK_Down,
-        XK_Super_L, XK_Tab, XK_F1, XK_F2, XK_F3, XK_F4, XK_F4 };
+        XK_Super_L, XK_Tab, XK_F1, XK_F2, XK_F3, XK_F4, XK_F4,
+        XK_F5, XK_F6, XK_F7, XK_F8, XK_F9, XK_F10, XK_F11, XK_F12 };
     KeySym sym;
-    if (byte >= 128 && byte <= 138) sym = special[byte - 128];
+    if (byte >= 128 && (unsigned)(byte - 128) < sizeof special / sizeof *special)
+        sym = special[byte - 128];
+    else if (byte >= 128) return;
     else if (byte == 8) sym = XK_BackSpace;
     else if (byte == 9) sym = XK_Tab;
     else if (byte == 13) sym = XK_Return;

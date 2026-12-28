@@ -64,9 +64,11 @@ channel.
 
 Keep the small standalone ShellWiz CD used to assemble the image and
 its trusted digest. With a saved VM, the combined image and its embedded
-installers can stay offline. Verify that the standalone CD contains the
-same KernelWiz, guest and GRUB files at build time. Keep both CD hashes
-and the original Tiny11 hash with the launcher.
+installers can stay offline. Initially verify that the standalone CD contains
+the same KernelWiz, guest and GRUB files at build time. A reviewed desktop
+update can later change the boot CD and its digest together, provided it
+keeps the SetupWiz protocol. Keep both CD hashes and the original Tiny11
+hash with the launcher.
 
 ```powershell
 python -B media/windows/whpx.py --setupwiz --control `

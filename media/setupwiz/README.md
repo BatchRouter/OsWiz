@@ -80,7 +80,10 @@ USB. See [settings](../windows/setup_profile.md) and
 [storage](../windows/setup_state.md) for the exact limits.
 
 Use **Windows controls** to interact with prompts on the in-guest Windows
-display. F12 returns to the progress view. The operator must review terms
+display. Click **Back to setup** to return to the progress view. F12
+also works with the updated KernelWiz and Linux display link that pass
+all twelve function keys. Older CDs only pass F1 through F4.
+The operator must review terms
 and complete any required account steps. There is no network adapter. Shut
 down from inside Windows before closing OsWiz. If the console disconnects
 the helper requests shutdown, waits up to 60 seconds and can end QEMU
