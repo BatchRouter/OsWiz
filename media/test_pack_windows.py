@@ -1,5 +1,6 @@
 """Exercise the Windows copy path without a private DVD or a running WSL host."""
 from argparse import Namespace
+from contextlib import nullcontext
 import hashlib
 from io import BytesIO
 import json
@@ -79,6 +80,39 @@ class NativePackingTests(unittest.TestCase):
                     product.meta["files"][MAC] = product.meta["files"][INTEL]
                     with self.assertRaises(ValueError):
                         product.intel(digest)
+            wsl.assert_not_called()
+
+    def test_sierra_embeds_only_the_prepared_intel_disc(self):
+        with (tempfile.TemporaryDirectory() as folder, patch("pack_windows.subprocess.run") as wsl,
+              patch.dict("os.environ", OSWIZ_OPTICAL_LAYOUT="python"), patch("pack_windows.verify") as verify,
+              patch("pack_windows.sierra.prepare") as prepare):
+            root = Path(folder)
+            base, dvd, dmg = root / "base.iso", root / "tiny.iso", root / "InstallOS.dmg"
+            self.desktop(base)
+            dvd.write_bytes(b"d" * 2048)
+            dmg.write_bytes(b"private-input-only")
+            verify.return_value = dict(bytes=2048, iso_sha256=hashlib.sha256(dvd.read_bytes()).hexdigest(),
+                                       locale="en-US", warnings=[])
+            converted = root / "recovery.iso"
+            converted.write_bytes(fixture())
+            expected = hashlib.sha256(fixture()).hexdigest()
+            prepare.return_value = nullcontext((converted, expected))
+            args = Namespace(base_iso=base, base_sha256=hashlib.sha256(base.read_bytes()).hexdigest(),
+                             tiny11_iso=dvd, tiny11_report=root / "report.json", source=None, source_sha256=None,
+                             macos_image=None, macos_sha256=None, output=root / "new.iso", require_all=True,
+                             sierra_dmg=dmg, sierra_sha256="b" * 64)
+            with patch.object(args, "macos_image", dmg), self.assertRaisesRegex(ValueError, "one optional"):
+                assemble(args)
+            with patch.dict("os.environ", OSWIZ_OPTICAL_LAYOUT="wsl"), self.assertRaisesRegex(ValueError, "python"):
+                assemble(args)
+            prepare.assert_not_called()
+            pin = assemble(args)
+            prepare.assert_called_once_with(dmg, "b" * 64, root)
+            with Disc(args.output) as cd:
+                self.assertEqual(cd.verify_image(), pin)
+                self.assertEqual(cd.read(cd.intel(expected), len(fixture())), fixture())
+                self.assertNotIn(MAC, cd.meta["files"])
+            self.assertNotIn(dmg.read_bytes(), args.output.read_bytes())
             wsl.assert_not_called()
 
     def test_intel_requires_one_pinned_source_and_native_layout(self):

@@ -19,8 +19,10 @@ provide. Treat the guest display as untrusted. Only boot images you trust.
    QEMU with WHPX and a private temp directory with a short local path.
 2. In **Create installer ISO**, leave the standard Windows fields empty.
    Provide the reviewed English x64 Tiny11 DVD and its matching builder
-   report. Select a local `.iso` in **Mac IPSW or Intel ISO** and enter its
-   trusted SHA-256. Choose an unused output path. Keep the originals.
+   report. Select a local `.iso` in **Mac IPSW, ISO or DMG** and enter its
+   trusted SHA-256. A configured kit also accepts the
+   [original Sierra DMG](RECOVERY.md) with its fixed digest. Choose an
+   unused output path. Keep the originals.
 3. Build the image. Select the new digest in **Test in VM**. Confirm the
    diskless test. The first boot of the emulated desktop may take minutes.
    **Boot installer in VM** and **Preview Windows apps** have separate
@@ -60,7 +62,10 @@ optical volume inside its own ISO. Its guest loader runs under OVMF.
 KernelWiz hands off to Linux with ShellWiz. The handoff image uses WHPX
 and the older desktop image uses TCG. The Windows host launches separate
 VMs for Tiny11 and the Intel disc. Tiny11 and generic EFI media use WHPX.
-The pinned Sierra profile uses TCG CPU emulation. The in-guest SetupWiz
+The pinned Sierra profile uses TCG CPU emulation. In the paired preview
+the host waits for a read-only request from SetupWiz before starting
+either guest. Closing SetupWiz or choosing **Stop session** ends both
+child VMs while leaving the Linux desktop running. The in-guest SetupWiz
 receives only their pixels and local progress messages over the private
 console. Its exact `OWS1` profile byte `0x82` requests a diskless preview.
 The second feed reuses the bounded PNG decoder and its independent frame

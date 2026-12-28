@@ -6,6 +6,41 @@ confirmed screen is a verbose log. There is no confirmed graphical Recovery
 session, usable Mac desktop, persistent installation or Mac app handoff.
 For the separate Apple silicon IPSW path see [Mac host](README.md).
 
+## Use the original DMG in the media builder
+
+On a Windows preview kit with the Sierra tools configured, open **Create
+OsWiz ISO**. Select the regular Tiny11 DVD and matching builder report.
+Leave the standard Windows fields blank. Under **Mac IPSW, ISO or DMG**
+select the original Sierra `InstallOS.dmg`. The picker supplies the single
+supported digest. The file contents must match it. Select a new ISO on a
+private local drive with at least 11 GiB free. Choose **Create ISO**,
+then **Test in VM** and **Test both discs**. The Intel slot contains the
+recovery environment only. The full installer package is never embedded.
+
+The five preparation stages verify local tools, unpack the package, check
+the recovery image and 46 chunks, verify HFS+, and build the optical
+volume. Every extraction has a fixed input hash and fixed output names.
+The job runs without mounting a filesystem, executing the guest installer
+or needing administrator privileges. The temporary files live beside the
+selected output in a private job directory and are removed on exit.
+An interrupted process may leave a temporary directory after a crash.
+
+For the equivalent command use PowerShell from the repository root.
+Set the input and output variables to your own absolute paths. The two
+tool variables are provisioned by the Windows kit as described below.
+
+```powershell
+$env:OSWIZ_NATIVE_PACK = '1'
+$env:OSWIZ_OPTICAL_LAYOUT = 'python'
+python -B media/builder.py --base-iso $base --base-sha256 $basePin `
+    --tiny11-iso $dvd --tiny11-report $report --macos $sierraDmg `
+    --require-all --vm-library $privateLibrary --output $output
+```
+
+The original DMG is recognized only for this pinned release. A different
+Intel ISO still needs its own digest. An IPSW goes through the separate
+Apple silicon workflow.
+
 ## Local results
 
 | Test | Result |
@@ -13,6 +48,7 @@ For the separate Apple silicon IPSW path see [Mac host](README.md).
 | Bare read-only HFS+ on USB or optical media | UEFI opened the files. Darwin waited for its root device. |
 | GPT using 2048-byte logical sectors on a second AHCI DVD | Darwin 16.7.0 found the partition, mounted OS X Base System and started launchd. |
 | Rust loader with verbose console | The restore process made temporary RAM disks and started services. The standalone run stayed in text mode through 200 seconds. There were startup warnings including disk alignment errors. |
+| Display and input diagnostics | A serial trace registered IONDRVFramebuffer on virtual VGA. A separate 320-second run with virtual USB keyboard and tablet remained in text mode and reported a 240-second AppleACPICPU busy timeout. |
 | Combined private ISO | The two live SetupWiz panels showed the Tiny11 language picker and Intel restore boot messages. The progress bar checks display connectivity. |
 | Compiled loader and tests in CI | Only code and synthetic data are eligible for hosted checks. All guest boot evidence stays local. |
 
@@ -29,6 +65,10 @@ a unique read-only volume of the tested size and invokes the original
 `System/Library/CoreServices/boot.efi`. OVMF and per-run UEFI variables
 come from the local preview kit. The guest files are unchanged.
 
+The [IOService wait code](https://github.com/apple-oss-distributions/xnu/blob/xnu-3789.70.16/iokit/Kernel/IOService.cpp#L3537-L3621)
+reports a service that is still busy. The timeout alone does not establish
+why graphical Recovery has yet to appear.
+
 The [XNU clock code](https://github.com/apple-oss-distributions/xnu/blob/xnu-3789.70.16/osfmk/i386/tsc.c)
 and [QEMU's TCG CPU model](https://github.com/qemu/qemu/blob/master/target/i386/tcg/system/misc_helper.c)
 informed the fixture's bus clock calculation. The divisor is specific to
@@ -37,7 +77,7 @@ explains why passing firmware file access alone was insufficient.
 The test used QEMU 11.2.0 on Windows. The CPUID guard prevents accidental
 use of the loader on other platforms. It cannot authenticate a VM.
 
-## Prepare the private files
+## Provision the local tools once
 
 Use media you have permission to run on eligible hardware. Check the
 [terms for your release](https://www.apple.com/legal/sla/). Keep all inputs,
@@ -48,15 +88,17 @@ and out of public releases. The builder never downloads an OS.
    [Apple's installer page](https://support.apple.com/en-us/102662), build
    16G29. Check `InstallOS.dmg` against the table below before extraction.
    Different versions require separate review.
-2. Use a trusted local 7-Zip, tested with 26.06 x64. In an empty private
-   staging directory extract `InstallOS.pkg` from `InstallOS.dmg`, then
-   `InstallESD.dmg` from that package. Extract `BaseSystem.dmg` and
-   `BaseSystem.chunklist` from the OS X Install ESD volume. Use the DMG
-   handler to extract `4.hfs` from `BaseSystem.dmg`. Do not mount or run
-   the package. Allow at least 24 GiB free in addition to the originals.
+2. Put copies of `7z.exe` and `7z.dll` from trusted 7-Zip 26.06 x64
+   in an empty private tools folder. The exact executable and DLL pins
+   are in [sierra.py](sierra.py). The extractor runs from a fresh private
+   directory with only the verified tool files and job inputs.
 3. Extract only `X64/EFI/OC/Drivers/OpenHfsPlus.efi` from the
    [OpenCore 1.0.8 RELEASE archive](https://github.com/acidanthera/OpenCorePkg/releases/tag/1.0.8).
-   No OpenCore installation, guest patch or custom machine identity is needed.
+   Put the driver in the tools folder. No OpenCore installation, guest
+   patch or custom machine identity is needed.
+4. Build the loader as described below and copy it to the same folder.
+   Use regular files without links. Configure the launcher with the absolute
+   path of the folder and the SHA-256 of your trusted loader build.
 
 | Local file | SHA-256 observed |
 | --- | --- |
@@ -71,10 +113,11 @@ check byte identity only. They do not prove a publisher signature.
 The builder enforces the HFS+ and driver pins, a caller-supplied loader pin
 and the exact digest of the final read-only GPT volume.
 
-## Build and preview
+## Build the Rust loader
 
-From the repository root in PowerShell, set `$stage` to the absolute path
-of the private staging directory. Install Python with pycdlib (tested
+From the repository root in PowerShell, set `$stage` and `$tools` to the
+absolute paths of the private staging and tools directories respectively.
+Install Python with pycdlib (tested
 with Python 3.12 and pycdlib 1.22.0) and Rust with the UEFI target.
 
 ```powershell
@@ -84,10 +127,25 @@ cargo build --locked --release --target x86_64-unknown-uefi --manifest-path $man
 if ($LASTEXITCODE) { throw 'UEFI build failed' }
 $loader = "$stage/target/x86_64-unknown-uefi/release/recovery.efi"
 $pin = (Get-FileHash -Algorithm SHA256 -LiteralPath $loader).Hash
+Copy-Item -LiteralPath $loader -Destination $tools
+$env:OSWIZ_SIERRA_TOOLS = $tools
+$env:OSWIZ_RECOVERY_SHA256 = $pin
+```
+
+## Optional manual recovery disc
+
+For testing an individual component, extract `InstallOS.pkg` from
+`InstallOS.dmg` and `InstallESD.dmg` from the package in a private staging
+directory. Extract `BaseSystem.dmg` and `BaseSystem.chunklist` from the OS X
+Install ESD volume. Use the DMG handler to extract `4.hfs` from
+`BaseSystem.dmg`. Compare the hashes above. Keep the driver in the
+tools folder. Then run the disc builder from the repository root.
+
+```powershell
 Push-Location media
 try {
     python -B -m macos.recovery_iso --base "$stage/4.hfs" `
-        --driver "$stage/OpenHfsPlus.efi" --loader $loader `
+        --driver "$tools/OpenHfsPlus.efi" --loader $loader `
         --loader-sha256 $pin --output "$stage/Recovery.iso"
     if ($LASTEXITCODE) { throw 'Recovery ISO build failed' }
 } finally {

@@ -1,5 +1,5 @@
 """Diskless Intel previews use synthetic frames and mocked QMP sessions here."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import io
 import json
 from pathlib import Path
@@ -160,14 +160,61 @@ class IntelTests(unittest.TestCase):
                 if expected:
                     self.assertEqual(monitor.report.call_args.args[0], 4)
 
+    def test_linux_setup_owns_both_guest_lifetimes(self):
+        events = []
+        pipe = Mock()
+
+        def request(*_):
+            events.append("request")
+            return b'{"mode":"preview"}\n'
+
+        @contextmanager
+        def guest(qemu, cd, folder, flash, label, extent, **opts):
+            events.append((label, extent, opts))
+            try:
+                yield Mock()
+            finally:
+                events.append("end " + label)
+
+        with (patch.object(lab.setup_host, "request", side_effect=request),
+              patch.object(lab, "guest", guest),
+              patch.object(lab.setup_host, "watch", side_effect=EOFError),
+              patch.object(lab.setup_host, "Monitor"), self.assertRaises(EOFError)):
+            lab.show_both(None, None, self.root, None, "windows", self.desktop, "intel",
+                          panel=pipe, recovery="gpt")
+        self.assertEqual(events, ["request", ("Intel EFI disc", "intel", {"compact": True, "recovery": "gpt"}),
+                                  ("Tiny11 DVD", "windows", {}), "end Tiny11 DVD", "end Intel EFI disc"])
+
+    def test_release_optical_handles_on_stop_or_disconnect(self):
+        cd = Mock(path=self.path)
+        for i, status in enumerate((None, 0)):
+            session = Mock()
+            session.vm.poll.return_value = status
+            child = nullcontext((session, Mock()))
+            with patch.object(lab.whpx, "process", return_value=child), self.assertRaises(EOFError):
+                with lab.guest("qemu", cd, self.root / str(i), b"vars", "preview", lab.Extent(2048, 4096)):
+                    raise EOFError
+            if status is None:
+                session.vm.stdin.write.assert_called_once_with(b'{"execute":"quit"}\n')
+                session.vm.stdin.flush.assert_called_once()
+                session.vm.wait.assert_called_once_with(timeout=4)
+            else:
+                session.vm.stdin.write.assert_not_called()
+
     def test_setup_only_accepts_a_diskless_preview(self):
         pipe = Mock()
         with patch.object(lab.setup_host, "cable", return_value=nullcontext(pipe)), \
                 patch.object(lab.setup_host, "request") as request, patch.object(lab, "guest") as guest:
+            request.return_value = None
+            lab.show_both(None, None, self.root, None, None, self.desktop, None)
+            for bad in (b'{"mode":"resume","mode":"preview"}', b'{"mode":"preview","disk":"other"}'):
+                request.return_value = bad
+                with self.assertRaises(ValueError):
+                    lab.show_both(None, None, self.root, None, None, self.desktop, None)
             for mode in ("persistent", "resume", "disposable"):
                 request.return_value = json.dumps({"mode": mode})
                 with self.assertRaisesRegex(ValueError, "read-only"):
-                    lab.show_both(None, None, self.root, None, None, self.desktop, self.display)
+                    lab.show_both(None, None, self.root, None, None, self.desktop, None)
             pipe.sendall.assert_called_with(b"OWS1\x82")
             guest.assert_not_called()
         options = SimpleNamespace(intel_preview=True, control=False, resume=False,

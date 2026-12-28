@@ -13,7 +13,7 @@ import tempfile
 
 from builder import translate, WSL
 from disc import Archive, Disc, SECTOR
-from macos import intel_media
+from macos import intel_media, sierra
 from macos.macmedia import inspect
 from refresh import layout, settings, pin, MAC, WINDOWS, mac_path, replace_windows, inspect_product
 from windows.slim.tiny11 import verify
@@ -134,12 +134,15 @@ def assemble(args):
         raise ValueError("Choose a new ISO in an existing folder")
     intel = getattr(args, "intel_iso", None)
     intel_sha = getattr(args, "intel_sha256", None)
-    choices = ((args.source, args.source_sha256), (args.macos_image, args.macos_sha256), (intel, intel_sha))
+    dmg = getattr(args, "sierra_dmg", None)
+    dmg_sha = getattr(args, "sierra_sha256", None)
+    choices = ((args.source, args.source_sha256), (args.macos_image, args.macos_sha256),
+               (intel, intel_sha), (dmg, dmg_sha))
     if (sum(bool(path) for path, _ in choices) > 1 or
             any(bool(path) != bool(sha) for path, sha in choices)):
-        raise ValueError("Select one optional IPSW, Intel EFI ISO or existing image with its SHA-256")
+        raise ValueError("Select one optional IPSW, Intel EFI ISO, Sierra DMG or existing image with its SHA-256")
     native = os.environ.get("OSWIZ_OPTICAL_LAYOUT") == "python"
-    if intel and not native:
+    if (intel or dmg) and not native:
         raise ValueError("Intel EFI media requires OSWIZ_OPTICAL_LAYOUT=python")
     with ExitStack() as stack:
         base = stack.enter_context(Disc(args.base_iso))
@@ -156,6 +159,8 @@ def assemble(args):
         for warning in verified["warnings"]:
             print("Builder warning", warning, flush=True)
         print("Tiny11 DVD SHA-256", verified["iso_sha256"], flush=True)
+        if dmg:
+            intel, intel_sha = stack.enter_context(sierra.prepare(dmg, dmg_sha, out.parent))
         mac = None
         if intel:
             mac = intel_media.inspect(intel, intel_sha)
@@ -235,6 +240,8 @@ if __name__ == "__main__":
     parser.add_argument("--macos-sha256")
     parser.add_argument("--intel-iso", type=Path, help="Local Intel EFI installer ISO for the native layout")
     parser.add_argument("--intel-sha256", help="Trusted SHA-256 of the Intel EFI installer ISO")
+    parser.add_argument("--sierra-dmg", type=Path, help="Local Intel Sierra InstallOS.dmg")
+    parser.add_argument("--sierra-sha256", help="Pinned SHA-256 of the Sierra installer")
     parser.add_argument("--require-all", action="store_true")
     parser.add_argument("--vm-library", type=Path)
     try:

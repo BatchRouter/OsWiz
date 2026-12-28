@@ -17,7 +17,7 @@ import whpx
 import mac_console
 import setup_host
 import setup_state
-from disc import Archive, Extent, SECTOR
+from disc import Archive, Extent, SECTOR, unique
 from integration.macwindows import bridge
 from macos import recovery_iso
 from refresh import layout
@@ -92,7 +92,19 @@ def guest(qemu, cd, folder, flash, name, region, *, compact=False, recovery=None
         engine = "TCG (experimental Intel recovery)" if recovery is not None else "WHPX"
         print(f"Booting {name} via {engine} from read-only offset {region.start}, "
               f"{region.length} bytes. No installation disk.", flush=True)
-        yield session
+        try:
+            yield session
+        finally:
+            # This context owns diskless previews only. Ask QEMU to release
+            # both optical handles. The outer process guard still reaps a
+            # stalled child without waiting for a QMP response indefinitely.
+            if session.vm.poll() is None:
+                try:
+                    session.vm.stdin.write(b'{"execute":"quit"}\n')
+                    session.vm.stdin.flush()
+                    session.vm.wait(timeout=4)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
 
 
 def png(width, height, pixels):
@@ -158,7 +170,7 @@ class Display:
         self.last = frame
 
 
-def show_both(qemu, cd, folder, flash, region, desktop, display, *, panel=None):
+def show_both(qemu, cd, folder, flash, region, desktop, intel, *, recovery=None, panel=None):
     with (nullcontext(panel) if panel is not None else setup_host.cable(folder / "windows.sock")) as pipe:
         # Auto-start only a diskless preview. Even a compromised desktop
         # cannot request persistence, a profile or access to the other guest.
@@ -166,16 +178,23 @@ def show_both(qemu, cd, folder, flash, region, desktop, display, *, panel=None):
         request = setup_host.request(pipe, desktop)
         if request is None:
             return
-        if json.loads(request) != {"mode": "preview"}:
+        if json.loads(request, object_pairs_hook=unique) != {"mode": "preview"}:
             raise ValueError("Expected a read-only SetupWiz preview")
+        # Both child lifetimes belong to this SetupWiz request. The desktop
+        # can start and stop the verified pair, never choose host paths or flags.
+        print("SetupWiz requested both read-only guests.", flush=True)
         monitor = setup_host.Monitor(None, pipe)
         monitor.report(1, "Verified both optical images")
-        monitor.report(2, "Intel EFI disc booting without a disk")
         options = SimpleNamespace(control=False, check_profile=False, resume=False, evidence=None,
                                   intel_preview=True)
-        with guest(qemu, cd, folder / "windows", flash, "Tiny11 DVD", region) as windows:
-            monitor.report(3, "Windows DVD booting without a disk")
-            setup_host.watch(options, monitor, desktop, windows, folder, display, False)
+        with guest(qemu, cd, folder / "intel", flash, "Intel EFI disc", intel,
+                   compact=True, recovery=recovery) as vm:
+            display = Display(desktop, vm, None, folder / "intel.ppm")
+            monitor.report(2, "Starting Sierra recovery with software CPU emulation"
+                           if recovery else "Intel EFI disc booting without a disk")
+            with guest(qemu, cd, folder / "windows", flash, "Tiny11 DVD", region) as windows:
+                monitor.report(3, "Windows DVD booting without a disk")
+                setup_host.watch(options, monitor, desktop, windows, folder, display, False)
 
 
 def run(args):
@@ -216,22 +235,21 @@ def run(args):
                     bridge.wait_for(desktop, "KWL_CONSOLE_OPEN macos", 60)
                 timer.cancel()
                 connection = setup_host.cable(folder / mac_link) if mac_link else nullcontext()
-            with connection as channel, guest(
-                    qemu, cd, folder / "intel", flash, "Intel EFI disc", intel,
-                    compact=args.with_windows, recovery=recovery) as vm:
-                if channel:
-                    channel.settimeout(120)
-                display = Display(desktop, vm, channel, folder / "intel.ppm")
+            with connection as channel:
                 print("This is an EFI console test. Firmware alone does not confirm macOS boot.\n"
                       "Close the outer OsWiz window to stop the diskless test.", flush=True)
                 try:
                     if args.with_windows:
-                        show_both(qemu, cd, folder, flash, windows, desktop, display,
+                        show_both(qemu, cd, folder, flash, windows, desktop, intel, recovery=recovery,
                                   panel=desktop.panel if handoff else None)
                     else:
-                        while desktop.vm.poll() is None:
-                            display.tick()
-                            time.sleep(.2)
+                        channel.settimeout(120)
+                        with guest(qemu, cd, folder / "intel", flash, "Intel EFI disc", intel,
+                                   recovery=recovery) as vm:
+                            display = Display(desktop, vm, channel, folder / "intel.ppm")
+                            while desktop.vm.poll() is None:
+                                display.tick()
+                                time.sleep(.2)
                 except (OSError, EOFError, RuntimeError, subprocess.SubprocessError):
                     if desktop.vm.poll() != 0 and not (handoff and desktop.closed.is_set()):
                         raise

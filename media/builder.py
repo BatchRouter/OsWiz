@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 from make import validate_tiny11
+from macos import sierra
 
 HERE = Path(__file__).resolve().parent
 WSL = ["wsl.exe", "-d", os.environ.get("OSWIZ_WSL", "Ubuntu-24.04"), "--exec"]
@@ -37,8 +38,16 @@ def command(args):
                 and os.environ.get("OSWIZ_OPTICAL_LAYOUT") == "python"):
             raise ValueError("Intel EFI discs require the Windows native Tiny11 builder")
         chosen.append((intel, intel_hash, "--intel-iso", "--intel-sha256"))
-    for pair in ((args.windows, args.windows_sha256, "--windows-iso", "--windows-sha256"),
-                 (args.macos, args.macos_sha256, "--macos-image", "--macos-sha256")):
+    apple = (args.macos, args.macos_sha256, "--macos-image", "--macos-sha256")
+    if args.macos and args.macos.suffix.lower() == ".dmg":
+        if not (tiny11 and os.name == "nt" and os.environ.get("OSWIZ_NATIVE_PACK") == "1"
+                and os.environ.get("OSWIZ_OPTICAL_LAYOUT") == "python"):
+            raise ValueError("Sierra needs the native Windows Tiny11 builder")
+        if args.macos_sha256 and digest(args.macos_sha256) != sierra.INSTALLER:
+            raise ValueError("Only the tested Sierra InstallOS.dmg digest is supported")
+        sierra.configuration()
+        apple = (args.macos, sierra.INSTALLER, "--sierra-dmg", "--sierra-sha256")
+    for pair in ((args.windows, args.windows_sha256, "--windows-iso", "--windows-sha256"), apple):
         if pair[0] or pair[1]:
             chosen.append(pair)
     refreshing = getattr(args, "refresh", False)
@@ -126,12 +135,15 @@ def window(args):
                                                      filetypes=[("ISO", "*.iso")])
             elif name == "macos":
                 path = filedialog.askopenfilename(filetypes=[
-                    ("Apple silicon restore or Intel EFI disc", "*.ipsw *.iso"),
+                    ("Mac restore or Intel media", "*.ipsw *.iso *.dmg"),
+                    ("Sierra InstallOS.dmg", "*.dmg"),
                     ("Apple silicon restore", "*.ipsw"), ("Intel EFI disc", "*.iso")])
             else:
                 path = filedialog.askopenfilename(filetypes=[(label, "*." + suffix)])
             if path:
                 var.set(path)
+                if name == "macos":
+                    entries["macos_sha256"].set(sierra.INSTALLER if path.lower().endswith(".dmg") else "")
         if suffix:
             ttk.Button(panel, text="Browse…", command=select).grid(row=row, column=2, padx=(10, 0))
 
@@ -145,7 +157,7 @@ def window(args):
     else:
         field(2, "Standard Windows ISO", "windows", "iso")
         field(3, "Windows SHA-256", "windows_sha256")
-        field(4, "Mac IPSW or Intel ISO", "macos", "ipsw")
+        field(4, "Mac IPSW, ISO or DMG", "macos", "ipsw")
         field(5, "Mac image SHA-256", "macos_sha256")
         options = ttk.Frame(panel)
         options.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(14, 8))
@@ -157,9 +169,9 @@ def window(args):
             row=10, column=0, columnspan=3, sticky="w")
         ttk.Checkbutton(panel, text="Skip optional Windows consumer app cleanup at first setup", variable=stock).grid(
             row=11, column=0, columnspan=3, sticky="w")
-        note = ("For Tiny11, use its DVD and report. Leave standard Windows fields blank and options at "
-                "defaults. An IPSW needs a compatible Mac. An Intel EFI ISO supports a diskless boot "
-                "test with the native Windows Tiny11 builder. macOS compatibility is unverified.")
+        note = ("For Tiny11, use its DVD and report and leave standard Windows fields blank. "
+                "For a read-only Intel boot test, add an EFI ISO or Sierra InstallOS.dmg. "
+                "Sierra needs the local tools and 11 GiB free. An IPSW needs a compatible Mac.")
     field(6, "Tiny11 DVD (optional)", "tiny11_iso", "iso")
     field(7, "Tiny11 Builder report", "tiny11_report", "json")
     field(8, "New output ISO", "output", "iso")

@@ -54,10 +54,10 @@ For a new private installer, enable the Windows native Tiny11 builder with `OSWI
 python -B media/builder.py --base-iso Advanced/KernelWiz-Handoff.iso --base-sha256 $env:OSWIZ_HANDOFF_SHA256
 ```
 
-Select a **regular Tiny11** ISO, the matching Builder report and optionally a [verified Intel EFI ISO](../macos/INTEL.md) or an Apple silicon restore image. Choose a fresh local output path. Never publish the combined ISO. The launcher detects handoff media after verification. **Boot installer in VM** opens SetupWiz. **Test both discs** boots read-only guests for a build containing an Intel EFI ISO. Existing saved installations keep their original resume path.
+Select a **regular Tiny11** ISO and the matching Builder report. You can also add a [verified Intel EFI ISO](../macos/INTEL.md), the [original Sierra DMG](../macos/RECOVERY.md) with a configured kit, or an Apple silicon restore image. Choose a fresh local output path. Never publish the combined ISO. The launcher detects handoff media after verification. **Boot installer in VM** opens SetupWiz. With Intel media, **Test both discs** waits for SetupWiz in Linux to request both read-only guests. The host provides both VMs and ends them when the in-guest session stops. Existing saved installations keep their original resume path.
 
 ## Test boundaries
 
 A local WHPX trial reached the native VMWiz window in about 12 seconds. The first Windows Notepad frame arrived about 34 seconds after the on-demand request with a prepared evaluation disk. Timing from key dispatch to the next Linux surface receipt excludes display scanout. Host load, storage and guest setup state affect these measurements.
 
-The dual optical test displayed Windows Setup and a small synthetic Intel EFI program. Separate synthetic Mac window tests exercised the private stream and button replies while Windows Notepad remained responsive. Neither test booted macOS. An IPSW still needs the [Mac companion](../macos/host/README.md) on a compatible Apple silicon Mac. All test media and captures stay private.
+The dual optical test displayed Windows Setup alongside Intel Sierra restore startup logs. Graphical Recovery and Mac applications remain unverified. Separate synthetic Mac window tests exercised the private stream and button replies while Windows Notepad remained responsive. An IPSW still needs the [Mac companion](../macos/host/README.md) on a compatible Apple silicon Mac. All test media and captures stay private.

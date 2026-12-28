@@ -132,6 +132,30 @@ class BuilderTests(unittest.TestCase):
                 builder.command(args)
             convert.assert_not_called()
 
+    def test_original_sierra_dmg_uses_fixed_pin_and_native_packer(self):
+        args = self.select_tiny11()
+        args.macos = args.macos.rename(args.macos.with_suffix(".DMG"))
+        args.macos_sha256 = None
+        with (patch.object(builder, "os", wraps=os) as platform,
+              patch.object(builder, "translate") as convert,
+              patch.object(builder.sierra, "configuration") as tools):
+            platform.name = "nt"
+            platform.environ = {"OSWIZ_NATIVE_PACK": "1", "OSWIZ_OPTICAL_LAYOUT": "python"}
+            argv = builder.command(args)
+            self.assertEqual(argv[argv.index("--sierra-dmg") + 1], str(args.macos))
+            self.assertEqual(argv[argv.index("--sierra-sha256") + 1], builder.sierra.INSTALLER)
+            self.assertNotIn("--macos-image", argv)
+            self.assertNotIn("--intel-iso", argv)
+            tools.assert_called_once()
+            with patch.object(args, "macos_sha256", "0" * 64), self.assertRaisesRegex(ValueError, "digest"):
+                builder.command(args)
+            with patch.object(args, "intel_iso", args.macos, create=True), self.assertRaisesRegex(ValueError, "either"):
+                builder.command(args)
+            platform.environ.pop("OSWIZ_OPTICAL_LAYOUT")
+            with self.assertRaisesRegex(ValueError, "native"):
+                builder.command(args)
+            convert.assert_not_called()
+
     def test_tiny11_private_dependencies(self):
         args = self.select_tiny11()
         with patch.dict(os.environ, OSWIZ_BUILD_MODULES="/private/python modules", OSWIZ_BUILD_TOOLS="/tools"), \
