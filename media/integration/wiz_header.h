@@ -249,7 +249,10 @@ static inline int wiz_event(struct wiz_header *b, XImage *im, XEvent *e) {
             b->drag = 0;
             b->click = 0;
             XUngrabPointer(b->d, m->time);
-            wiz_wm(b, b->move, m->x_root, m->y_root, 8, Button1, 1);
+            // The WM needs the original grab point. Starting at the first
+            // motion discards the distance travelled before the threshold,
+            // especially when the VM coalesces fast pointer movements.
+            wiz_wm(b, b->move, b->click_x, b->click_y, 8, Button1, 1);
         } else if (wiz_hover(b, m->x, m->y)) wiz_redraw(b);
         return 1;
     }

@@ -429,10 +429,13 @@ def check_header(binary, path, d, root):
         click(160, 26)
         click(160, 26)
         assert wm_message(b"_NET_WM_STATE")[:3] == maximize
+        # A drag starts where the pointer was pressed, even when the first
+        # motion beyond the threshold covers dozens of pixels.
         assert button(d, 1, 1, 0)
+        assert move(d, 0, 358, 279, 0)
         assert move(d, 0, 410, 295, 0)
         sync(d, 0)
-        assert wm_message(b"_NET_WM_MOVERESIZE") == [410, 295, 8, 1, 1]
+        assert wm_message(b"_NET_WM_MOVERESIZE") == [196 + 160, 252 + 26, 8, 1, 1]
         assert button(d, 1, 0, 0)
         # 1.5x scale with a 30px gap above and below the client.
         function("XResizeWindow", I, P, U, c.c_uint, c.c_uint)(d, window, 720, 292)

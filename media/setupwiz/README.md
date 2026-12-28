@@ -59,7 +59,10 @@ The Windows app panel uses DesignWiz's frameless viewport and ShellWiz
 header. Both app viewers use the same `Header::for_app(...).window()`
 as ShellWiz's [external window frames](https://github.com/BatchRouter/ShellWiz/blob/c4bd0e8e0871024adcb4edf2a2fa1612dd0b65bb/window-manager/src/frame.rs).
 The library paints just the header into a cached X11 image. Openbox
-continues to manage stacking, focus and movement. With the WZL2 tools CD,
+continues to manage stacking, focus and movement. After the drag threshold
+is crossed, both viewers pass the original screen coordinates of the
+press to Openbox. A delayed first motion should move the window by the
+whole pointer displacement. With the WZL2 tools CD,
 maximizing or restoring Notepad requests a new Windows editing area.
 The viewer keeps the current font size while Windows updates the layout.
 Classic Notepad retains its word-wrap setting. Character
