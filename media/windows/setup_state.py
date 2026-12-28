@@ -130,7 +130,8 @@ class State:
 
 
 @contextmanager
-def session(path, *, resume, variables, iso_sha256, dvd_sha256, code_sha256):
+def session(path, *, resume, variables, iso_sha256, dvd_sha256, code_sha256,
+            preview_tools_sha256=None):
     """Hold until QEMU exits. All arguments must come from the trusted host."""
     path = Path(path)
     if (not path.is_absolute() or not path.name or ".." in path.parts or not str(path).isprintable()
@@ -141,6 +142,10 @@ def session(path, *, resume, variables, iso_sha256, dvd_sha256, code_sha256):
     if type(resume) is not bool or not isinstance(variables, (bytes, bytearray)) or not variables:
         raise ValueError("Expected an explicit resume flag and firmware variable template")
     pins = {"iso_sha256": iso_sha256, "dvd_sha256": dvd_sha256, "code_sha256": code_sha256}
+    if preview_tools_sha256 is not None:
+        # A first-boot test profile must never open as an ordinary writable
+        # installation or with a different tools disc.
+        pins["audit_preview_tools_sha256"] = preview_tools_sha256
     if not all(isinstance(v, str) and re.fullmatch("[0-9a-fA-F]{64}", v) for v in pins.values()):
         raise ValueError("Expected ISO, DVD and firmware SHA-256 pins")
     for parent in reversed(path.parents):
@@ -167,6 +172,17 @@ def session(path, *, resume, variables, iso_sha256, dvd_sha256, code_sha256):
                     pass
         expected = (json.dumps(metadata, sort_keys=True) + "\n").encode()
         record = path / "state.json"
+        if not resume and preview_tools_sha256 is not None:
+            # Only publish the manifest after the deployment VM shuts down
+            # and the caller verifies the resulting disk. A failed deployment
+            # leaves an incomplete directory that no launcher can resume.
+            yield state
+            if ({f.name for f in path.iterdir()} != FILES - {"state.json"}
+                    or _check(state.disk, DISK_BYTES) != metadata["disk"]
+                    or _check(state.variables, len(variables)) != metadata["variables"]):
+                raise ValueError("Unexpected change to the preview base during preparation")
+            _write(record, expected)
+            return
         if not resume:
             _write(record, expected)
         _check(record, len(expected))

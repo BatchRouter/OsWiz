@@ -14,6 +14,11 @@ from windows import setup_state
 
 KIT = Path(__file__).resolve().parents[1]
 MAX_RECORD = 16 << 10
+PREVIEW_NOTICE = ("Create a separate sparse 64 GiB Windows lab disk from this Tiny11 build? "
+                  "First launch can take several minutes.\n\n"
+                  "Windows Audit Mode signs in automatically as the built-in Administrator "
+                  "only in a temporary guest with no network. No personal profiles are used. "
+                  "Existing installations stay unchanged. The lab disk is kept for future previews.")
 
 
 def digest(value):
@@ -137,6 +142,39 @@ def kit_pin(name):
         raise ValueError("Configure the trusted kit digest in " + key) from exc
 
 
+def preview_source(build):
+    path = Path(build.image)
+    for parent in reversed(path.parents):
+        setup_state._check(parent, directory=True, parent=True)
+    if not os.path.lexists(path):
+        raise ValueError("The original combined ISO is unavailable")
+    setup_state._check(path, path.lstat().st_size, parent=True)
+    return build.image
+
+
+def preview_command(root, key):
+    build = read(root, key)
+    state = root / ("Preview-" + build.iso)
+    advanced = KIT / "Advanced"
+    args = [sys.executable, "-B", "-u", str(KIT / "media/windows/app_preview.py"),
+            "--preview", "--state", str(state), "--iso", str(KIT / "OsWiz.iso"),
+            "--iso-sha256", kit_pin("BASE"), "--install-sha256", build.iso,
+            "--dvd-sha256", build.dvd, "--ovmf", str(KIT / "firmware"),
+            "--tools", str(advanced / "OsWiz-Tools.iso"), "--tools-sha256", kit_pin("TOOLS")]
+    if os.path.lexists(state):
+        setup_state._check(state, directory=True)
+        marker = state / "state.json"
+        if not os.path.lexists(marker):
+            raise ValueError("Incomplete preview directory. The launcher will not overwrite it.")
+        setup_state._check(marker, marker.lstat().st_size)
+    else:
+        driver = advanced / "Deployment"
+        args += ["--prepare", "--source", preview_source(build),
+                 "--helper", str(driver / "STAGE.EXE"), "--helper-sha256", kit_pin("HELPER"),
+                 "--driver", str(driver)]
+    return args
+
+
 def command(root, key, *, apps=False, mac=False, mac_console=False, temporary=False):
     """No executable, state directory, command or extra argument comes from the record."""
     build = read(root, key)
@@ -201,6 +239,12 @@ def picker(parent, root, preferred=None):
     menu = ttk.Combobox(box, values=[b.label() for b in builds], state="readonly", width=72)
     menu.grid(sticky="ew", pady=(14, 4))
     menu.current(next((n for n, b in enumerate(builds) if preferred and Path(b.image) == preferred), 0))
+    preview_row = ttk.Frame(box)
+    preview_row.grid(sticky="w", pady=(10, 0))
+    preview_button = ttk.Button(preview_row, text="Preview Windows apps", command=lambda: start(preview=True))
+    preview_button.pack(side="left")
+    ttk.Label(preview_row, text="Offline, disposable session on a separate lab disk").pack(side="left", padx=8)
+    ttk.Separator(box).grid(sticky="ew", pady=(12, 0))
     details = tk.StringVar()
     ttk.Label(box, textvariable=details, wraplength=560, justify="left").grid(sticky="w", pady=12)
     include_apps = tk.BooleanVar(master=window, value=False)
@@ -213,10 +257,16 @@ def picker(parent, root, preferred=None):
     overlay.grid(sticky="w", pady=(0, 12))
     buttons = ttk.Frame(box)
     buttons.grid(sticky="e")
-    def start(apps=False, mac=False):
+    def start(apps=False, mac=False, preview=False):
         build = builds[menu.current()]
         try:
-            cmd = command(root, build.iso, apps=apps, mac=mac, temporary=apps and temporary.get())
+            if preview:
+                cmd = preview_command(root, build.iso)
+                if "--prepare" in cmd and not messagebox.askyesno(
+                        "Preview Windows apps", PREVIEW_NOTICE, parent=window, default="no"):
+                    return
+            else:
+                cmd = command(root, build.iso, apps=apps, mac=mac, temporary=apps and temporary.get())
             if mac:
                 if apps:
                     from macos.transport.receive import start_viewer
@@ -241,11 +291,13 @@ def picker(parent, root, preferred=None):
             return
         menu.state(["disabled"])
         boot.state(["disabled"])
+        preview_button.state(["disabled"])
         link.state(["disabled"])
         apps_button.state(["disabled"])
         include.state(["disabled"])
         overlay.state(["disabled"])
-        details.set("The launcher is checking the image. Keep the terminal open. Setup runs in the VM.")
+        details.set("Starting an offline Windows preview. Keep the terminal open. First launch can take several minutes."
+                    if preview else "The launcher is checking the image. Keep the terminal open. Setup runs in the VM.")
         def poll():
             if vm.poll() is None:
                 window.after(750, poll)
@@ -264,6 +316,7 @@ def picker(parent, root, preferred=None):
     boot.pack(side="left")
     def select(_event=None):
         build = builds[menu.current()]
+        preview_button.state(["!disabled"])
         try:
             saved = build.saved(root)
         except (ValueError, OSError) as exc:
@@ -299,6 +352,9 @@ def main():
     mode.add_argument("--list", action="store_true")
     mode.add_argument("--boot", metavar="BUILD_SHA256")
     mode.add_argument("--apps", metavar="BUILD_SHA256")
+    mode.add_argument("--preview-apps", metavar="BUILD_SHA256",
+                      help="Prepare a separate sparse 64 GiB Tiny11 lab disk if needed and run an offline "
+                           "temporary guest with automatic Audit Mode Administrator sign-in")
     parser.add_argument("--temporary", action="store_true", help="Discard Windows changes after --apps")
     parser.add_argument("--iso-sha256")
     feed = parser.add_mutually_exclusive_group()
@@ -319,6 +375,8 @@ def main():
         elif args.list:
             for item in entries(args.library):
                 print(item.iso, "saved" if item.saved(args.library) else "new", item.image)
+        elif args.preview_apps is not None:
+            sys.exit(subprocess.call(preview_command(args.library, args.preview_apps)))
         else:
             cmd = command(args.library, args.boot or args.apps, apps=bool(args.apps),
                           mac=args.mac, mac_console=args.mac_console, temporary=args.temporary)

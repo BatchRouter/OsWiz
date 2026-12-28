@@ -87,7 +87,7 @@ pub fn shortcut() -> Option<i32> {
     let _ = Command::new("/usr/bin/xmessage")
         .args([
             "-center", "-title", "Windows apps", "-buttons", "OK",
-            "Open Windows controls and run SHOWAPPS.CMD from the tools CD.\nChoose L to link this session to ShellWiz.",
+            "Open Windows apps in ShellWiz and wait for the connection.\nFor a saved VM, follow the sign-in instructions there.",
         ])
         .status();
     Some(1)

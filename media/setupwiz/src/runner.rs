@@ -87,7 +87,7 @@ pub fn connect() -> Option<(UnixStream, u8)> {
         .ok()?;
     let mut greeting = [0u8; 5];
     pipe.read_exact(&mut greeting).ok()?;
-    if &greeting[..4] != b"OWS1" || greeting[4] > 127 {
+    if &greeting[..4] != b"OWS1" || (greeting[4] > 127 && greeting[4] != 159) {
         return None;
     }
     pipe.set_read_timeout(None).ok()?;

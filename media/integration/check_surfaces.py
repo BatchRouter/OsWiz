@@ -10,6 +10,7 @@ import stat
 import struct
 import subprocess
 import tempfile
+import time
 
 HEADER = struct.Struct("<4sHHHH")
 EVENT = struct.Struct("<HHHH")
@@ -122,7 +123,7 @@ def clients(d, root):
     return result
 
 
-def event(d, root, window, peer, ident, op):
+def event(d, root, window, peer, ident, op, offset=(0, 0)):
     if op == 3:
         atom = function("XInternAtom", U, P, c.c_char_p, I)
         e = Close()
@@ -135,6 +136,8 @@ def event(d, root, window, peer, ident, op):
         if op == 2:
             e.type, e.code, e.x, e.y = 4, 1, 4, 3
             a, b, mask = e.x, e.y, 4
+            e.x += offset[0]
+            e.y += offset[1]
         else:
             e.type, e.code = 2, function("XKeysymToKeycode", I, P, U)(d, ord("a"))
             a, b, mask = ord("a"), 0, 1
@@ -156,7 +159,8 @@ def pixel(d, window, x, y):
         function("XDestroyImage", I, P)(image)
 
 
-def check_launch(binary, path, d):
+def check_launch(binary, path, d, decorated):
+    ox, oy = (176, 52) if decorated else (0, 0)  # 8px centered in a 360px window
     root = function("XDefaultRootWindow", U, P)(d)
     address = path.parent / "oswiz-launch.sock"
     greeting = HEADER.pack(b"WZL1", 0, 3, 0, 0)
@@ -192,7 +196,7 @@ def check_launch(binary, path, d):
 
         def frame(i, image):
             x, y = (80 if i % 2 else 620), (80 if i <= 2 else 376)
-            report(proc, f"KWL_SURFACE_FRAME id={i} x={x} y={y} width=8 height=8 checksum={checksum(image)}")
+            report(proc, f"KWL_SURFACE_FRAME id={i} x={x+ox} y={y+oy} width=8 height=8 checksum={checksum(image)}")
 
         def opened(i, title):
             image = bytes([i]) * 256
@@ -201,7 +205,7 @@ def check_launch(binary, path, d):
             link.sendall(packet[33:])
             frame(i, image)
             window = clients(d, root)[title + " (Windows)"]
-            assert pixel(d, window, 0, 0) == i * 0x010101
+            assert pixel(d, window, ox, oy) == i * 0x010101
             return window
 
         def closed(i):
@@ -230,7 +234,7 @@ def check_launch(binary, path, d):
             win = {i: opened(i, f"Test {i}") for i in (2, 3, 4)}
             event(d, root, win[2], link, 2, 1)
             launch(1, 2)
-            event(d, root, win[3], link, 3, 2)
+            event(d, root, win[3], link, 3, 2, (ox, oy))
             event(d, root, win[4], link, 4, 3)
             link.sendall(HEADER.pack(b"WZA1", 2, 8, 8, 0x204) + bytes(8))
             frame(2, bytes([2]) * 256)
@@ -264,12 +268,91 @@ def check_launch(binary, path, d):
                 assert not address.exists()
 
 
-def check(binary, path, d):
+def check_header(binary, path, d, root):
+    # This display belongs to virtual_display(). Listen for WM requests without
+    # redirecting the viewer's map/resize requests or starting a desktop session.
+    xtst = c.CDLL("libXtst.so.6")
+    move = xtst.XTestFakeMotionEvent
+    move.argtypes = [P, I, I, I, U]
+    button = xtst.XTestFakeButtonEvent
+    button.argtypes = [P, c.c_uint, I, U]
+    sync = function("XSync", I, P, I)
+    atom = function("XInternAtom", U, P, c.c_char_p, I)
+    check_event = function("XCheckTypedEvent", I, P, I, P)
+    select_input = function("XSelectInput", I, P, U, c.c_long)
+
+    def click(x, y):
+        assert move(d, 0, 196 + x, 252 + y, 0)
+        assert button(d, 1, 1, 0) and button(d, 1, 0, 0)
+        sync(d, 0)
+
+    def wm_message(name):
+        buf = c.create_string_buffer(24 * c.sizeof(U))
+        deadline = time.monotonic() + 5
+        while not check_event(d, 33, buf):  # ClientMessage
+            assert time.monotonic() < deadline, name
+            time.sleep(0.01)
+        msg = Close.from_buffer(buf)
+        assert msg.window == window and msg.atom == atom(d, name, 0) and msg.format == 32
+        return list(msg.data)
+
+    with viewer(binary, path) as (proc, link):
+        image = bytearray([0x45]) * (480 * 120 * 4)
+        link.sendall(HEADER.pack(b"WZA1", 1, 480, 120, 0x101) +
+                     b"Header".ljust(48, b"\0") + image)
+        report(proc, f"KWL_SURFACE_FRAME id=1 x=196 y=304 width=480 height=120 checksum={checksum(image)}")
+        window = clients(d, root)["Header (Windows)"]
+        select_input(d, root, 1 << 19)  # SubstructureNotifyMask
+        assert pixel(d, window, 5, 5) not in (0, 0x454545)
+        assert pixel(d, window, 0, 52) == 0x454545
+        click(373, 26)
+        assert wm_message(b"WM_CHANGE_STATE")[0] == 3  # IconicState
+        maximize = [1, atom(d, b"_NET_WM_STATE_MAXIMIZED_HORZ", 0),
+                    atom(d, b"_NET_WM_STATE_MAXIMIZED_VERT", 0)]
+        click(413, 26)
+        assert wm_message(b"_NET_WM_STATE")[:3] == maximize
+        click(160, 26)
+        click(160, 26)
+        assert wm_message(b"_NET_WM_STATE")[:3] == maximize
+        assert button(d, 1, 1, 0)
+        assert move(d, 0, 410, 295, 0)
+        sync(d, 0)
+        assert wm_message(b"_NET_WM_MOVERESIZE") == [410, 295, 8, 1, 1]
+        assert button(d, 1, 0, 0)
+        # 1.5x scale with a 30px gap above and below the client.
+        function("XResizeWindow", I, P, U, c.c_uint, c.c_uint)(d, window, 720, 292)
+        sync(d, 0)
+
+        def frame():
+            report(proc, f"KWL_SURFACE_FRAME id=1 x=196 y=334 width=720 height=180 checksum={checksum(image)}")
+
+        frame()
+        assert pixel(d, window, 10, 81) == pixel(d, window, 4, 4)  # ShellWiz background
+        assert pixel(d, window, 10, 82) == 0x454545
+        click(10, 81)
+        click(10, 262)
+        click(719, 261)
+        assert link.recv(8, socket.MSG_WAITALL) == EVENT.pack(1, 2, 479, 119)
+        image[-4:] = bytes([0xab]) * 4
+        link.sendall(HEADER.pack(b"WZA1", 1, 480, 120, 0x201) + EVENT.pack(479, 119, 1, 1) + image[-4:])
+        frame()
+        assert pixel(d, window, 719, 261) == 0xababab and pixel(d, window, 718, 261) == 0x454545
+        click(693, 26)
+        assert link.recv(8, socket.MSG_WAITALL) == EVENT.pack(1, 3, 0, 0)
+        link.sendall(HEADER.pack(b"WZA1", 1, 0, 0, 0x301))
+        report(proc, "KWL_SURFACE_CLOSED id=1")
+        assert proc.wait(5) == 0
+        select_input(d, root, 0)
+    print("Verified ShellWiz header clicks, drag, WM requests, resize, margins, scaled input and patches.")
+
+
+def check(binary, path, d, decorated):
+    ox, oy = (20, 52) if decorated else (0, 0)  # 320px centered in a 360px window
     root = function("XDefaultRootWindow", U, P)(d)
     with viewer(binary, path) as (proc, link):
         images = {1: bytearray(320 * 176 * 4), 2: bytearray(320 * 176 * 4)}
         def frame(i):
-            report(proc, f"KWL_SURFACE_FRAME id={i} x={196 if i == 1 else 636} y=252 "
+            report(proc, f"KWL_SURFACE_FRAME id={i} x={(196 if i == 1 else 636)+ox} y={252+oy} "
                          f"width=320 height=176 checksum={checksum(images[i])}")
         for i in images:
             packet = HEADER.pack(b"WZA1", i, 320, 176, 0x102) + f"Test {i}".encode().ljust(48, b"\0") + images[i]
@@ -280,28 +363,28 @@ def check(binary, path, d):
         windows = {i: names[f"Test {i} (Windows)"] for i in images}
         for i in (2, 1):
             event(d, root, windows[i], link, i, 1)
-            event(d, root, windows[i], link, i, 2)
+            event(d, root, windows[i], link, i, 2, (ox, oy))
             # Mark the server-side window without changing the viewer's backing
             # image or generating Expose. Full-window blits erase this marker.
             marker = 0x13579b
             function("XSetWindowBackground", I, P, U, U)(d, windows[i], marker)
             clear = function("XClearArea", I, P, U, I, I, c.c_uint, c.c_uint, I)
-            clear(d, windows[i], 317, 174, 3, 2, 0)
-            assert pixel(d, windows[i], 317, 174) == marker
+            clear(d, windows[i], ox + 317, oy + 174, 3, 2, 0)
+            assert pixel(d, windows[i], ox + 317, oy + 174) == marker
             patch = HEADER.pack(b"WZA1", i, 320, 176, 0x202)
             link.sendall(patch + EVENT.pack(318, 174, 2, 2) + bytes([i]) * 16)
             for y in (174, 175):
                 start = (y * 320 + 318) * 4
                 images[i][start:start+8] = bytes([i]) * 8
             frame(i)
-            assert pixel(d, windows[i], 317, 174) == marker
-            assert pixel(d, windows[i], 318, 174) == i * 0x010101
-            assert pixel(d, windows[i], 319, 175) == i * 0x010101
-            clear(d, windows[i], 319, 175, 1, 1, 0)
-            assert pixel(d, windows[i], 319, 175) == marker
+            assert pixel(d, windows[i], ox + 317, oy + 174) == marker
+            assert pixel(d, windows[i], ox + 318, oy + 174) == i * 0x010101
+            assert pixel(d, windows[i], ox + 319, oy + 175) == i * 0x010101
+            clear(d, windows[i], ox + 319, oy + 175, 1, 1, 0)
+            assert pixel(d, windows[i], ox + 319, oy + 175) == marker
             link.sendall(patch + bytes(8))
             frame(i)
-            assert pixel(d, windows[i], 319, 175) == marker
+            assert pixel(d, windows[i], ox + 319, oy + 175) == marker
             event(d, root, windows[i], link, i, 3)
             link.sendall(HEADER.pack(b"WZA1", i, 0, 0, 0x302))
             report(proc, f"KWL_SURFACE_CLOSED id={i}")
@@ -315,7 +398,7 @@ def check(binary, path, d):
                 frame(i)
             names = clients(d, root)
             for i, title in enumerate(titles, 1):
-                event(d, root, names[title], link, i, i)
+                event(d, root, names[title], link, i, i, (ox, oy))
                 images[i][0] = 77
                 link.sendall(HEADER.pack(magic, i, 320, 176, 0) + images[i])
                 frame(i)
@@ -327,6 +410,9 @@ def check(binary, path, d):
     with viewer(binary, path) as (proc, link):
         for i, (w, h, x, y) in enumerate(((1, 1, 80, 80), (441, 73, 620, 80),
                                          (95, 231, 80, 376), (960, 640, 176, 16)), 1):
+            if decorated:
+                x += max(0, 360 - w) // 2
+                y = max(0, min(y, 656 - h - 52)) + 52
             image = bytes(w*h*4)
             link.sendall(HEADER.pack(b"WZA1", i, w, h, 0x104) + f"Test {i}".encode().ljust(48, b"\0") + image)
             report(proc, f"KWL_SURFACE_FRAME id={i} x={x} y={y} width={w} height={h} checksum={checksum(image)}")
@@ -350,12 +436,14 @@ def check(binary, path, d):
     for rect in ((0, 0, 9, 8), (0, 1, 1, 8), (0, 0, 0, 1), (1, 0, 0, 0)):
         with viewer(binary, path) as (proc, link):
             link.sendall(full)
-            report(proc, f"KWL_SURFACE_FRAME id=1 x=196 y=252 width=8 height=8 checksum={checksum(bytes(256))}")
+            report(proc, f"KWL_SURFACE_FRAME id=1 x={372 if decorated else 196} y={252+oy} width=8 height=8 checksum={checksum(bytes(256))}")
             event(d, root, clients(d, root)["App (Windows)"], link, 1, 1)
             link.sendall(HEADER.pack(b"WZA1", 1, 8, 8, 0x201) + EVENT.pack(*rect))
             assert proc.wait(5) == 1
             assert b"KWL_SURFACE_ERROR" in proc.stderr.read()
-    check_launch(binary, path, d)
+    check_launch(binary, path, d, decorated)
+    if decorated:
+        check_header(binary, path, d, root)
     print("Verified WZF1, WZN1, WZA1 and WZL1 through four windows, patches, input, close order and invalid streams.")
 
 
@@ -363,6 +451,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("viewer", type=Path)
     parser.add_argument("server", type=Path)
+    parser.add_argument("--wiz-header", action="store_true",
+                        help="Exercise a ShellWiz-decorated viewer with XTEST and libXtst")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, virtual_display(args.server, Path(tmp)) as display:
-        check(args.viewer, Path(tmp) / "wire", display)
+        check(args.viewer, Path(tmp) / "wire", display, args.wiz_header)

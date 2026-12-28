@@ -43,6 +43,31 @@ exit
 
 STEPS = ("CHECK", "PARTITION", "APPLY", "DRIVER", "PROFILE", "BOOT", "RECOVERY", "READY")
 
+# A separate first-boot template only for app_preview.py. The installed
+# Windows guest sees one private system disk and one verified read-only CD.
+# No login information, user-supplied command or shell expansion.
+PREVIEW_PROFILE = br"""<?xml version="1.0" encoding="utf-8"?>
+<unattend xmlns="urn:schemas-microsoft-com:unattend"
+          xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+  <settings pass="oobeSystem">
+    <component name="Microsoft-Windows-Deployment" processorArchitecture="amd64"
+               publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <Reseal><ForceShutdownNow>false</ForceShutdownNow><Mode>Audit</Mode></Reseal>
+    </component>
+  </settings>
+  <settings pass="auditUser">
+    <component name="Microsoft-Windows-Deployment" processorArchitecture="amd64"
+               publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <RunAsynchronous>
+        <RunAsynchronousCommand wcm:action="add">
+          <Order>1</Order>
+          <Path>D:\OSWIZ.EXE --guest-launcher</Path>
+        </RunAsynchronousCommand>
+      </RunAsynchronous>
+    </component>
+  </settings>
+</unattend>"""
+
 
 def answers(name, locale, keyboard, timezone):
     ns = "{" + setup_profile.NS + "}"
@@ -278,11 +303,13 @@ def check_new_boot(cd, qemu, state, folder, proof):
     print("Disk-only display test finished. Inspect the guest screens to identify first-run status.")
 
 
-def stage_files(folder, args, data, code):
+def stage_files(folder, args, data, code, *, preview=False):
     setup_state._mkdir(folder)
     if not setup_state._private(folder, True) or len(str(folder / "provider.sock").encode()) >= 108:
         raise ValueError("Choose a short private temporary directory")
     usb, profile = answers(**data)
+    if preview:
+        profile = PREVIEW_PROFILE
     token = secrets.token_hex(16).encode()
     tools(folder / "stage.iso", args.helper, args.helper_sha256, args.driver, token, profile)
     (folder / "code.fd").write_bytes(code)
@@ -315,9 +342,12 @@ def verify_profile(opts):
         raise ValueError("Expected reviewed English Tiny11 media with one image")
 
 
-def run(args):
+def run(args, *, preview_tools_sha256=None):
     if sys.platform != "win32" or not args.deploy_new:
         raise ValueError("Select --deploy-new on a WHPX host")
+    preview = preview_tools_sha256 is not None
+    if preview and args.check_boot:
+        raise ValueError("The app preview must boot separately with the pinned tools CD")
     if os.path.lexists(args.state):
         raise ValueError("Choose a new private VM directory. Existing states cannot be overwritten.")
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64.exe"))
@@ -335,12 +365,13 @@ def run(args):
         flash = whpx.uefi.firmware(args.ovmf, reader="preview")
         split = whpx.uefi.READER_FIRMWARE[0][1]
         folder = Path(tmp) / "vm"
-        token = stage_files(folder, args, data, flash[split:])
+        token = stage_files(folder, args, data, flash[split:], preview=preview)
         proof.mkdir()
         cd.unchanged()
         with setup_state.session(args.state, resume=False, variables=bytes(flash[:split]),
                                  iso_sha256=args.iso_sha256.lower(), dvd_sha256=args.dvd_sha256.lower(),
-                                 code_sha256=hashlib.sha256(flash[split:]).hexdigest()) as state:
+                                 code_sha256=hashlib.sha256(flash[split:]).hexdigest(),
+                                 preview_tools_sha256=preview_tools_sha256) as state:
             apply(str(Path(qemu).absolute()), cd.path, region, state, folder, token, proof=proof)
             cd.unchanged()
             if args.check_boot:

@@ -116,3 +116,43 @@ class StateTests(unittest.TestCase):
         (self.path / "answer.img").touch()
         with self.assertRaises(ValueError), self.open():
             self.fail("unexpected setup image")
+
+    def test_preview_base_is_separate_and_bound_to_tools(self):
+        record = self.path / "state.json"
+        with self.open(False, preview_tools_sha256="D"*64) as state:
+            self.assertFalse(record.exists())
+            with state.disk.open("r+b") as disk:
+                disk.write(b"preview")
+        self.assertTrue(record.is_file())
+        for pin in (None, "0"*64, "invalid"):
+            with self.subTest(pin), self.assertRaises(ValueError), self.open(preview_tools_sha256=pin):
+                self.fail("unexpected preview access")
+        with self.open(preview_tools_sha256="d"*64) as state:
+            self.assertEqual(state.disk.read_bytes()[:7], b"preview")
+        self.path = self.root / "ordinary"
+        with self.open(False):
+            pass
+        with self.assertRaises(ValueError), self.open(preview_tools_sha256="d"*64):
+            self.fail("ordinary VM opened as preview")
+
+    def test_incomplete_or_substituted_preview_is_never_published(self):
+        pin = "e"*64
+        with self.assertRaises(ValueError), self.open(False, preview_tools_sha256="bad"):
+            self.fail("bad tools digest accepted")
+        self.assertFalse(self.path.exists())
+        for fault in ("failure", "extra", "disk", "variables"):
+            self.path = self.root / fault
+            with self.subTest(fault), self.assertRaises(RuntimeError if fault == "failure" else ValueError):
+                with self.open(False, preview_tools_sha256=pin) as state:
+                    if fault == "failure":
+                        raise RuntimeError("failed deployment")
+                    if fault == "extra":
+                        (self.path / "extra").touch()
+                    else:
+                        file = getattr(state, fault)
+                        old = file.rename(self.root / (fault + ".old"))
+                        setup_state._write(file, old.read_bytes())
+            self.assertFalse((self.path / "state.json").exists())
+            for resume_pin in (None, pin):
+                with self.assertRaises(OSError), self.open(preview_tools_sha256=resume_pin):
+                    self.fail("resumed unverified base")

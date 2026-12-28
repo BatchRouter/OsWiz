@@ -3,9 +3,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
+import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import test_disc
 from test_disc import SECTOR, entry
@@ -70,6 +72,91 @@ class LibraryTests(unittest.TestCase):
         self.path.unlink()
         with self.assertRaisesRegex(ValueError, "unavailable"):
             lib.command(self.root, self.key)
+
+    def test_preview_prepares_independently_then_reuses_only_lab_state(self):
+        item = self.register()
+        lib.setup_state._mkdir(item.state(self.root))  # Even an incomplete install is unrelated.
+        state = self.root / ("Preview-" + self.key)
+        advanced = lib.KIT / "Advanced"
+        driver = advanced / "Deployment"
+        expected = [sys.executable, "-B", "-u", str(lib.KIT / "media/windows/app_preview.py"),
+                    "--preview", "--state", str(state), "--iso", str(lib.KIT / "OsWiz.iso"),
+                    "--iso-sha256", "b"*64, "--install-sha256", self.key,
+                    "--dvd-sha256", item.dvd, "--ovmf", str(lib.KIT / "firmware"),
+                    "--tools", str(advanced / "OsWiz-Tools.iso"), "--tools-sha256", "d"*64]
+        self.assertEqual(lib.preview_command(self.root, self.key.upper()), expected + [
+            "--prepare", "--source", str(self.path), "--helper", str(driver / "STAGE.EXE"),
+            "--helper-sha256", "c"*64, "--driver", str(driver)])
+        self.assertFalse(state.exists())
+        self.path.unlink()
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            lib.preview_command(self.root, self.key)
+        lib.setup_state._mkdir(state)
+        with self.assertRaisesRegex(ValueError, "Incomplete preview"):
+            lib.preview_command(self.root, self.key)
+        lib.setup_state._write(state / "state.json", b"fixture")
+        with patch.dict(os.environ, OSWIZ_HELPER_SHA256=""):
+            self.assertEqual(lib.preview_command(self.root, self.key), expected)
+
+    def test_preview_rejects_reparse_points(self):
+        self.register()
+        state = self.root / ("Preview-" + self.key)
+        marker = state / "state.json"
+        original = Path.lstat
+        def reparse(path):
+            info = original(path)
+            if path == target:
+                return Mock(st_mode=info.st_mode, st_size=info.st_size,
+                            st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            return info
+        for target in (self.path, state, marker):
+            if target == state:
+                lib.setup_state._mkdir(state)
+            if target == marker:
+                lib.setup_state._write(marker, b"fixture")
+            with self.subTest(target=target), patch.object(Path, "lstat", reparse):
+                with self.assertRaisesRegex(ValueError, "reparse"):
+                    lib.preview_command(self.root, self.key)
+
+    def test_picker_confirms_first_preparation_only(self):
+        self.register()
+        tk = Mock()
+        tk.ttk.Combobox.return_value.current.return_value = 0
+        confirm = tk.messagebox.askyesno
+        confirm.side_effect = [False, True]
+        with patch.dict(sys.modules, tkinter=tk), patch.object(lib.subprocess, "Popen") as launch:
+            lib.picker(Mock(), self.root)
+            preview = next(call.kwargs["command"] for call in tk.ttk.Button.call_args_list
+                           if call.kwargs.get("text") == "Preview Windows apps")
+            preview()
+            launch.assert_not_called()
+            self.assertEqual(confirm.call_args.kwargs["default"], "no")
+            launch.return_value.poll.return_value = launch.return_value.returncode = 0
+            preview()
+            launch.assert_called_once_with(lib.preview_command(self.root, self.key))
+            state = self.root / ("Preview-" + self.key)
+            lib.setup_state._mkdir(state)
+            lib.setup_state._write(state / "state.json", b"fixture")
+            preview()
+            self.assertEqual(confirm.call_count, 2)
+            self.assertEqual(launch.call_count, 2)
+            launch.assert_called_with(lib.preview_command(self.root, self.key))
+
+    def test_preview_cli_is_standalone(self):
+        self.register()
+        argv = ["vm_library.py", "--library", str(self.root), "--preview-apps", self.key]
+        with patch.object(lib.subprocess, "call", return_value=0) as call, patch("sys.stderr"):
+            for extra in (["--mac"], ["--mac-console"], ["--temporary"], ["--iso-sha256", self.key],
+                          ["--boot", self.key], ["--apps", self.key], ["--list"], ["--register", str(self.path)]):
+                with self.subTest(extra=extra), patch.object(sys, "argv", argv + extra):
+                    with self.assertRaises(SystemExit) as error:
+                        lib.main()
+                    self.assertEqual(error.exception.code, 2)
+            call.assert_not_called()
+            with patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as result:
+                lib.main()
+            self.assertEqual(result.exception.code, 0)
+            call.assert_called_once_with(lib.preview_command(self.root, self.key))
 
     def test_saved_disk_and_tools_do_not_require_installer(self):
         item = self.register()

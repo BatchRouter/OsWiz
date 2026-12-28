@@ -11,6 +11,12 @@ in VM**. After allocating a saved disk, the same build offers **Resume VM**.
 
 ## Open apps from ShellWiz
 
+For an offline demonstration choose **Preview Windows apps**. Use
+**Open when ready** to queue one Windows application. Choosing a different
+application replaces the request. Cancel it before the guest connects to
+stay in the panel. This separate, disposable Audit Mode session starts
+as Administrator. See [the preview boundaries](../VM-LIBRARY.md#preview-windows-apps).
+
 Start **Test installed apps** with a current desktop and Windows tools CD.
 In the Windows guest, run `SHOWAPPS.CMD`, choose **L** and keep the provider
 open. Press F12 to return to the Windows panel. The panel and the ShellWiz
@@ -37,13 +43,30 @@ cd media/setupwiz
 cargo test --locked
 cargo build --locked --release
 export OSWIZ_SETUPWIZ="$PWD/target/release/setupwiz"
+export OSWIZ_WIZ_HEADER="$PWD/target/release/libwiz_header.so"
+export OSWIZ_SURFACES=1 OSWIZ_MAC_WINDOWS=1
 ```
 
 When using a custom Cargo target directory, point `OSWIZ_SETUPWIZ` at the
-actual executable there. Follow [the desktop build](../desktop/README.md)
+actual executable there and `OSWIZ_WIZ_HEADER` at its sibling library.
+Build a fresh [display overlay](../display/build.sh) with those variables
+set before [building the desktop](../desktop/README.md)
 with the display and companion overlay enabled. Build a fresh desktop CD.
 The optional executable changes only the resulting Linux initramfs. Keep
 the regular desktop CD for interactive VNC or individual app tests.
+
+The Windows app panel uses DesignWiz's frameless viewport and ShellWiz
+header. Both app viewers use the same `Header::for_app(...).window()`
+as ShellWiz's [external window frames](https://github.com/BatchRouter/ShellWiz/blob/c4bd0e8e0871024adcb4edf2a2fa1612dd0b65bb/window-manager/src/frame.rs).
+The library paints just the header into a cached X11 image. Openbox
+continues to manage stacking, focus and movement. Maximize scales the
+existing guest pixels and maps clicks back into the original image.
+The guest's own controls and fonts stay intact. The Mac viewer's close
+button dismisses the local view only.
+
+Omit the library only for legacy, system-decorated diagnostics. Pass
+`--wiz-header` to `media/integration/check_surfaces.py` when testing a
+decorated viewer. Its X11 checks use a private display.
 
 Create a new private combined ISO using `media/builder.py` and the trusted
 desktop CD digest. Choose the [Tiny11](../windows/slim/TINY11.md) DVD
@@ -117,7 +140,7 @@ cold start. Interrupting Setup before the installed disk can boot may require
 a new directory. No old disk is automatically replaced. The separate
 [installed apps experiment](../windows/installed_apps.md) requires a finished
 guest, the vioserial driver and manual sign-in. In this mode SetupWiz opens
-as a **Windows session** window in ShellWiz. Its controls are independent of
+as a **Windows apps** panel in ShellWiz. Its controls are independent of
 the app windows. The deployment helper stages the driver offline.
 
 This is a live VM test. There is no installer for a physical machine.
@@ -129,7 +152,10 @@ through the existing virtio console. The Windows helper connects to QEMU's
 AF_UNIX socket in a private temporary directory. The greeting is `OWS1` and
 one byte of flags. Bits 0 to 6 signal disk support, automatic start,
 saved disk support, resume, manual controls, a Mac feed and the disposable
-navigation check. The guest sends one JSON line of at most 4096 bytes.
+navigation check. Bit 7 is valid only for the exact greeting `0x9f`
+on the independent app port configuration. It selects a temporary preview,
+disables the interactive Windows console and suppresses desktop frames.
+The guest sends one JSON line of at most 4096 bytes.
 The helper validates the selected mode and supplies no guest-selected path
 or command to QEMU.
 
@@ -139,7 +165,8 @@ At most one image awaits an `F` acknowledgment. `X` ends the session and `H`
 requests powerdown of a saved VM. Input requires the controls view, using
 `--control` during setup or `--inside-oswiz` for the installed app test.
 In an app session the host sends one empty `W` event after the Linux
-renderer reports the first app frame and SetupWiz acknowledges video.
+renderer reports the first app frame. A session with a console also
+requires the first video acknowledgement.
 SetupWiz releases console controls and minimizes its window. Background
 video checks slow to once every four seconds until controls are active.
 The host validates fixed keyboard and pointer events and converts them to

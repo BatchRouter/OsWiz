@@ -6,6 +6,33 @@ for a new build or **Resume VM** for an existing disk. The builder launches
 the QEMU host tools. [SetupWiz](setupwiz/README.md) runs inside the
 KernelWiz Linux guest alongside ShellWiz.
 
+## Preview Windows apps
+
+In **Test in VM**, select any registered Tiny11 build and choose **Preview
+Windows apps**. No saved Windows installation is required. On first use,
+confirm creation of a separate sparse 64 GiB Windows lab disk from the
+original combined ISO. Allow room for the disk to grow. Preparation and
+first launch can take several minutes. Keep the terminal open.
+
+Windows Audit Mode signs in automatically as the built-in Administrator
+only in a temporary guest with no network. Use synthetic data only. The
+preview uses no personal profiles and leaves existing installations alone.
+Guest changes are discarded after each preview. The lab disk stays under
+`Preview-<full ISO SHA-256>` in the private library for later launches.
+If preparation stops before `state.json` exists, the launcher refuses to
+overwrite that directory.
+
+The CLI command below authorizes preparation and launch without a second
+prompt. It takes no Mac or temporary options.
+
+```powershell
+python -B media/vm_library.py --preview-apps $trustedHash
+```
+
+`--apps $trustedHash --temporary` starts from your existing
+saved Windows installation and requires its usual sign-in. It discards
+session changes but still exposes the saved profiles to that guest.
+
 ## Create and test
 
 1. Choose a [regular Tiny11 DVD and its matching report](windows/slim/TINY11.md).
@@ -35,7 +62,7 @@ KernelWiz Linux guest alongside ShellWiz.
    the VM. Leave the launch terminal open.
 6. **Resume VM** uses the small trusted desktop CD and existing firmware
    and disk. **Test installed apps** is a [separate experiment](windows/installed_apps.md)
-   after Windows first-run setup. It opens a **Windows session** window
+   after Windows first-run setup. It opens the **Windows apps** panel
    inside ShellWiz. Sign in through **Windows controls** and run
    `SHOWAPPS.CMD` from the tools CD. Choose **L**, keep the provider open
    and press F12 to return. Open Notepad or Character Map from ShellWiz.

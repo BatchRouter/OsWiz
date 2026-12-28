@@ -1,5 +1,16 @@
 # Windows apps from an installed WHPX guest
 
+For the [separate offline preview](../VM-LIBRARY.md#preview-windows-apps),
+use the VM library's **Preview Windows apps** action. It runs only with
+a dedicated Audit Mode state and a private copy of its pinned tools CD.
+The normal installed VM launcher below cannot open that state.
+
+In both modes **Windows apps** lives on the ShellWiz desktop. The app
+list opens without a nested Windows desktop. In a normal session choose
+**Windows controls** for sign-in, then F12 to return. The panel minimizes
+when the first app opens. Restore it from the taskbar to shut down Windows.
+Closing the panel while Windows is running also minimizes it.
+
 Use this optional launcher after Windows has completed installation in an
 existing SetupWiz state directory. It opens the installed disk and EFI
 variables **writable by default**. Use only a private lab VM with synthetic data.
@@ -56,7 +67,7 @@ setup protocol. These are separate channels within the same trusted lab.
 
 ## Use the guest application
 
-1. Wait for `WZF1_BRIDGE_READY`. In **Windows session**, click
+1. Wait for `WZF1_BRIDGE_READY`. In **Windows apps**, click
    **Windows controls** and sign in to the Windows lab VM.
 2. The [image deployment path](deploy_new.md) stages the signed vioserial
    package offline. If the guest still lacks the driver, follow the CD
@@ -73,10 +84,10 @@ setup protocol. These are separate channels within the same trusted lab.
    `OSWIZ.EXE --guest-notepad` for the older single-editor protocol.
    Its temporary editing area appears in a separate ShellWiz window.
    The session panel minimizes automatically after the first app appears.
-   You can also press F12 to return to the panel and select **Minimize to
-   ShellWiz**. Use only disposable test text.
+   You can also press F12 to return to the panel and minimize it from
+   the ShellWiz header. Use only disposable test text.
 4. Close the projected window to discard the document. Restore **Windows
-   session** from the taskbar, click **Shut down VM** and wait for the
+   apps** from the taskbar, click **Shut down Windows** and wait for the
    launcher to return. You can also use Windows' own Start menu. Closing
    the session window while Windows is running minimizes it. Exiting the
    entire desktop instead can interrupt writes to the persistent disk.

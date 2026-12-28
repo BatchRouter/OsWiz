@@ -75,10 +75,13 @@ impl Setup {
         };
         let size = texture.size_vec2();
         let texture_id = texture.id();
-        let all = ui.max_rect();
+        let all = ui.available_rect_before_wrap();
         let p = ui.painter();
         p.rect_filled(all, 0, Color32::from_rgb(15, 24, 40));
-        let body = Rect::from_min_max(all.min + vec2(4., 56.), all.max - vec2(4., 4.));
+        let body = Rect::from_min_max(
+            all.min + vec2(4., if self.app_session { 4. } else { 56. }),
+            all.max - vec2(4., 4.),
+        );
         let scale = (body.width() / size.x).min(body.height() / size.y);
         let image = Rect::from_center_size(body.center(), size * scale);
         p.image(
@@ -107,43 +110,38 @@ impl Setup {
             });
         });
         let mut back = keys.iter().any(|(key, _)| *key == Key::F12);
-        Frame::new()
-            .inner_margin(Margin::symmetric(16, 8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Windows 11")
-                            .size(17.)
-                            .strong()
-                            .color(Color32::WHITE),
-                    );
-                    ui.add_space(10.);
-                    ui.label(
-                        RichText::new("Keyboard and clicks go to this VM")
-                            .size(14.)
-                            .color(Color32::LIGHT_GRAY),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        back |= ui
-                            .add_sized(
-                                [194., 36.],
-                                Button::new(if self.app_session {
-                                    "Back to apps   F12"
-                                } else {
-                                    "Back to setup   F12"
-                                }),
-                            )
-                            .clicked();
-                        if ui
-                            .add_sized([145., 36.], Button::new("Ctrl + Alt + Del"))
-                            .clicked()
-                        {
-                            self.send_console(&[b'K', 76, 6]);
-                        }
+        if !self.app_session {
+            Frame::new()
+                .inner_margin(Margin::symmetric(16, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Windows 11")
+                                .size(17.)
+                                .strong()
+                                .color(Color32::WHITE),
+                        );
+                        ui.add_space(10.);
+                        ui.label(
+                            RichText::new("Keyboard and clicks go to this VM")
+                                .size(14.)
+                                .color(Color32::LIGHT_GRAY),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            back |= ui
+                                .add_sized([194., 36.], Button::new("Back to setup   F12"))
+                                .clicked();
+                            if ui
+                                .add_sized([145., 36.], Button::new("Ctrl + Alt + Del"))
+                                .clicked()
+                            {
+                                self.send_console(&[b'K', 76, 6]);
+                            }
+                        });
                     });
                 });
-            });
+        }
         if back {
             self.send_console(b"Z");
             self.controlling = false;

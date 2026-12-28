@@ -195,10 +195,10 @@ def serve(desktop, windows, folder):
                 wait_shutdown(windows)
 
 
-def open_panel(console, desktop):
+def open_panel(console, desktop, *, preview=False):
     """Start the guest-side app session and accept only a resume request."""
     # Disk, auto-start, saved state, resume and explicit controls. No setup answers.
-    console.sendall(b"OWS1\x1f")
+    console.sendall(b"OWS1\x9f" if preview else b"OWS1\x1f")
     line = setup_host.request(console, desktop)
     if line is None:
         raise RuntimeError("SetupWiz closed before Windows could resume")
@@ -209,11 +209,12 @@ def open_panel(console, desktop):
     return monitor
 
 
-def serve_embedded(desktop, windows, folder):
+def serve_embedded(desktop, windows, folder, *, preview=False):
     """Keep the saved Windows console usable independently of the app stream."""
-    args = SimpleNamespace(control=True, resume=True, check_profile=False, evidence=None, inside_oswiz=True)
+    args = SimpleNamespace(control=not preview, resume=True, check_profile=False, evidence=None, inside_oswiz=True,
+                           preview=preview)
     with cable(folder / "windows.sock") as console:
-        monitor = open_panel(console, desktop)
+        monitor = open_panel(console, desktop, preview=preview)
         with cable(folder / "surfaces.sock") as surfaces, cable(folder / "provider.sock") as provider:
             stopping = threading.Event()
             failures = []
@@ -241,11 +242,13 @@ def serve_embedded(desktop, windows, folder):
                     resumed = False
                     raise
                 worker.start()
-                monitor.report(3, "Windows is running. Open SHOWAPPS.CMD on the tools CD and choose L.")
+                monitor.report(3, "Preparing the offline preview. Apps will connect automatically." if preview
+                               else "Windows is running. Open SHOWAPPS.CMD on the tools CD and choose L.")
                 print("WZF1_BRIDGE_READY", flush=True)
-                print("In SetupWiz, open controls, sign in manually and run SHOWAPPS.CMD "
-                      "from the tools CD. Choose L to link apps, then press F12. "
-                      "Shut down Windows before closing OsWiz.", flush=True)
+                if not preview:
+                    print("In SetupWiz, open controls, sign in manually and run SHOWAPPS.CMD "
+                          "from the tools CD. Choose L to link apps, then press F12. "
+                          "Shut down Windows before closing OsWiz.", flush=True)
                 setup_host.watch(args, monitor, desktop, windows, folder, None, saved=True)
             finally:
                 stopping.set()
@@ -279,11 +282,14 @@ def wait_shutdown(windows):
         raise RuntimeError(f"Windows VM exited with status {windows.vm.returncode}")
 
 
-def run(args):
+def run(args, *, preview=False):
     if sys.platform != "win32":
         raise ValueError("Use a Windows WHPX host")
     console = getattr(args, "mac_console", False)
     mac_enabled = args.mac_apps or console
+    if preview and (not args.temporary or not args.inside_oswiz or mac_enabled or
+                    not args.tools or not args.tools_sha256 or not args.install_sha256):
+        raise ValueError("Preview requires a temporary, offline OsWiz session with pinned media")
     if mac_enabled:
         check_mac_pipe(console)
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64.exe"))
@@ -308,7 +314,14 @@ def run(args):
         code = flash[split:]
         (folder / "code.fd").write_bytes(code)
         serial = folder / "desktop.log"
+        if preview:
+            # Audit Mode starts a binary from this disc automatically. Check the
+            # actual private copy before attaching it, even if the source moved.
+            copy = folder / "OSWIZTOOLS.iso"
+            shutil.copyfile(tools, copy)
+            tools = tools_image(copy, args.tools_sha256)
         with setup_state.session(args.state, resume=True, variables=bytes(flash[:split]),
+                                 preview_tools_sha256=args.tools_sha256 if preview else None,
                                  iso_sha256=enrollment,
                                  dvd_sha256=args.dvd_sha256.lower(),
                                  code_sha256=hashlib.sha256(code).hexdigest()) as state:
@@ -333,7 +346,9 @@ def run(args):
                 with mac_view(desktop, folder, source, console=console):
                     with whpx.process(command, folder, serial, "installed Windows") as (windows, timer):
                         timer.cancel()
-                        if inside:
+                        if preview:
+                            serve_embedded(desktop, windows, folder, preview=True)
+                        elif inside:
                             serve_embedded(desktop, windows, folder)
                         else:
                             serve(desktop, windows, folder)

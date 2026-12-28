@@ -12,7 +12,9 @@ fresh viewer build and explicit enablement at both ends.
 ## Build and test
 
 From the repository root on Linux, use a C11 compiler with Xlib headers and
-libX11. The tests need Xvfb, xvfb-run, xauth and Python 3 with python3-xlib.
+libX11. The tests need Xvfb, xvfb-run, xauth, Python 3 and libXtst.so.6.
+Alternatively pass a private Xtigervnc executable with `--server` to check.py.
+Pass `--wiz-header` when using a viewer built with the DesignWiz library.
 They launch their own display and use synthetic data.
 
 ```sh

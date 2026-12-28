@@ -37,6 +37,8 @@ enum Step {
 #[derive(Default)]
 struct Setup {
     app_session: bool,
+    preview: bool,
+    queued: Option<launcher::App>,
     step: Step,
     name: String,
     region: usize,
@@ -97,7 +99,9 @@ impl Setup {
         } else {
             json!({"mode":"preview"})
         };
-        self.record(if self.resume {
+        self.record(if self.preview {
+            "Starting an offline, temporary Windows preview"
+        } else if self.resume {
             "Reopening the saved Windows VM"
         } else if self.disk && self.persistent {
             "New saved Windows VM requested"
@@ -246,15 +250,21 @@ fn main() -> eframe::Result {
         None => (None, 0),
     };
     eprintln!("KWL_SETUP_START flags={flags}");
-    let app_session = flags == 31 && std::path::Path::new("/run/wiz/surfaces.apps").is_file();
+    let app_session =
+        matches!(flags, 31 | 159) && std::path::Path::new("/run/wiz/surfaces.apps").is_file();
+    if flags == 159 && !app_session {
+        eprintln!("Preview requires the OsWiz application bridge");
+        return Ok(());
+    }
     let viewport = if app_session {
         eprintln!("KWL_WINDOWS_SESSION");
-        ViewportBuilder::default()
-            .with_title("Windows session")
-            .with_inner_size([960., 616.])
-            .with_min_inner_size([830., 530.])
-            .with_position([95., 32.])
-            .with_decorations(true)
+        wiz_ui::frameless(
+            ViewportBuilder::default()
+                .with_title("Windows apps")
+                .with_inner_size([760., 438.])
+                .with_min_inner_size([640., 400.])
+                .with_position([196., 100.]),
+        )
     } else {
         ViewportBuilder::default()
             .with_inner_size([1152., 720.])
@@ -273,10 +283,13 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             wiz_ui::configure_product_local(&cc.egui_ctx, wiz_ui::Product::ShellWiz);
-            cc.egui_ctx.set_theme(Theme::Light);
-            cc.egui_ctx.set_visuals(Visuals::light());
+            if !app_session {
+                cc.egui_ctx.set_theme(Theme::Light);
+                cc.egui_ctx.set_visuals(Visuals::light());
+            }
             Ok(Box::new(Setup {
                 app_session,
+                preview: flags == 159,
                 linked,
                 disk: flags & (8 | 64) != 0,
                 name: if flags & 64 != 0 {

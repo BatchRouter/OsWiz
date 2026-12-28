@@ -10,6 +10,9 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#ifdef OSWIZ_WIZ_HEADER
+#include "../wiz_header.h"
+#endif
 
 enum { KEY = 1, PATCH, MOVE, CLOSE };
 enum { MAX_WINDOWS = 4, MAX_WIDTH = 2048, MAX_HEIGHT = 1536, HEADER = 40 };
@@ -18,6 +21,9 @@ struct surface {
     Window window;
     XImage *image;
     int32_t x, y;
+#ifdef OSWIZ_WIZ_HEADER
+    struct wiz_header bar;
+#endif
 };
 struct record {
     struct surface *s;
@@ -74,7 +80,11 @@ static int decode(const unsigned char *p, struct record *r) {
 }
 
 static void paint(struct surface *s, int x, int y, int w, int h) {
+#ifdef OSWIZ_WIZ_HEADER
+    wiz_paint(&s->bar, s->image, x, y, w, h);
+#else
     XPutImage(display, s->window, DefaultGC(display, screen), s->image, x, y, x, y, w, h);
+#endif
 }
 
 static int clamp_position(int32_t v, int limit) {
@@ -82,17 +92,29 @@ static int clamp_position(int32_t v, int limit) {
     return v > limit ? limit : v;
 }
 
+static void destroy_surface(struct surface *s) {
+#ifdef OSWIZ_WIZ_HEADER
+    wiz_destroy(&s->bar);
+#endif
+    if (s->window) XDestroyWindow(display, s->window);
+    if (s->image) XDestroyImage(s->image);
+    s->window = None;
+    s->image = NULL;
+}
+
 static int apply(struct record *r, const unsigned char *pixels) {
     struct surface *s = r->s;
     if (r->op == CLOSE) {
-        XDestroyWindow(display, s->window);
-        XDestroyImage(s->image);
-        s->window = None;
-        s->image = NULL;
+        destroy_surface(s);
         return 0;
     }
-    int x = clamp_position(r->x, DisplayWidth(display, screen) - r->w);
-    int y = clamp_position(r->y, DisplayHeight(display, screen) - r->h);
+    int width = r->w, height = r->h;
+#ifdef OSWIZ_WIZ_HEADER
+    width = wiz_width(width);
+    height += WIZ_HEADER_HEIGHT;
+#endif
+    int x = clamp_position(r->x, DisplayWidth(display, screen) - width);
+    int y = clamp_position(r->y, DisplayHeight(display, screen) - height);
     if (r->op == KEY) {
         XImage *im = XCreateImage(display, DefaultVisual(display, screen),
                                  DefaultDepth(display, screen), ZPixmap, 0, NULL,
@@ -105,6 +127,8 @@ static int apply(struct record *r, const unsigned char *pixels) {
             XDestroyImage(im);
             return -1;
         }
+        // Header layout may repaint immediately. Initialize the entire keyframe first.
+        memcpy(im->data, pixels, (size_t)im->bytes_per_line * r->h);
         if (s->image) XDestroyImage(s->image);
         s->image = im;
         int created = !s->window;
@@ -115,20 +139,34 @@ static int apply(struct record *r, const unsigned char *pixels) {
             snprintf(instance, sizeof instance, "oswiz-mac-%u", s->id);
             XClassHint cls = { instance, "OsWizMacWindow" };
             s->window = XCreateSimpleWindow(display, RootWindow(display, screen),
-                                            x, y, r->w, r->h, 0, 0, 0);
+                                            x, y, width, height, 0, 0, 0);
             XSetClassHint(display, s->window, &cls);
             XStoreName(display, s->window, title);
             XChangeProperty(display, s->window, XInternAtom(display, "_NET_WM_NAME", False),
                             XInternAtom(display, "UTF8_STRING", False), 8, PropModeReplace,
                             (const unsigned char *)title, (int)strlen(title));
             XSetWMProtocols(display, s->window, &delete_window, 1);
-            XSelectInput(display, s->window, ExposureMask | (buttons >= 0 ? ButtonPressMask : 0));
+            long events = ExposureMask | (buttons >= 0 ? ButtonPressMask : 0);
+#ifdef OSWIZ_WIZ_HEADER
+            events |= WIZ_HEADER_EVENTS;
+#endif
+            XSelectInput(display, s->window, events);
+#ifdef OSWIZ_WIZ_HEADER
+            snprintf(title, sizeof title, "Mac window %u%s", s->id, buttons >= 0 ? " · Input" : "");
+            if (wiz_init(&s->bar, display, s->window, title, s->image)) return -1;
+#endif
         }
+#ifdef OSWIZ_WIZ_HEADER
+        if (!created) wiz_layout(&s->bar, s->image, width, height);
+        XSizeHints hints = { .flags = USPosition | PMinSize, .x = x, .y = y,
+                             .min_width = wiz_width(1), .min_height = WIZ_HEADER_HEIGHT + 1 };
+#else
         XSizeHints hints = { .flags = USPosition | PMinSize | PMaxSize,
                              .x = x, .y = y, .min_width = r->w, .max_width = r->w,
                              .min_height = r->h, .max_height = r->h };
+#endif
         XSetWMNormalHints(display, s->window, &hints);
-        XMoveResizeWindow(display, s->window, x, y, r->w, r->h);
+        XMoveResizeWindow(display, s->window, x, y, width, height);
         if (created) XMapWindow(display, s->window);
     } else if (s->x != r->x || s->y != r->y) {
         XMoveWindow(display, s->window, x, y);
@@ -136,12 +174,12 @@ static int apply(struct record *r, const unsigned char *pixels) {
     s->x = r->x;
     s->y = r->y;
     s->revision = seq + 1;
-    if (r->op != MOVE) {
+    if (r->op == PATCH) {
         for (int i = 0; i < r->dh; ++i)
             memcpy(s->image->data + ((r->dy + i) * r->w + r->dx) * 4,
                    pixels + i * r->dw * 4, r->dw * 4);
-        paint(s, r->dx, r->dy, r->dw, r->dh);
     }
+    if (r->op != MOVE) paint(s, r->dx, r->dy, r->dw, r->dh);
     return 0;
 }
 
@@ -168,6 +206,9 @@ static void dispatch(void) {
         for (int i = 0; i < MAX_WINDOWS; ++i) {
             struct surface *s = &surfaces[i];
             if (!s->window || e.xany.window != s->window) continue;
+#ifdef OSWIZ_WIZ_HEADER
+            if (wiz_event(&s->bar, s->image, &e)) continue;
+#endif
             if (e.type == Expose && !e.xexpose.count)
                 paint(s, 0, 0, s->image->width, s->image->height);
             if (e.type == ButtonPress) press(s, &e.xbutton);
@@ -245,7 +286,7 @@ int main(int argc, char **argv) {
     int status = run(fd);
     if (status) fprintf(stderr, "WZM1 invalid or interrupted stream after record %u\n", seq);
     for (int i = 0; i < MAX_WINDOWS; ++i)
-        if (surfaces[i].image) XDestroyImage(surfaces[i].image);
+        if (surfaces[i].image) destroy_surface(&surfaces[i]);
     XCloseDisplay(display);
     close(fd);
     return status;

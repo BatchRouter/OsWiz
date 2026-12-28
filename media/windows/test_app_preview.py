@@ -1,0 +1,143 @@
+"""Synthetic preview preparation and handoff. No VM, firmware or installer."""
+from contextlib import nullcontext
+import io
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+from xml.etree import ElementTree as ET
+
+import app_preview as preview
+import deploy_new as deploy
+
+
+class PreviewTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.argv = ["--preview", "--state", str(self.root / "new"), "--iso", "desktop.iso",
+                     "--ovmf", "firmware", "--tools", "tools.iso", "--iso-sha256", "a"*64,
+                     "--install-sha256", "b"*64, "--tools-sha256", "c"*64, "--dvd-sha256", "d"*64]
+        self.install = ["--prepare", "--source", "original.iso", "--helper", "stage.exe",
+                        "--driver", "drivers", "--helper-sha256", "e"*64]
+        self.enterContext(patch.object(preview.whpx, "process", side_effect=AssertionError("unexpected VM")))
+        self.launch = self.enterContext(patch.object(preview.installed_apps, "run"))
+        self.tools = self.enterContext(patch.object(preview.installed_apps, "tools_image"))
+        self.disc = self.enterContext(patch.object(preview.whpx, "Disc"))
+        self.enterContext(patch.object(preview.sys, "stdout", io.StringIO()))
+
+    def test_explicit_opt_in_and_disjoint_inputs(self):
+        with patch.object(preview.sys, "stderr", io.StringIO()):
+            for bad in (self.argv[1:], self.argv[:-2], self.argv + self.install[:-2],
+                        self.argv + self.install[1:], self.argv + ["--prepare"],
+                        self.argv + ["--mac-console"], self.argv + ["--command", "calc"]):
+                with self.subTest(bad), self.assertRaises(SystemExit):
+                    preview.arguments(bad)
+        args = preview.arguments(self.argv + self.install)
+        args.preview = False
+        with self.assertRaises(ValueError):
+            preview.run(args)
+        self.tools.assert_not_called()
+        self.disc.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_resume_never_redeploys(self):
+        args = preview.arguments(self.argv)
+        with patch.object(deploy, "run") as prepare:
+            preview.run(args)
+            prepare.assert_not_called()
+        session, = self.launch.call_args.args
+        self.assertEqual(self.launch.call_args.kwargs, {"preview": True})
+        self.assertTrue(session.temporary and session.inside_oswiz)
+        self.assertFalse(session.mac_apps or session.mac_console)
+        for key in ("state", "tools", "tools_sha256", "iso", "iso_sha256", "install_sha256",
+                    "dvd_sha256", "ovmf"):
+            self.assertEqual(getattr(session, key), getattr(args, key))
+
+    def test_verify_before_deployment_and_stop_on_failure(self):
+        args = preview.arguments(self.argv + self.install)
+        desktop = Mock()
+        self.disc.return_value = nullcontext(desktop)
+        with patch.object(deploy, "run", side_effect=RuntimeError("apply failed")) as prepare, \
+                patch.object(preview.whpx, "verified_desktop") as verify:
+            args.state.mkdir()
+            with self.assertRaises(ValueError):
+                preview.run(args)
+            self.tools.assert_not_called()
+            args.state.rmdir()
+            self.tools.return_value = None
+            with self.assertRaises(ValueError):
+                preview.run(args)
+            self.disc.assert_not_called()
+            self.tools.return_value = args.tools
+            desktop.unchanged.side_effect = ValueError("desktop changed")
+            with self.assertRaisesRegex(ValueError, "desktop changed"):
+                preview.run(args)
+            verify.assert_called_once_with(desktop, args)
+            prepare.assert_not_called()
+            desktop.unchanged.side_effect = None
+            with self.assertRaisesRegex(RuntimeError, "apply failed"):
+                preview.run(args)
+            self.tools.assert_called_with(args.tools, args.tools_sha256)
+            deployment, = prepare.call_args.args
+            self.assertEqual(prepare.call_args.kwargs, {"preview_tools_sha256": args.tools_sha256})
+            self.assertTrue(deployment.deploy_new)
+            self.assertFalse(deployment.check_boot)
+            self.assertEqual(deployment.iso, args.source)
+            self.assertEqual(deployment.iso_sha256, args.install_sha256)
+            for key in ("state", "driver", "helper", "helper_sha256", "ovmf", "dvd_sha256"):
+                self.assertEqual(getattr(deployment, key), getattr(args, key))
+            self.assertFalse(deployment.evidence.parent.exists())
+            self.launch.assert_not_called()
+            deployment.check_boot = True
+        with patch.object(deploy.sys, "platform", "win32"), self.assertRaisesRegex(ValueError, "separately"):
+            deploy.run(deployment, preview_tools_sha256=args.tools_sha256)
+
+    def test_only_preview_stages_audit_profile_and_binds_tools_before_launch(self):
+        args = preview.arguments(self.argv + self.install)
+        desktop, source, state = Mock(), Mock(path=args.source), Mock()
+        desktop.meta = dict(profile="ShellWiz", files={
+            "boot/kernel.bin": {}, "boot/guest.bin": {}, "boot/grub/grub.cfg": {}})
+        desktop.verify_image.return_value = args.iso_sha256
+        source.verify_image.return_value = args.install_sha256
+        source.windows.return_value = (Mock(), None, dict(profile="tiny11", index=1, locale="en-US"))
+        self.disc.side_effect = [nullcontext(desktop), nullcontext(source)]
+        with patch.object(deploy.sys, "platform", "win32"), \
+                patch.object(deploy.shutil, "which", return_value="qemu"), \
+                patch.object(deploy.whpx.uefi, "firmware", return_value=b"varsCODE"), \
+                patch.object(deploy.whpx.uefi, "READER_FIRMWARE", [("vars", 4, "hash")]), \
+                patch.object(deploy.setup_state, "session", return_value=nullcontext(state)) as save, \
+                patch.object(deploy, "tools") as stage, patch.object(deploy, "apply") as apply:
+            def check_apply(qemu, dvd, region, machine, folder, token, *, proof):
+                self.launch.assert_not_called()
+                self.assertIs(machine, state)
+                self.assertEqual(dvd, args.source)
+                self.assertEqual((folder / "code.fd").read_bytes(), b"CODE")
+                pe = ET.fromstring((folder / "diagnostic.img").read_bytes()[33*512:].rstrip(b"\0"))
+                self.assertEqual([x.get("pass") for x in pe], ["windowsPE"])
+                self.assertIn("STAGE.EXE", pe.findtext(".//{*}Path"))
+                self.assertNotIn(b"--guest-launcher", ET.tostring(pe))
+                self.assertEqual(stage.call_args.args[:5],
+                                 (folder / "stage.iso", args.helper, args.helper_sha256, args.driver, token))
+
+            apply.side_effect = check_apply
+            preview.run(args)
+            apply.assert_called_once()
+            source.windows.assert_called_once_with(args.dvd_sha256)
+            self.assertFalse(save.call_args.kwargs["resume"])
+            self.assertEqual(save.call_args.kwargs["preview_tools_sha256"], args.tools_sha256)
+            self.assertEqual(save.call_args.kwargs["iso_sha256"], args.install_sha256)
+            self.launch.assert_called_once()
+            profile = ET.fromstring(stage.call_args.args[-1])
+            self.assertEqual([x.get("pass") for x in profile], ["oobeSystem", "auditUser"])
+            self.assertEqual(profile[0].findtext(".//{*}Reseal/{*}Mode"), "Audit")
+            self.assertEqual([x.text for x in profile.iterfind(".//{*}Path")],
+                             [r"D:\OSWIZ.EXE --guest-launcher"])
+            for name in ("AutoLogon", "UserAccounts", "Password", "ProductKey"):
+                self.assertIsNone(profile.find(".//{*}" + name))
+            deploy.stage_files(self.root / "normal", args, dict(name="Lab", locale="en-US",
+                               keyboard="en-US", timezone="UTC"), b"CODE")
+            normal = stage.call_args.args[-1]
+            self.assertNotIn(b"--guest-launcher", normal)
+            self.assertNotIn(b"Audit", normal)

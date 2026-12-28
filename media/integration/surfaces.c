@@ -12,6 +12,9 @@
 #include <sys/un.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef OSWIZ_WIZ_HEADER
+#include "wiz_header.h"
+#endif
 
 enum { WIDTH = 320, HEIGHT = 176, HEADER = 12, LABEL = 48, RECT = 8,
        MAX_WIDTH = 960, MAX_HEIGHT = 640, MAX_WINDOWS = 4, MAX_PENDING = 256 };
@@ -19,6 +22,9 @@ enum protocol { UNKNOWN, CONTROLS, NOTEPAD, APPS };
 struct surface {
     Window window;
     XImage *image;
+#ifdef OSWIZ_WIZ_HEADER
+    struct wiz_header bar;
+#endif
     int opening, mapped, closing, closed;
     uint32_t checksum;
 };
@@ -42,15 +48,27 @@ static unsigned word(const unsigned char *p) {
 static void paint(struct surface *s, int report, int x, int y, unsigned w, unsigned h) {
     if (!s->mapped) return;
     // An empty patch still completes an input request and reports its checksum.
-    if (w && h)
+    if (w && h) {
+#ifdef OSWIZ_WIZ_HEADER
+        wiz_paint(&s->bar, s->image, x, y, w, h);
+#else
         XPutImage(display, s->window, DefaultGC(display, DefaultScreen(display)),
                   s->image, x, y, x, y, w, h);
+#endif
+    }
     if (report) {
         int root_x, root_y;
         Window child;
-        if (XTranslateCoordinates(display, s->window, root, 0, 0, &root_x, &root_y, &child))
+        int ox = 0, oy = 0, width = s->image->width, height = s->image->height;
+#ifdef OSWIZ_WIZ_HEADER
+        ox = s->bar.x;
+        oy = s->bar.y;
+        width = s->bar.w;
+        height = s->bar.h;
+#endif
+        if (XTranslateCoordinates(display, s->window, root, ox, oy, &root_x, &root_y, &child))
             printf("KWL_SURFACE_FRAME id=%td x=%d y=%d width=%d height=%d checksum=%08x\n",
-                   s - windows + 1, root_x, root_y, s->image->width, s->image->height, s->checksum);
+                   s - windows + 1, root_x, root_y, width, height, s->checksum);
     }
 }
 
@@ -81,10 +99,20 @@ static int create_window(struct surface *s, int w, int h, const unsigned char *l
         cls.res_name = "oswiz-notepad";
         cls.res_class = "OsWizWinNotepad";
     }
+    int outer_w = w, outer_h = h;
+#ifdef OSWIZ_WIZ_HEADER
+    outer_w = wiz_width(w);
+    outer_h += WIZ_HEADER_HEIGHT;
+    if (x + outer_w > 1136) x = 1136 - outer_w;
+    if (y + outer_h > 656) y = outer_h < 656 ? 656 - outer_h : 0;
+    XSizeHints hints = { .flags = USPosition | PMinSize, .x = x, .y = y,
+                         .min_width = wiz_width(1), .min_height = WIZ_HEADER_HEIGHT + 1 };
+#else
     XSizeHints hints = { .flags = USPosition | PMinSize | PMaxSize,
                          .x = x, .y = y,
                          .min_width = w, .max_width = w,
                          .min_height = h, .max_height = h };
+#endif
     s->image = XCreateImage(display, DefaultVisual(display, screen),
                             DefaultDepth(display, screen), ZPixmap, 0, NULL,
                             w, h, 32, 0);
@@ -93,7 +121,7 @@ static int create_window(struct surface *s, int w, int h, const unsigned char *l
         s->image->green_mask != 0xff00 || s->image->blue_mask != 0xff) return -1;
     s->image->data = malloc((size_t)w * h * 4);
     if (!s->image->data) return -1;
-    s->window = XCreateSimpleWindow(display, root, hints.x, hints.y, w, h, 0, 0, 0);
+    s->window = XCreateSimpleWindow(display, root, hints.x, hints.y, outer_w, outer_h, 0, 0, 0);
     XSetWMNormalHints(display, s->window, &hints);
     XSetClassHint(display, s->window, &cls);
     XStoreName(display, s->window, title);
@@ -101,8 +129,30 @@ static int create_window(struct surface *s, int w, int h, const unsigned char *l
                     XInternAtom(display, "UTF8_STRING", False), 8, PropModeReplace,
                     (const unsigned char *)title, (int)strlen(title));
     XSetWMProtocols(display, s->window, &delete_window, 1);
-    XSelectInput(display, s->window, ExposureMask | StructureNotifyMask |
-                 (mode == APPS ? KeyPressMask | ButtonPressMask : edit ? KeyPressMask : ButtonPressMask));
+    long events = ExposureMask | StructureNotifyMask |
+                  (mode == APPS ? KeyPressMask | ButtonPressMask : edit ? KeyPressMask : ButtonPressMask);
+#ifdef OSWIZ_WIZ_HEADER
+    events |= WIZ_HEADER_EVENTS;
+    // Keep the full source and document description in the task switcher.
+    // Use the short display name in the shared frame, even on a narrow editor.
+    char caption[96];
+    if (mode == APPS) {
+        snprintf(caption, sizeof caption, "%.*s", LABEL, (const char *)label);
+        char expected[48];
+        snprintf(expected, sizeof expected, "Notepad - Temporary %u", id);
+        if (!strcmp(caption, expected))
+            snprintf(caption, sizeof caption, "Notepad %u", id);
+        title = caption;
+    } else if (mode == NOTEPAD) title = "Notepad";
+    if (wiz_init(&s->bar, display, s->window, title, s->image)) return -1;
+    // Native editor pixels stay 1:1. Fill any spare margin with the
+    // editor's own paper colour instead of stretching its glyphs.
+    if (mode == NOTEPAD || (mode == APPS && !strncmp(title, "Notepad", 7))) {
+        const unsigned char *rgb = label + (mode == APPS ? LABEL : 0);
+        XSetWindowBackground(display, s->window, rgb[0] | (rgb[1] << 8) | (rgb[2] << 16));
+    }
+#endif
+    XSelectInput(display, s->window, events);
     XMapWindow(display, s->window);
     return 0;
 }
@@ -208,6 +258,9 @@ static int receive_frame(int fd) {
         if (!s->closing) return -1;
         XDestroyWindow(display, s->window);
         XSync(display, False);
+#ifdef OSWIZ_WIZ_HEADER
+        wiz_destroy(&s->bar);
+#endif
         XDestroyImage(s->image);
         *s = (struct surface){0};
         if (launcher < 0) {
@@ -279,6 +332,13 @@ static int handle_event(int fd, XEvent *event) {
     if (id > count || !event->xany.window) return 0;
     struct surface *s = &windows[id - 1];
     if (s->closed) return 0;
+#ifdef OSWIZ_WIZ_HEADER
+    if (wiz_event(&s->bar, s->image, event)) return 0;
+    if (event->type == ConfigureNotify) {
+        paint(s, 1, 0, 0, 0, 0);
+        return 0;
+    }
+#endif
     unsigned op, a = 0, b = 0;
     if (event->type == MapNotify || event->type == ConfigureNotify) {
         if (event->type == MapNotify) s->mapped = 1;
@@ -358,8 +418,12 @@ int main(int argc, char **argv) {
         close(launcher);
     }
     close(fd);
-    for (int i = 0; i < MAX_WINDOWS; ++i)
+    for (int i = 0; i < MAX_WINDOWS; ++i) {
+#ifdef OSWIZ_WIZ_HEADER
+        wiz_destroy(&windows[i].bar);
+#endif
         if (windows[i].image) XDestroyImage(windows[i].image);
+    }
     XCloseDisplay(display);
     return status;
 }

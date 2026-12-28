@@ -237,6 +237,11 @@ def watch(args, monitor, desktop, windows, folder, feed, saved, *, first_boot=Fa
     capture_at = start + 1
     waiting = confirmed = tab_sent = False
     app_session = getattr(args, "inside_oswiz", False)
+    # The offline app picker has no Windows console. Avoid encoding and
+    # transferring a hidden desktop, including while the user is typing.
+    preview = app_session and getattr(args, "preview", False)
+    if preview:
+        capture_at = float("inf")
     apps_ready = False
     app_windows = set()
     app_log = 0
@@ -259,7 +264,7 @@ def watch(args, monitor, desktop, windows, folder, feed, saved, *, first_boot=Fa
             return
         # A connected provider alone does not mean a window exists. Wait for
         # the Linux renderer to paint one before yielding keyboard focus.
-        if app_session and confirmed:
+        if app_session and (confirmed or preview):
             # The serial reader may end in the middle of a line. Each event
             # applies once, even across repeated polls of the same transcript.
             end = transcript.rfind("\n") + 1
@@ -302,7 +307,8 @@ def watch(args, monitor, desktop, windows, folder, feed, saved, *, first_boot=Fa
                     if not saved:
                         raise ValueError("Power controls require a saved machine")
                     windows.request("system_powerdown")
-                    monitor.report(4, "Shutdown requested. If Windows is still open, shut down from its menu.")
+                    monitor.report(4, "Shutting down the Windows preview." if preview
+                                   else "Shutdown requested. If Windows is still open, shut down from its menu.")
                 elif event == b"F":
                     if not waiting:
                         raise ValueError("Unexpected video acknowledgement")

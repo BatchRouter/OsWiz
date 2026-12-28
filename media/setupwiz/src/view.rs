@@ -63,6 +63,10 @@ fn mark(ui: &mut Ui) {
 
 impl Setup {
     pub fn draw(&mut self, ui: &mut Ui) {
+        if self.app_session {
+            self.app_session_view(ui);
+            return;
+        }
         if self.controlling {
             self.control_panel(ui);
             return;
@@ -89,22 +93,8 @@ impl Setup {
                 ui.horizontal(|ui| {
                     mark(ui);
                     ui.label(text("OsWiz", 20., INK).strong());
-                    ui.label(text(
-                        if self.app_session {
-                            "Windows apps"
-                        } else {
-                            "Setup"
-                        },
-                        20.,
-                        SUB,
-                    ));
+                    ui.label(text("Setup", 20., SUB));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.app_session {
-                            if button(ui, "Minimize to ShellWiz", false) {
-                                self.minimize(ui.ctx());
-                            }
-                            return;
-                        }
                         let active = match self.step {
                             Step::Profile => 0,
                             Step::Review => 1,
@@ -150,7 +140,6 @@ impl Setup {
                     match self.step {
                         Step::Profile => self.profile(ui),
                         Step::Review => self.review(ui),
-                        Step::Run if self.app_session => self.app_session_view(ui),
                         Step::Run => self.progress(ui),
                     }
                     ui.add_space(18.);
@@ -331,72 +320,152 @@ impl Setup {
         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
     }
 
+    fn request_app(&mut self, app: launcher::App) {
+        self.status = if app.open().is_ok() {
+            format!("Opening {}…", app.name())
+        } else {
+            "The Windows app service disconnected. Try again when it reconnects.".into()
+        };
+        self.record(&self.status.clone());
+    }
+
     fn app_session_view(&mut self, ui: &mut Ui) {
-        let live = self.runner.is_some() && self.texture.is_some();
-        let linked = live && launcher::available();
-        Self::title(
-            ui,
-            "Open Windows apps in ShellWiz",
-            if linked {
-                "Choose an app here or search in ShellWiz. Closing a temporary Notepad discards its text."
-            } else {
-                "Sign in through Windows controls. Run SHOWAPPS.CMD on the tools CD, choose L and press F12."
-            },
-        );
-        card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let width = ui.available_width() * 0.57;
-                let (r, _) = ui.allocate_exact_size(vec2(width, width * 0.55), Sense::hover());
-                let p = ui.painter();
-                p.rect_filled(r, 8, DARK);
-                if let Some(texture) = &self.texture {
-                    let size = texture.size_vec2();
-                    let scale = (r.width() / size.x).min(r.height() / size.y);
-                    p.image(texture.id(), Rect::from_center_size(r.center(), size * scale),
-                        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)), WHITE);
-                } else {
-                    p.text(r.center(), Align2::CENTER_CENTER,
-                        if self.runner.is_some() { "Starting Windows…" } else { "Session closed" },
-                        FontId::proportional(17.), WHITE);
-                }
-                ui.add_space(10.);
-                ui.vertical(|ui| {
-                    ui.label(text(if linked { "Windows apps connected" } else { "Windows 11" }, 18., INK).strong());
-                    if linked {
-                        ui.add_space(6.);
-                        ui.horizontal_wrapped(|ui| {
-                            for app in [launcher::App::Notepad, launcher::App::Characters] {
-                                if button(ui, app.name(), true) {
-                                    self.status = if app.open().is_ok() {
-                                        format!("Requested {}.", app.name())
-                                    } else {
-                                        "Could not reach the Windows app service.".into()
-                                    };
-                                    self.record(&self.status.clone());
-                                }
-                            }
-                        });
+        use wiz_ui::{Button as Action, Header, Icon, Product, Row};
+        let p = wiz_ui::palette(ui.ctx());
+        let running = self.runner.is_some();
+        let live = running && self.texture.is_some();
+        let linked = running && launcher::available();
+        if linked && let Some(app) = self.queued.take() {
+            self.request_app(app);
+        }
+        if !running {
+            self.queued = None;
+        }
+        let mut back = false;
+        Header::new(Product::ShellWiz)
+            .title("Windows apps")
+            .window()
+            .show_inside(ui, |bar| {
+                bar.trailing(|ui| {
+                    if self.controlling {
+                        back = ui
+                            .add(Action::secondary(Icon::Back, "Back to apps   F12"))
+                            .clicked();
+                        if ui
+                            .add(Action::quiet(Icon::Keyboard, "Ctrl + Alt + Del"))
+                            .clicked()
+                        {
+                            self.send_console(&[b'K', 76, 6]);
+                        }
                     } else {
-                        ui.label(text(&self.status, 14., SUB));
-                    }
-                    ui.add_space(6.);
-                    if live && button(ui, "Windows controls", !linked) {
-                        self.controlling = true;
-                        self.send_console(b"C");
-                    }
-                    ui.add_space(8.);
-                    if linked {
-                        ui.label(text("Open up to four windows. Use the taskbar to return here or shut down Windows.", 14., SUB));
-                        ui.label(text(&self.status, 13., SUB));
-                    } else {
-                        ui.label(text("Press F12 to return here. This window minimizes when your first app opens. Reopen it from the taskbar to shut down.", 14., SUB));
+                        if ui
+                            .add(Action::tab(self.drawer, Icon::List, "Session log"))
+                            .clicked()
+                        {
+                            self.drawer = !self.drawer;
+                        }
+                        if !self.preview
+                            && ui
+                                .add_enabled(live, Action::quiet(Icon::Display, "Windows controls"))
+                                .clicked()
+                        {
+                            self.controlling = true;
+                            self.send_console(b"C");
+                        }
                     }
                 });
             });
+        if back {
+            self.send_console(b"Z");
+            self.controlling = false;
+        }
+        if self.controlling {
+            self.control_panel(ui);
+            return;
+        }
+        let footer = Frame::new()
+            .fill(p.bg)
+            .inner_margin(Margin::symmetric(20, 12));
+        Panel::bottom("session-footer")
+            .frame(footer)
+            .show_inside(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(text(
+                        if self.preview {
+                            "Offline preview  ·  Changes are discarded at shutdown"
+                        } else {
+                            "Windows 11  ·  Saved VM"
+                        },
+                        13.,
+                        p.muted,
+                    ));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if running {
+                            if ui
+                                .add(Action::secondary(Icon::Power, "Shut down Windows"))
+                                .clicked()
+                            {
+                                self.queued = None;
+                                self.send_console(b"H");
+                                self.record("Requested Windows shutdown");
+                            }
+                        } else if ui.add(Action::secondary(Icon::Close, "Close")).clicked() {
+                            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                        }
+                    });
+                });
+            });
+        CentralPanel::default().frame(Frame::new().fill(p.panel).inner_margin(22)).show_inside(ui, |ui| {
+            ScrollArea::vertical().auto_shrink([false,false]).show(ui, |ui| {
+                let (heading, detail) = if !running {
+                    ("Session ended", self.status.as_str())
+                } else if linked {
+                    ("Connected to Windows", "Open an app here or find it in ShellWiz search.")
+                } else if self.preview {
+                    ("Starting Windows", "Choose an app to open automatically when Windows is ready.")
+                } else {
+                    ("Connect Windows", "Sign in using Windows controls. Run SHOWAPPS.CMD on the tools CD, choose L and press F12.")
+                };
+                ui.label(text(heading, 21., p.text).strong());
+                ui.label(text(detail, 14., p.muted));
+                ui.add_space(12.);
+                Frame::new().fill(p.bg).corner_radius(9).stroke(Stroke::new(1_f32, p.line)).inner_margin(8).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for (app, icon, desc) in [
+                        (launcher::App::Notepad, Icon::Document, "Temporary text document"),
+                        (launcher::App::Characters, Icon::Text, "Browse characters by font"),
+                    ] {
+                        let pending = self.queued == Some(app);
+                        let enabled = linked || (running && self.preview);
+                        let label = if pending { "Cancel" } else if linked { "Open" } else { "Open when ready" };
+                        let action = if pending { Icon::Close } else { Icon::Open };
+                        let row = Row::new(app.name()).line(desc).icon(icon).chosen(pending);
+                        let clicked = ui.push_id(app.name(), |ui| {
+                            row.show_with(ui, |ui| ui.add_enabled(enabled, Action::secondary(action, label)).clicked()).inner
+                        }).inner;
+                        if clicked {
+                            if linked {
+                                self.request_app(app);
+                            } else {
+                                self.queued = (!pending).then_some(app);
+                            }
+                        }
+                    }
+                });
+                ui.add_space(6.);
+                if let Some(app) = self.queued {
+                    ui.label(text(format!("{} will open when Windows is ready.", app.name()), 13., p.accent));
+                } else if running {
+                    ui.label(text(&self.status, 13., p.muted));
+                }
+                if self.drawer {
+                    ui.add_space(6.);
+                    for entry in self.log.iter().rev() {
+                        ui.label(text(entry, 13., p.muted).monospace());
+                    }
+                }
+            });
         });
-        ui.add_space(8.);
-        self.actions(ui, false, false);
     }
 
     fn progress(&mut self, ui: &mut Ui) {
@@ -580,8 +649,6 @@ impl Setup {
                 ui,
                 if self.drawer {
                     "Hide log  −"
-                } else if self.app_session {
-                    "Session log  +"
                 } else {
                     "Setup log  +"
                 },

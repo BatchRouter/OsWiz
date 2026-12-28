@@ -429,6 +429,7 @@ class InstalledAppsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "state refused"):
                 apps.run(args)
             session.assert_called_once_with(args.state, resume=True, variables=b"vars",
+                                            preview_tools_sha256=None,
                                             iso_sha256=self.sha, dvd_sha256="b"*64,
                                             code_sha256=hashlib.sha256(b"CODE").hexdigest())
             args.iso_sha256 = "0"*64
@@ -444,3 +445,135 @@ class InstalledAppsTests(unittest.TestCase):
             self.assertEqual(session.call_args.kwargs["iso_sha256"], args.install_sha256)
             cd.windows.assert_called_once_with(args.dvd_sha256)
             process.assert_not_called()
+
+    def preview_session(self):
+        args = apps.SimpleNamespace(state=self.folder / "state", iso=self.folder / "desktop.iso",
+                                    iso_sha256="a"*64, install_sha256="b"*64, dvd_sha256="c"*64,
+                                    tools=self.cd, tools_sha256=self.sha, ovmf=self.folder,
+                                    display="gtk", mac_apps=False, mac_console=False,
+                                    inside_oswiz=True, temporary=True)
+        self.state.variables.parent.mkdir()
+        self.state.variables.write_bytes(b"vars")
+        args.iso.write_bytes(bytes(2048))
+        cd = Mock(path=args.iso)
+        cd.verify_image.return_value = args.iso_sha256
+        cd.meta = dict(profile="ShellWiz", files={
+            "boot/kernel.bin": {}, "boot/guest.bin": {}, "boot/grub/grub.cfg": {}})
+        self.enterContext(patch.object(apps.sys, "platform", "win32"))
+        self.enterContext(patch.object(apps.shutil, "which", return_value="qemu"))
+        self.enterContext(patch.object(apps.whpx, "Disc", return_value=nullcontext(cd)))
+        self.enterContext(patch.object(apps.whpx.uefi, "firmware", return_value=b"varsCODE"))
+        self.enterContext(patch.object(apps.whpx.uefi, "READER_FIRMWARE", [("vars", 4, "hash")]))
+        self.enterContext(patch.object(apps.whpx.boot, "verify"))
+        self.desktop, self.guest = Mock(), Mock()
+        self.desktop.wait.return_value = "verified boot"
+        self.process = self.enterContext(patch.object(apps.whpx, "process", side_effect=[
+            nullcontext((self.desktop, Mock())), nullcontext((self.guest, Mock()))]))
+        self.session = self.enterContext(patch.object(apps.setup_state, "session",
+                                                      return_value=nullcontext(self.state)))
+        self.embedded = self.enterContext(patch.object(apps, "serve_embedded"))
+        return args
+
+    def test_preview_requires_private_temporary_session(self):
+        args = self.preview_session()
+        for key, value in (("mac_console", True), ("mac_apps", True), ("temporary", False),
+                           ("inside_oswiz", False), ("tools", None), ("tools_sha256", None),
+                           ("install_sha256", None)):
+            with self.subTest(key), patch.object(args, key, value), self.assertRaisesRegex(ValueError, "Preview"):
+                apps.run(args, preview=True)
+        self.process.assert_not_called()
+        self.session.assert_not_called()
+
+    def test_preview_attaches_only_pinned_private_copy(self):
+        args = self.preview_session()
+        original = self.cd.read_bytes()
+
+        def during_boot(ready, timeout):
+            self.cd.write_bytes(b"source changed")
+            return "verified boot"
+
+        def connected(desktop, guest, folder, *, preview):
+            self.assertTrue(preview)
+            self.assertIs(desktop, self.desktop)
+            self.assertIs(guest, self.guest)
+            cmd = self.process.call_args.args[0]
+            self.assertEqual(cmd.count("-blockdev"), 1)
+            dvd = json.loads(cmd[cmd.index("-blockdev")+1])
+            self.assertTrue(dvd["read-only"] and dvd["file"]["read-only"])
+            copy = Path(dvd["file"]["filename"])
+            self.assertEqual(copy, folder / "OSWIZTOOLS.iso")
+            self.assertEqual(copy.read_bytes(), original)
+            self.assertNotEqual(copy, self.cd)
+            self.assertIn(self.state.drive("disk") + ",snapshot=on", cmd)
+            self.assertNotIn(self.state.drive("variables"), cmd)
+            self.assertEqual((folder / "vars.fd").read_bytes(), b"vars")
+            self.assertEqual(cmd[cmd.index("-display")+1], "none")
+            self.assertEqual(cmd[cmd.index("-nic")+1], "none")
+            self.assertIn("-S", cmd)
+
+        self.desktop.wait.side_effect = during_boot
+        self.embedded.side_effect = connected
+        apps.run(args, preview=True)
+        self.assertTrue(self.session.call_args.kwargs["resume"])
+        self.assertEqual(self.session.call_args.kwargs["preview_tools_sha256"], self.sha)
+        self.assertEqual(self.session.call_args.kwargs["iso_sha256"], args.install_sha256)
+        self.embedded.assert_called_once()
+        self.assertFalse(self.embedded.call_args.args[2].exists())
+
+    def test_preview_refuses_corrupt_copy_before_resume_or_guest_start(self):
+        args = self.preview_session()
+        corrupt = self.cd.read_bytes()[:-1] + b"!"
+        with patch.object(apps.shutil, "copyfile", side_effect=lambda src, dst: dst.write_bytes(corrupt)), \
+                self.assertRaises(ValueError):
+            apps.run(args, preview=True)
+        self.session.assert_not_called()
+        self.process.assert_not_called()
+
+        def tamper(ready, timeout):
+            folder = self.process.call_args.args[1]
+            (folder / "OSWIZTOOLS.iso").write_bytes(corrupt)
+            return "verified boot"
+
+        self.desktop.wait.side_effect = tamper
+        with self.assertRaises(ValueError):
+            apps.run(args, preview=True)
+        self.process.assert_called_once()
+        self.embedded.assert_not_called()
+
+    def test_preview_console_auto_link_and_shutdown(self):
+        console, renderer, provider = self.embedded_peers()
+
+        def packet(kind):
+            tag, length = struct.unpack("<cI", exact(console, 5))
+            self.assertEqual(tag, kind)
+            return exact(console, length)
+
+        self.desktop.transcript.return_value = "KWL_LAUNCHER_READY\n"
+        with patch.object(apps.sys, "stdout", io.StringIO()) as output, \
+                ThreadPoolExecutor(1) as pool, console, renderer, provider:
+            future = pool.submit(apps.serve_embedded, self.desktop, self.guest, self.folder, preview=True)
+            self.assertEqual(exact(console, 5), b"OWS1\x9f")
+            self.guest.request.assert_not_called()
+            console.sendall(b'{"mode":"resume"}\n')
+            reports = [json.loads(packet(b"S")) for _ in range(3)]
+            self.assertEqual([report["step"] for report in reports], [1, 2, 3])
+            self.assertIn("automatically", reports[-1]["message"])
+            ready = HEADER.pack(b"WZL1", 0, 3, 0, 0)
+            provider.sendall(ready)
+            self.assertEqual(exact(renderer, len(ready)), ready)
+            self.assertIn("Linked", json.loads(packet(b"S"))["message"])
+            self.assertFalse(any(c.args[0] == "screendump" for c in self.guest.request.call_args_list))
+            console.sendall(b"HX")
+            future.result(5)
+            self.assertNotIn("SHOWAPPS", output.getvalue())
+        self.guest.request.assert_any_call("cont")
+        self.guest.request.assert_any_call("system_powerdown")
+        self.disconnect.assert_called_once_with(self.guest.vm)
+
+    def test_preview_console_rejects_non_resume_before_start(self):
+        console, _, _ = self.embedded_peers()
+        console.sendall(b'{"mode":"preview"}\n')
+        with self.assertRaisesRegex(ValueError, "resumed VM"):
+            apps.serve_embedded(self.desktop, self.guest, self.folder, preview=True)
+        self.guest.request.assert_not_called()
+        self.disconnect.assert_not_called()
