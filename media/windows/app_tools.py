@@ -20,6 +20,8 @@ There is no autorun. Do not install this driver on your host computer.\r
 In guest Device Manager select the VirtIO serial controller, then Update driver.\r
 Use Browse my computer and select this CD. Verify the signed Red Hat driver.\r
 After the Linux bridge says WZF1_BRIDGE_READY run from this CD in the VM\r
+SHOWAPPS.CMD lets you choose Notepad, Character Map, or both.\r
+For the original single-editor mode use this command.\r
 \r
     OSWIZ.EXE --guest-notepad\r
 \r
@@ -27,6 +29,34 @@ This launches a temporary classic Notepad. Use test input only.\r
 Closing it or losing the connection discards edits. No clipboard or file transfer.\r
 The alternate --guest-port flag opens only the two native test controls.\r
 """
+
+# Only literal aliases reach the provider. No autorun or driver installation.
+MENU = b"""@echo off
+setlocal
+title OsWiz guest applications
+echo Open temporary Windows applications in ShellWiz
+echo.
+echo 1   Notepad
+echo 2   Character Map
+echo 3   Notepad and Character Map
+echo Q   Exit
+echo.
+echo Edits are discarded on close. Use test data only.
+"%SystemRoot%\\System32\\choice.exe" /C 123Q /N /M "Select an option  "
+if errorlevel 4 exit /b 0
+if errorlevel 3 goto both
+if errorlevel 2 goto characters
+if not errorlevel 1 exit /b 0
+"%~dp0OSWIZ.EXE" --guest-selected notepad
+goto done
+:characters
+"%~dp0OSWIZ.EXE" --guest-selected charmap
+goto done
+:both
+"%~dp0OSWIZ.EXE" --guest-selected notepad charmap
+:done
+if errorlevel 1 pause
+""".replace(b"\n", b"\r\n")
 
 
 def read_pin(path, digest):
@@ -46,6 +76,7 @@ def build(provider, provider_sha256, driver, output):
     files = {name.upper(): read_pin(driver / name, digest) for name, digest in DRIVER.items()}
     files["OSWIZ.EXE"] = read_pin(provider, provider_sha256)
     files["README.TXT"] = README
+    files["SHOWAPPS.CMD"] = MENU
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / "tools.iso"
         image = pycdlib.PyCdlib()

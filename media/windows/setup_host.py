@@ -14,6 +14,7 @@ from setup_monitor import Monitor, read_profile
 from setup_input import Controls
 from setup_mac import MacFeed
 import setup_state
+from types import SimpleNamespace
 
 
 def cable(path):
@@ -55,10 +56,19 @@ def request(pipe, desktop):
 
 
 def validate_options(args):
+    if getattr(args, "install_sha256", None) is not None and not getattr(args, "disk_only", False):
+        raise ValueError("A separate installation digest requires --disk-only")
+    helper = [getattr(args, field, None) for field in ("helper", "helper_sha256", "driver")]
+    deploy = getattr(args, "deploy_new", False)
+    if deploy or any(helper):
+        if not (deploy and all(helper) and args.state and not args.resume):
+            raise ValueError("Image deployment requires a new state, helper, digest and driver")
+    if getattr(args, "disk_only", False) and not args.resume:
+        raise ValueError("Disk-only launch requires --resume")
     if args.resume and not args.state:
         raise ValueError("Select the saved VM directory with --state")
     if args.state and (args.dvd or args.evidence or not args.control):
-        raise ValueError("A saved Windows VM needs --control and the combined image outside evidence mode")
+        raise ValueError("A saved Windows VM requires --control without --dvd or --evidence")
     if args.state:
         if not args.state.is_absolute() or not args.state.parent.is_dir():
             raise ValueError("Use an absolute VM directory with an existing parent")
@@ -81,7 +91,8 @@ def session_flags(args, embedded):
 def saved_session(args, folder):
     return setup_state.session(
         args.state, resume=args.resume, variables=(folder / "vars.fd").read_bytes(),
-        iso_sha256=args.iso_sha256.lower(), dvd_sha256=args.dvd_sha256.lower(),
+        iso_sha256=(getattr(args, "install_sha256", None) or args.iso_sha256).lower(),
+        dvd_sha256=args.dvd_sha256.lower(),
         code_sha256=hashlib.sha256((folder / "code.fd").read_bytes()).hexdigest())
 
 
@@ -114,7 +125,8 @@ def serve(args, desktop, desktop_timer, folder, serial, qemu, dvd, offset, lengt
     if feed:
         feed.start(sys.stdin.buffer)
     with cable(folder / "windows.sock") as pipe:
-        flags = session_flags(args, opts is not None)
+        disk_only = getattr(args, "disk_only", False)
+        flags = session_flags(args, opts is not None or disk_only)
         pipe.sendall(b"OWS1" + bytes([flags]))
         print("SetupWiz connected inside OsWiz.", flush=True)
         line = request(pipe, desktop)
@@ -125,16 +137,36 @@ def serve(args, desktop, desktop_timer, folder, serial, qemu, dvd, offset, lengt
             monitor.profile = read_profile(line, save=bool(args.state), resume=args.resume)
             if monitor.profile and not flags & 1:
                 raise ValueError("Read-only media")
-            monitor.report(1, "Verified OsWiz image and Windows DVD")
+            monitor.report(1, "Verified OsWiz boot media" if disk_only else "Verified OsWiz image and Windows DVD")
             monitor.report(2, "KernelWiz and ShellWiz running")
-            command = whpx.setup(qemu, dvd, offset, length)
-            del command[command.index("-vnc"):]
+            if not disk_only:
+                command = whpx.setup(qemu, dvd, offset, length)
+                del command[command.index("-vnc"):]
             with ExitStack() as stack:
                 state = None
+                preview = None
                 if monitor.profile or args.resume:
+                    deploying = bool(monitor.profile and getattr(args, "deploy_new", False))
+                    if deploying:
+                        import deploy_new
+                        deploy_new.verify_profile(opts)
+                        staging = folder / "deploy"
+                        token = deploy_new.stage_files(staging, args, monitor.profile,
+                                                       (folder / "code.fd").read_bytes())
                     if args.state:
                         state = stack.enter_context(saved_session(args, folder))
-                    monitor.configure(command, folder, opts, state=state, resume=args.resume)
+                    if deploying:
+                        preview = deploy_new.Preview(desktop, monitor, staging, feed)
+                        region = SimpleNamespace(start=offset, length=length)
+                        deploy_new.apply(qemu, dvd, region, state, staging, token, preview=preview)
+                        if preview.closed:
+                            return
+                        disk_only = True
+                    if disk_only:
+                        import deploy_new
+                        command = deploy_new.disk_command(qemu, state, overlay=False)
+                    else:
+                        monitor.configure(command, folder, opts, state=state, resume=args.resume)
                 if args.control or args.check_profile:
                     if "qemu-xhci" not in command:
                         command.extend(["-device", "qemu-xhci"])
@@ -145,7 +177,8 @@ def serve(args, desktop, desktop_timer, folder, serial, qemu, dvd, offset, lengt
                 if state:
                     stack.callback(disconnect_saved, windows.vm)
                 monitor.report(3, "Hardware-accelerated Windows VM running")
-                watch(args, monitor, desktop, windows, folder, feed, state is not None)
+                watch(args, monitor, desktop, windows, folder, feed, state is not None,
+                      deployment=preview)
         except Exception as exc:
             try:
                 monitor.report(-1, f"{type(exc).__name__} during {monitor.stage}")
@@ -169,7 +202,7 @@ def wait_shell(desktop):
         time.sleep(0.5)
 
 
-def watch(args, monitor, desktop, windows, folder, feed, saved):
+def watch(args, monitor, desktop, windows, folder, feed, saved, *, first_boot=False, deployment=None):
     pipe = monitor.stream
     frame = folder / "frame.png"
     start = time.monotonic()
@@ -178,7 +211,17 @@ def watch(args, monitor, desktop, windows, folder, feed, saved):
     waiting = confirmed = tab_sent = False
     last = None
     controls = Controls(allowed=args.control, navigation_test=args.check_profile)
+    # A final PE frame can still be in flight across the VM restart.
+    # Drain its acknowledgement before sending the first installed frame.
+    draining = False
+    if deployment:
+        controls = deployment.controls
+        waiting = draining = deployment.waiting
     samples = [15, 45, 90, 130, 165] if args.check_profile else [15, 45, 90, 130]
+    if first_boot:
+        if not args.evidence or args.control or not args.resume or args.check_profile or saved:
+            raise ValueError("First boot checks require an offline disposable overlay")
+        samples = [30, 75, 120, 180, 240, 300, 360, 420, 480]
     while desktop.vm.poll() is None and windows.vm.poll() is None:
         if "KWL_SETUP_EXIT" in desktop.transcript():
             return
@@ -201,12 +244,17 @@ def watch(args, monitor, desktop, windows, folder, feed, saved):
                     if not waiting:
                         raise ValueError("Unexpected video acknowledgement")
                     waiting = False
+                    if draining:
+                        draining = False
+                        continue
                     if not confirmed:
                         monitor.report(4, "Windows connected. Open controls to handle prompts." if args.control
                                        else "Windows display connected. This preview is read-only.")
                         confirmed = True
                 elif event == b"a" and feed:
                     feed.waiting = False
+                elif isinstance(event, list) and deployment and not confirmed:
+                    continue
                 elif isinstance(event, list) and confirmed:
                     windows.request("input-send-event", events=event)
                     if args.check_profile:
@@ -218,7 +266,7 @@ def watch(args, monitor, desktop, windows, folder, feed, saved):
         now = time.monotonic()
         elapsed = now - start
         # The Windows disk always boots first on resume. Never send keys into an existing installation.
-        if not args.resume and now >= key_at and elapsed <= 15 and not controls.engaged:
+        if not args.resume and not deployment and now >= key_at and elapsed <= 15 and not controls.engaged:
             windows.request("send-key", keys=[{"type": "qcode", "data": "f9"}])
             key_at = now + 1
         if now >= capture_at:

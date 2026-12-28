@@ -28,6 +28,12 @@ and vioserial. Otherwise use the separately built [OSWIZTOOLS CD](app_tools.py).
 The image is presented read-only and has no autorun. Use `--display sdl`
 if the local QEMU build uses SDL instead of GTK.
 
+For a [standalone desktop boot](deploy_new.md#start-without-the-installer)
+set `--iso` and `--iso-sha256` to the small boot CD and its digest, then
+add `--install-sha256 $isoSha` with the original combined image digest.
+Keep the original `--dvd-sha256`. The app launcher can then run with
+the combined ISO offline.
+
 The first window runs the diskless KernelWiz and ShellWiz desktop under
 TCG. The second is the WHPX Windows VM console, needed for manual sign-in,
 starting the provider, and shutting down. Neither VM receives a network
@@ -38,11 +44,13 @@ directory. The connection uses the [surface bridge](../integration/GUEST-SURFACE
 ## Use the guest application
 
 1. Wait for `WZF1_BRIDGE_READY` and sign in to the Windows lab VM.
-2. If the guest lacks vioserial, follow the tools CD readme inside that
-   VM. Never install the guest driver on the host. A guest reboot may be
-   needed. No driver installation is automated.
-3. From the tools CD in the Windows VM, run `OSWIZ.EXE --guest-notepad`.
-   Use the pinned classic LTSC Notepad specified in the bridge guide.
+2. The [image deployment path](deploy_new.md) stages the signed vioserial
+   package offline. If the guest still lacks the driver, follow the CD
+   readme inside that VM. Never install it on the host.
+3. From the current tools CD in the Windows VM, run `SHOWAPPS.CMD` and
+   choose Notepad, Character Map, or both. The [selection guide](surfaces/SELECTED.md)
+   also covers a read-only About Windows dialog. Use the original
+   `OSWIZ.EXE --guest-notepad` for the older single-editor protocol.
    Its temporary editing area appears in a separate ShellWiz window.
    You can minimize the Windows VM console. Use only disposable test text.
 4. Close the projected window to discard the document. Shut down Windows
@@ -62,7 +70,8 @@ input. The [Mac host relay](../macos/host/README.md) emits this format
 for a guest-approved selection. The viewer is read-only on a distinct
 virtual port. No network service, automatic Mac discovery or remote
 sign-in is provided. Transport between physical machines must already
-be available and trusted. Ending the feed never requests Windows
+be available and trusted. The [view-only handoff](../macos/transport/README.md)
+supports an existing SSH setup. Ending the feed never requests Windows
 shutdown. Shut down the installed VM normally even if the feed fails.
 
 The launcher supports one Windows provider connection per run. It does not check

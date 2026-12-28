@@ -1,5 +1,7 @@
 //! Disposable classic Notepad instances, never an existing window. Requires the
 //! explicitly selected guest port. No filenames or user-supplied HWNDs.
+#[path = "selected.rs"]
+pub(super) mod selected;
 use super::*;
 use std::mem::{size_of, zeroed};
 use std::sync::mpsc;

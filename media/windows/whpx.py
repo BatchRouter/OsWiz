@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -18,18 +19,25 @@ from disc import Disc
 from integration.native_windows import Session, pinned
 
 
-def setup(qemu, dvd, offset, length):
-    """Diskless DVD boot. QEMU connects directly to the desktop's private socket."""
-    raw = {"driver": "raw", "node-name": "dvd", "read-only": True, "offset": offset, "size": length,
-           "file": {"driver": "file", "filename": str(dvd.absolute()), "read-only": True}}
+def machine(qemu):
+    """Firmware and guest hardware shared by the installer and installed VM."""
     return [qemu, "-no-user-config", "-nodefaults", "-no-reboot", "-nic", "none",
             "-monitor", "none", "-serial", "none", "-machine", "q35", "-accel", "whpx",
             "-cpu", "host", "-smp", "4", "-m", "4096", "-device", "VGA",
             "-drive", "if=pflash,unit=0,format=raw,readonly=on,file=code.fd",
-            "-drive", "if=pflash,unit=1,format=raw,file=vars.fd",
-            "-blockdev", json.dumps(raw),
-            "-device", "ide-cd,bus=ide.2,drive=dvd,id=setup", "-boot", "order=d",
-            "-display", "none", "-vnc", "unix:windows.sock,reverse=on"]
+            "-drive", "if=pflash,unit=1,format=raw,file=vars.fd"]
+
+
+def optical(dvd, offset, length):
+    raw = {"driver": "raw", "node-name": "dvd", "read-only": True, "offset": offset, "size": length,
+           "file": {"driver": "file", "filename": str(dvd.absolute()), "read-only": True}}
+    return ["-blockdev", json.dumps(raw), "-device", "ide-cd,bus=ide.2,drive=dvd,id=setup"]
+
+
+def setup(qemu, dvd, offset, length):
+    """Diskless DVD boot. QEMU connects directly to the desktop's private socket."""
+    return machine(qemu) + optical(dvd, offset, length) + [
+        "-boot", "order=d", "-display", "none", "-vnc", "unix:windows.sock,reverse=on"]
 
 
 @contextmanager
@@ -56,12 +64,30 @@ def process(command, folder, serial, name):
                     vm.wait()
 
 
+def verified_desktop(cd, args):
+    """Verify every byte of the boot CD. Return the original enrollment digest."""
+    digest = cd.verify_image(lambda k: print(f"Checking {k}", flush=True))
+    if args.iso_sha256.lower() != digest:
+        raise ValueError("Unexpected OsWiz ISO digest")
+    original = getattr(args, "install_sha256", None)
+    if original is None:
+        return digest
+    files = {"boot/kernel.bin", "boot/guest.bin", "boot/grub/grub.cfg"}
+    if (cd.meta["profile"] != "ShellWiz" or set(cd.meta["files"]) != files
+            or cd.meta.get("windows") is not None or cd.meta.get("macos") is not None):
+        raise ValueError("Expected the standalone ShellWiz desktop CD")
+    if not re.fullmatch("[0-9a-fA-F]{64}", original) or digest == original.lower():
+        raise ValueError("Expected the original combined installation ISO digest")
+    return original.lower()
+
+
 def run(args):
     if getattr(args, "setupwiz", False):
         from setup_host import validate_options
         validate_options(args)
     elif any(getattr(args, name, False) for name in
-             ("state", "resume", "control", "mac_feed", "check_profile")):
+             ("state", "resume", "control", "mac_feed", "check_profile", "deploy_new",
+              "disk_only", "install_sha256", "helper", "helper_sha256", "driver")):
         raise ValueError("Guest session options require --setupwiz")
     if sys.platform != "win32":
         raise ValueError("This preview requires a Windows WHPX host")
@@ -71,11 +97,15 @@ def run(args):
     if args.evidence:
         args.evidence = args.evidence.absolute()
         args.evidence.mkdir(mode=0o700)
-    print("Checking desktop CD and installer media…", flush=True)
+    print("Checking OsWiz boot media…", flush=True)
     with Disc(args.iso) as cd, tempfile.TemporaryDirectory(prefix="oswiz-whpx-") as tmp:
-        if args.iso_sha256.lower() != cd.verify_image(lambda k: print(f"Checking {k}", flush=True)):
-            raise ValueError("Unexpected desktop ISO digest")
-        if args.dvd:
+        verified_desktop(cd, args)
+        standalone = getattr(args, "install_sha256", None) is not None
+        opts = None
+        if standalone:
+            dvd, offset, length = None, 0, 0
+            print("Verified standalone desktop. Windows uses its saved disk.", flush=True)
+        elif args.dvd:
             dvd = pinned(args.dvd, args.dvd_sha256)
             offset, length = 0, dvd.stat().st_size
             print("External DVD control", flush=True)
@@ -85,7 +115,7 @@ def run(args):
                 raise ValueError("Expected the combined Tiny11 profile")
             dvd, offset, length = cd.path, region.start, region.length
             print(f"Embedded Tiny11 DVD offset={offset} length={length}", flush=True)
-        if not length or length % 2048:
+        if not standalone and (not length or length % 2048):
             raise ValueError("Expected an optical image")
         folder = Path(tmp)
         flash = uefi.firmware(args.ovmf, reader="preview")
@@ -102,7 +132,7 @@ def run(args):
             if getattr(args, "setupwiz", False):
                 from setup_host import serve
                 return serve(args, desktop, desktop_timer, folder, serial, qemu, dvd, offset,
-                             length, None if args.dvd else opts)
+                             length, opts)
             print("Desktop ready under KernelWiz (TCG). Starting diskless Windows (WHPX).", flush=True)
             with process(setup(qemu, dvd, offset, length), folder, serial, "Windows") as (windows, win_timer):
                 start = time.monotonic()
@@ -149,6 +179,13 @@ def main():
     parser.add_argument("--setupwiz", action="store_true", help="use the SetupWiz guest CD and private preview channel")
     parser.add_argument("--state", type=Path, help="host-selected private directory for a new saved Windows VM")
     parser.add_argument("--resume", action="store_true", help="reuse --state without attaching an answer USB")
+    parser.add_argument("--deploy-new", action="store_true",
+                        help="Apply Tiny11 inside WinPE only after Install is chosen in SetupWiz")
+    parser.add_argument("--helper", type=Path, help="private Windows PE deployment helper")
+    parser.add_argument("--helper-sha256", help="trusted SHA-256 of that deployment helper")
+    parser.add_argument("--driver", type=Path, help="directory with the pinned vioserial driver files")
+    parser.add_argument("--disk-only", action="store_true", help="resume without any Windows setup media")
+    parser.add_argument("--install-sha256", help="original combined ISO digest for disk-only resume from a standalone desktop CD")
     parser.add_argument("--control", action="store_true", help="let the user open Windows controls inside SetupWiz")
     parser.add_argument("--mac-feed", action="store_true", help="read the Mac installer's private feed from standard input")
     parser.add_argument("--check-profile", action="store_true", help="disposable test profile with evidence and no approvals")

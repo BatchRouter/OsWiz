@@ -3,8 +3,10 @@
 KernelWiz boots first on the PC. Its isolated Linux guest displays a
 companion desktop through a private VirtIO channel. The Linux host can run
 SSH while the guest remains offline. A compatible Mac owns the macOS VM,
-persistent storage, startup and shutdown. This shows a whole guest display
-in a window. Separate Mac app windows remain future work.
+persistent storage, startup and shutdown. The desktop path shows a whole
+guest display in a window. An experimental [view-only app handoff](transport/README.md)
+can carry selected windows separately. Local protocol tests do not establish
+successful macOS restore, capture or display on a physical Mac.
 
 ## Inspect the restore image offline
 

@@ -149,14 +149,22 @@ fn render_dib(
     allow_blank: bool,
     paint: impl FnOnce(Handle) -> io::Result<()>,
 ) -> io::Result<Vec<u8>> {
+    render_sized(apps::FIXED, allow_blank, paint)
+}
+
+fn render_sized(
+    size: apps::Size,
+    allow_blank: bool,
+    paint: impl FnOnce(Handle) -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
     let header = BitmapHeader {
         size: 40,
-        width: W.into(),
-        height: -i32::from(H),
+        width: size.width.into(),
+        height: -i32::from(size.height),
         planes: 1,
         depth: 32,
         compression: 0,
-        bytes: SIZE as u32,
+        bytes: size.bytes() as u32,
         xppm: 0,
         yppm: 0,
         colors: 0,
@@ -176,7 +184,7 @@ fn render_dib(
             }
             // Hidden controls can paint only the text rows with WM_PRINTCLIENT.
             // Start with the same COLOR_WINDOW canvas that Windows uses.
-            let bounds = [0, 0, i32::from(W), i32::from(H)];
+            let bounds = [0, 0, i32::from(size.width), i32::from(size.height)];
             if FillRect(dc, &bounds, GetSysColorBrush(5)) == 0 {
                 return Err(io::Error::other("background fill failed"));
             }
@@ -184,7 +192,7 @@ fn render_dib(
             if GdiFlush() == 0 {
                 return Err(io::Error::other("GDI flush failed"));
             }
-            let bytes = std::slice::from_raw_parts(raw, SIZE).to_vec();
+            let bytes = std::slice::from_raw_parts(raw, size.bytes()).to_vec();
             if !allow_blank
                 && bytes
                     .as_chunks::<4>()
@@ -222,19 +230,25 @@ fn main() -> io::Result<()> {
     if args.is_empty() {
         return run(io::stdin().lock(), io::stdout().lock());
     }
-    if args.len() != 1
-        || ![
-            "--guest-port",
-            "--guest-notepad",
-            "--guest-pe-notepad",
-            "--guest-pe-windows",
-            "--guest-notepads",
-        ]
-        .iter()
-        .any(|arg| args[0] == *arg)
+    let selections = if args[0] == "--guest-selected" {
+        Some(notepad::selected::parse(&args[1..])?)
+    } else {
+        None
+    };
+    if selections.is_none()
+        && (args.len() != 1
+            || ![
+                "--guest-port",
+                "--guest-notepad",
+                "--guest-pe-notepad",
+                "--guest-pe-windows",
+                "--guest-notepads",
+            ]
+            .iter()
+            .any(|arg| args[0] == *arg))
     {
         return Err(io::Error::other(
-            "usage: oswiz-controls [--guest-port | --guest-notepad | --guest-pe-notepad | --guest-pe-windows | --guest-notepads]",
+            "usage: oswiz-controls [--guest-port | --guest-notepad | --guest-pe-notepad | --guest-pe-windows | --guest-notepads | --guest-selected APP ...]",
         ));
     }
     // A named virtserialport in a disposable Windows guest. No COM fallback,
@@ -245,6 +259,9 @@ fn main() -> io::Result<()> {
         .write(true)
         .share_mode(0)
         .open(r"\\.\org.oswiz.windows.0")?;
+    if let Some(selected) = selections {
+        return notepad::selected::publish(&port, PortWriter(&port), selected);
+    }
     if args[0] == "--guest-pe-windows" || args[0] == "--guest-notepads" {
         return notepad::pair(&port, PortWriter(&port), args[0] == "--guest-pe-windows");
     }

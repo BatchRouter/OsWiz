@@ -97,8 +97,9 @@ explicit setup dependency, not proof of virtualization.
 
 ## Multiple windows and smaller updates
 
-The WZA1 mode currently publishes **two independent temporary Notepad
-clients**. The Linux client gives each one its own X11 window, label
+The WZA1 mode can publish two independent temporary Notepad clients or
+[a local selection of pinned Windows utilities](../windows/surfaces/SELECTED.md).
+The Linux client gives each one its own X11 window, label
 and close action. Clicks use local client coordinates. Keystrokes update
 only the addressed editor. Each change sends the bounding rectangle of
 modified RGB pixels. Idle windows do not generate traffic.
@@ -110,7 +111,8 @@ All fields are little endian. WZA1 uses these rules.
 - Initial operation 1 declares slots 1 through count in order. It sends a
   nonempty, 48-byte printable ASCII label padded with zero bytes, followed
   by top-down BGRX pixels. Maximum dimensions are 960 × 640. The Rust
-  provider emits 320 × 176.
+  provider emits 320 × 176 for editors and the actual client dimensions
+  for supported utility dialogs.
 - Each eight-byte `<HHHH>` event contains ID, kind and two arguments.
   Kind 1 carries a printable ASCII character, Enter or Backspace and zero.
   Kind 2 carries a left click at local x and y. Kind 3 closes the addressed

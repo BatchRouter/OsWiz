@@ -154,7 +154,7 @@ class InstalledAppsTests(unittest.TestCase):
         guest.vm.kill.assert_not_called()
 
     def test_existing_state_only_and_media_binding(self):
-        args = Mock(state=self.folder / "state", iso=self.cd, iso_sha256=self.sha,
+        args = Mock(state=self.folder / "state", iso=self.cd, iso_sha256=self.sha, install_sha256=None,
                     dvd_sha256="b"*64, tools=None, tools_sha256=None, ovmf=self.folder)
         cd = Mock(path=self.cd)
         cd.verify_image.return_value = self.sha
@@ -175,4 +175,12 @@ class InstalledAppsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "ISO digest"):
                 apps.run(args)
             self.assertEqual(session.call_count, 1)
+            args.iso_sha256 = self.sha
+            args.install_sha256 = "a"*64
+            cd.meta = dict(profile="ShellWiz", files={
+                "boot/kernel.bin": {}, "boot/guest.bin": {}, "boot/grub/grub.cfg": {}})
+            with self.assertRaisesRegex(ValueError, "state refused"):
+                apps.run(args)
+            self.assertEqual(session.call_args.kwargs["iso_sha256"], args.install_sha256)
+            cd.windows.assert_called_once_with(args.dvd_sha256)
             process.assert_not_called()

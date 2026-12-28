@@ -40,6 +40,9 @@ class ToolTests(unittest.TestCase):
                 self.assertIsNone(cd.eltorito_boot_catalog)
                 names = {p for _, _, files in cd.walk(iso_path="/") for p in files}
                 self.assertEqual(names, {n+";1" for n in ("OSWIZ.EXE", "README.TXT", "VIOSER.CAT",
-                                                         "VIOSER.SYS", "VIOSER.INF")})
+                                                         "VIOSER.SYS", "VIOSER.INF", "SHOWAPPS.CMD")})
+                self.assertIn(b'--guest-selected notepad charmap', app_tools.MENU)
+                self.assertNotIn(b'--guest-pe', app_tools.MENU)
+                self.assertNotIn(b'%1', app_tools.MENU)
             finally:
                 cd.close()

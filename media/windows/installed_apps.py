@@ -37,11 +37,7 @@ def tools_image(path, digest):
 
 
 def windows_command(qemu, state, tools, display="gtk"):
-    # Reuse the installer VM's hardware and firmware layout, stopping before
-    # its DVD, boot order, headless display and reverse VNC connection.
-    base = whpx.setup(qemu, tools or state.disk, 0, tools.stat().st_size if tools else 0)
-    dvd = base.index("-blockdev")
-    cmd = base[:dvd]
+    cmd = whpx.machine(qemu)
     cmd.remove("-no-reboot")
     cmd[cmd.index("if=pflash,unit=1,format=raw,file=vars.fd")] = state.drive("variables")
     cmd.extend(["-S", "-display", display, "-name", "OsWiz - Windows lab VM", "-boot", "order=c,strict=on",
@@ -52,7 +48,7 @@ def windows_command(qemu, state, tools, display="gtk"):
                 "-device", "virtserialport,bus=wzfbus.0,chardev=wzf,name=org.oswiz.windows.0"])
     if tools:
         # Only the explicitly pinned tools CD. No Setup media or answer USB.
-        cmd.extend(base[dvd:base.index("-boot")])
+        cmd.extend(whpx.optical(tools, 0, tools.stat().st_size))
     return cmd
 
 
@@ -149,9 +145,9 @@ def serve(desktop, windows, folder):
                 raise
             worker.start()
             print("WZF1_BRIDGE_READY", flush=True)
-            print("Inside the Windows lab VM, run OSWIZ.EXE --guest-notepad for one editor "
-                  "or --guest-notepads for two with the matching multi-window ISO and tools. "
-                  "Use temporary test text only.", flush=True)
+            print("Inside the Windows lab VM, run SHOWAPPS.CMD on the current tools CD "
+                  "to select applications. For the original single editor run OSWIZ.EXE "
+                  "--guest-notepad. Use temporary test data only.", flush=True)
             while worker.is_alive():
                 if windows.vm.poll() is not None or desktop.vm.poll() is not None:
                     raise RuntimeError("A VM stopped before the app channel closed")
@@ -194,11 +190,11 @@ def run(args):
     qemu = str(Path(qemu).absolute())
     tools = tools_image(args.tools, args.tools_sha256)
     with whpx.Disc(args.iso) as cd, tempfile.TemporaryDirectory(prefix="ow-app-") as tmp:
-        if cd.verify_image(lambda key: print(f"Checking {key}", flush=True)) != args.iso_sha256.lower():
-            raise ValueError("Unexpected OsWiz ISO digest")
-        _, answer, opts = cd.windows(args.dvd_sha256)
-        if answer is not None or opts.get("profile") != "tiny11":
-            raise ValueError("Expected the combined Tiny11 profile")
+        enrollment = whpx.verified_desktop(cd, args)
+        if args.install_sha256 is None:
+            _, answer, opts = cd.windows(args.dvd_sha256)
+            if answer is not None or opts.get("profile") != "tiny11":
+                raise ValueError("Expected the combined Tiny11 profile")
         flash = whpx.uefi.firmware(args.ovmf, reader="preview")
         split = whpx.uefi.READER_FIRMWARE[0][1]
         folder = Path(tmp) / "vm"
@@ -211,7 +207,7 @@ def run(args):
         (folder / "code.fd").write_bytes(code)
         serial = folder / "desktop.log"
         with setup_state.session(args.state, resume=True, variables=bytes(flash[:split]),
-                                 iso_sha256=args.iso_sha256.lower(),
+                                 iso_sha256=enrollment,
                                  dvd_sha256=args.dvd_sha256.lower(),
                                  code_sha256=hashlib.sha256(code).hexdigest()) as state:
             cmd = desktop_command(qemu, cd.path, args.display, mac_apps=args.mac_apps)
@@ -232,7 +228,8 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--iso", type=Path, required=True, help="combined OsWiz ISO")
+    parser.add_argument("--iso", type=Path, required=True, help="combined OsWiz ISO or standalone ShellWiz CD")
+    parser.add_argument("--install-sha256", help="original combined ISO digest for a standalone desktop CD")
     parser.add_argument("--iso-sha256", required=True)
     parser.add_argument("--dvd-sha256", required=True, help="embedded Windows DVD digest")
     parser.add_argument("--ovmf", type=Path, required=True, help="pinned firmware directory")

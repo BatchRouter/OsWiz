@@ -64,6 +64,13 @@ interface, shared folders, host disks or visible VM window of its own.
 
 ## Keep a Windows disk
 
+For automatic image application choose [Deploy Tiny11](../windows/deploy_new.md).
+This option stages the signed serial driver, prepares the EFI and recovery
+partitions, and restarts into Windows first-run setup inside the same
+SetupWiz display. After deployment, [resume from the small desktop CD](../windows/deploy_new.md#start-without-the-installer)
+without reconnecting any installer. The following manual Windows Setup
+path is also available.
+
 Append `--control --state F:\Private\Windows01` to the launch command. Use
 a local fixed disk and a new folder under an existing, trusted parent. In
 SetupWiz select **Install on a new saved disk**, review the name and regional
