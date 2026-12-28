@@ -49,6 +49,21 @@ class PersistentInstallTests(unittest.TestCase):
         self.args = ["--install", "--iso", str(self.path), "--ovmf", str(self.root),
                      "--state", str(self.state), "--sha256", "a" * 64]
 
+    def test_tiny11_uses_the_dvd_without_a_second_answer(self):
+        disc = SyntheticDisc(self.path, False)
+        disc.meta["windows"].update(profile="tiny11", index=1)
+        disc.meta["files"] = {"windows/setup.iso": {}}
+        with patch.object(wrapper, "Disc", return_value=disc), patch.object(wrapper.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual(wrapper.main(self.args), 0)
+            args = run.call_args.args[0]
+            self.assertIn("--dvd-answer", args)
+            self.assertIn("--stock", args)
+            self.assertNotIn("--answer", args)
+        disc.meta["files"]["windows/answer.img"] = {}
+        with self.assertRaises(ValueError):
+            disc.windows(disc.digest)
+
     def test_persistent_handoff(self):
         for slim, flags in [(True, []), (False, ["--kvm", "--vnc-socket"]),
                             (True, ["--vnc-socket", "--wait-viewer"])]:

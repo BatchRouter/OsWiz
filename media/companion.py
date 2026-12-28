@@ -23,18 +23,21 @@ class WindowsPreview:
             for name in ("boot/kernel.bin", "boot/guest.bin", "boot/grub/grub.cfg"):
                 cd.verify(name)
             image = scratch / "answer.img"
-            with image.open("xb") as target:
-                target.write(answer)
+            if answer is not None:
+                with image.open("xb") as target:
+                    target.write(answer)
         self.command = [
             sys.executable, "-B", "-u", str(HERE / "windows/guest.py"), "--install",
             "--iso", str(self.iso), "--iso-offset", str(dvd.start), "--iso-length", str(dvd.length),
-            "--sha256", sha, "--answer", str(image), "--image-index", str(opts["index"]),
+            "--sha256", sha, "--image-index", str(opts["index"]),
+            *(["--dvd-answer"] if answer is None else ["--answer", str(image)]),
             "--locale", opts["locale"], "--ovmf", str(self.firmware), "--state", str(self.state),
             "--vnc-socket", "--setup-preview",
         ]
         if not opts["slim"]:
             self.command.append("--stock")
-        print(f"OSWIZ_DVD offset={dvd.start} bytes={dvd.length} answer={len(answer)}", flush=True)
+        size = len(answer) if answer is not None else "dvd"
+        print(f"OSWIZ_DVD offset={dvd.start} bytes={dvd.length} answer={size}", flush=True)
 
     def start(self):
         if self.process is not None:

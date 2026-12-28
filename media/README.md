@@ -67,6 +67,10 @@ Omit the Mac option for a Windows-only disc. Verification reads the entire paylo
 
 ### Refresh the desktop on an existing combined image
 
+For a private Tiny11 build, use the [Tiny11 import procedure](windows/slim/TINY11.md).
+That explicit option replaces the Windows installer and removes the separate
+answer volume. The ordinary desktop refresh below keeps the installers.
+
 Use a trusted existing combined ISO and the new desktop-only ShellWiz base. Supply both whole-image hashes. Keep the two input files unchanged. Choose a new ISO on a private volume with hard link support and enough free space for another combined image and two copies of the desktop. For the graphical picker use `media/builder.py --refresh` with the same base arguments and omit `--output`.
 
 ```sh

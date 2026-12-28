@@ -288,6 +288,12 @@ class Disc:
         dvd, sha = self.section("windows/setup.iso")
         if not expected or sha != expected.lower() or dvd.length % SECTOR:
             raise ValueError("Expected Windows DVD digest and sector-aligned image")
+        if "profile" in opts:
+            if (opts["profile"] != "tiny11" or opts["index"] != 1 or opts["slim"]
+                    or "windows/answer.img" in self.meta["files"]):
+                raise ValueError("Unexpected Windows DVD answer profile")
+            self.unchanged()
+            return dvd, None, opts
         part, answer_sha = self.section("windows/answer.img")
         answer = self.read(part, 1474560)
         if len(answer) != 1474560 or hashlib.sha256(answer).hexdigest() != answer_sha:
@@ -310,7 +316,10 @@ def main():
             if args.verify:
                 required = ["boot/kernel.bin", "boot/guest.bin", "boot/grub/grub.cfg"]
                 if cd.meta.get("windows") is not None:
-                    required += ["windows/setup.iso", "windows/answer.img"]
+                    _, packed, _ = cd.windows(cd.section("windows/setup.iso")[1])
+                    required.append("windows/setup.iso")
+                    if packed is not None:
+                        required.append("windows/answer.img")
                 for key in dict.fromkeys(required + list(cd.meta["files"])):
                     if key != name:
                         cd.verify(key)

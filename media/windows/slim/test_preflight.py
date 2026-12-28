@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import preflight
+import stage_udf
 
 
 def wim(count=1, arch=9):
@@ -75,10 +76,12 @@ class PreflightTests(unittest.TestCase):
             source.add_directory(iso_path=path.upper(), udf_path=path)
         payload = bytes(wim())
         for path in ("/setup.exe", "/boot/etfsboot.com", "/efi/microsoft/boot/efisys.bin",
-                     "/efi/boot/bootx64.efi", "/sources/boot.wim", "/sources/install.wim"):
-            content = payload if path.endswith("install.wim") else bytes(2048)
+                     "/efi/boot/bootx64.efi", "/sources/boot.wim", "/sources/install.wim", "/empty"):
+            content = payload if path.endswith("install.wim") else bytes(0 if path == "/empty" else 2048)
             source.add_fp(BytesIO(content), len(content), iso_path=path.upper() + ";1", udf_path=path)
         source.add_eltorito("/EFI/MICROSOFT/BOOT/EFISYS.BIN;1", platform_id=0xef, efi=True)
+        # Match Windows media, where the optical catalog isn't a setup file.
+        source.rm_hard_link(udf_path="/boot.cat")
         encoded = BytesIO()
         source.write_fp(encoded)
         source.close()
@@ -88,6 +91,25 @@ class PreflightTests(unittest.TestCase):
             expected = sha256(encoded.getvalue()).hexdigest()
             result = preflight.inspect(path, expected, 1, sha256(payload).hexdigest())
             self.assertEqual(result["builder_args"][-3:], ["--locale", "fr-FR", "--stock"])
+            destination = Path(tmp) / "new private tree"
+            with self.assertRaisesRegex(ValueError, "DVD SHA-256"):
+                preflight.inspect(path, "0" * 64, 1, extract=destination)
+            self.assertFalse(destination.exists())
+            with patch.object(stage_udf.shutil, "disk_usage", return_value=SimpleNamespace(free=0)):
+                with self.assertRaisesRegex(ValueError, "Insufficient space"):
+                    preflight.inspect(path, expected, 1, extract=destination)
+            self.assertFalse(destination.exists())
+            result = preflight.inspect(path, expected, 1, extract=destination)
+            tree = Path(result["source_dir"])
+            self.assertEqual(tree, destination / "media")
+            self.assertEqual(result["install_sha256"], sha256(payload).hexdigest())
+            self.assertEqual(result["staged_files"], 7)
+            self.assertEqual(result["staged_bytes"], len(payload) + 5 * 2048)
+            self.assertEqual((tree / "empty").read_bytes(), b"")
+            with self.assertRaises(FileExistsError):
+                preflight.inspect(path, expected, 1, extract=destination)
+            self.assertEqual((tree / "sources/install.wim").read_bytes(), payload)
+            self.assertEqual(path.read_bytes(), encoded.getvalue())
 
     def test_select_edition_and_reject_multi_image_output(self):
         disc = Disc()

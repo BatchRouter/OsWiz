@@ -34,8 +34,9 @@ def initialize(state, firmware, data):
     for src, dst in (("OVMF_CODE_4M.secboot.fd", "code.fd"), ("OVMF_VARS_4M.ms.fd", "vars.fd")):
         with regular((firmware / src).resolve(strict=True)) as inp, (state / dst).open("xb") as out:
             shutil.copyfileobj(inp, out)
-    with (state / "answer.img").open("xb") as out:
-        out.write(data)
+    if data is not None:
+        with (state / "answer.img").open("xb") as out:
+            out.write(data)
     with (state / "fresh.raw").open("xb") as disk:
         disk.truncate(80 * 1024**3)
     (state / "tpm").mkdir(mode=0o700)
@@ -90,7 +91,8 @@ def verified_answer(path, expected):
     return data
 
 
-def command(iso_fd, probe, kvm, vnc_socket=False, iso_offset=0, iso_length=None, wait_viewer=False):
+def command(iso_fd, probe, kvm, vnc_socket=False, iso_offset=0, iso_length=None, wait_viewer=False,
+            *, dvd_answer=False):
     if wait_viewer and (probe or not vnc_socket):
         raise ValueError("--wait-viewer requires a persistent --vnc-socket session")
     dvd = []
@@ -114,9 +116,11 @@ def command(iso_fd, probe, kvm, vnc_socket=False, iso_offset=0, iso_length=None,
         "-drive", "if=ide,index=0,file=fresh.raw,format=raw,media=disk",
         *([
             *dvd,
-            "-device", "qemu-xhci",
-            "-drive", "if=none,id=answer,file=answer.img,format=raw,readonly=on",
-            "-device", "usb-storage,drive=answer,removable=on",
+            *([] if dvd_answer else [
+                "-device", "qemu-xhci",
+                "-drive", "if=none,id=answer,file=answer.img,format=raw,readonly=on",
+                "-device", "usb-storage,drive=answer,removable=on",
+            ]),
             "-boot", "order=c,once=d",
         ] if iso_fd is not None else ["-boot", "order=c"]),
         "-display", "none" if probe or vnc_socket else "sdl",
@@ -267,7 +271,7 @@ def launch(state, opts, fd=None):
         fds = () if fd is None else (fd,)
         probe = opts.probe_seconds or opts.setup_preview
         args = command(fd, probe, opts.kvm, opts.vnc_socket, opts.iso_offset, opts.iso_length,
-                       opts.wait_viewer)
+                       opts.wait_viewer, dvd_answer=opts.dvd_answer)
         with virtual_machine(args, state, fds, opts.vnc_socket) as vm:
             if opts.vnc_socket and not opts.wait_viewer:
                 print("Private VNC socket", state / "screen.sock", flush=True)
@@ -288,6 +292,7 @@ def main():
     parser.add_argument("--iso-offset", type=int, default=0, help="first byte of the embedded DVD")
     parser.add_argument("--iso-length", type=int, help="DVD size in bytes (default to end of file)")
     parser.add_argument("--answer", type=Path, help="exact packaged FAT12 image for this profile")
+    parser.add_argument("--dvd-answer", action="store_true", help="use only the answer on the Tiny11 DVD")
     parser.add_argument("--sha256")
     parser.add_argument("--ovmf", type=Path)
     parser.add_argument("--state", type=Path, required=True)
@@ -309,12 +314,14 @@ def main():
     state = opts.state.absolute()
     if opts.boot:
         if (opts.iso or opts.sha256 or opts.ovmf or opts.probe_seconds or opts.setup_preview
-                or opts.iso_offset or opts.iso_length is not None or opts.answer):
+                or opts.iso_offset or opts.iso_length is not None or opts.answer or opts.dvd_answer):
             parser.error("--boot accepts --state, --kvm, --vnc-socket and --wait-viewer")
         return launch(state, opts)
     if not (opts.iso and opts.iso.suffix.lower() == ".iso" and opts.sha256 and opts.ovmf):
         parser.error("--install requires --iso file.iso, --sha256 and --ovmf")
-    data = volume(answer(opts.image_index, opts.locale, not opts.stock))
+    if opts.dvd_answer and (opts.answer or not opts.stock or opts.image_index != 1):
+        parser.error("--dvd-answer requires --stock, index 1 and no USB answer")
+    data = None if opts.dvd_answer else volume(answer(opts.image_index, opts.locale, not opts.stock))
     with regular(opts.iso) as iso:
         try:
             if opts.answer:

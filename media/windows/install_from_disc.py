@@ -22,20 +22,22 @@ def install(opts):
     with Disc(opts.iso) as cd:
         dvd, packed, profile = cd.windows(opts.sha256)
         index, locale, slim = profile["index"], profile["locale"], profile["slim"]
-        if packed != volume(answer(index, locale, slim)):
+        if packed is not None and packed != volume(answer(index, locale, slim)):
             raise ValueError("Packaged answer image differs from the supported profile")
         # Only the small guest USB image is staged. guest.py verifies the inner
         # DVD digest against the inherited QEMU descriptor before creating state.
         with tempfile.TemporaryDirectory(prefix="oswiz-answer-", dir=state.parent) as tmp:
             image = Path(tmp) / "answer.img"
-            with image.open("xb") as target:
-                target.write(packed)
+            if packed is not None:
+                with image.open("xb") as target:
+                    target.write(packed)
             args = [
                 sys.executable, "-B", str(HERE / "guest.py"), "--install",
                 "--state", str(state), "--ovmf", str(opts.ovmf.absolute()),
                 "--iso", str(cd.path), "--iso-offset", str(dvd.start),
                 "--iso-length", str(dvd.length), "--sha256", opts.sha256,
-                "--answer", str(image), "--image-index", str(index), "--locale", locale,
+                *(["--dvd-answer"] if packed is None else ["--answer", str(image)]),
+                "--image-index", str(index), "--locale", locale,
             ]
             if not slim:
                 args.append("--stock")

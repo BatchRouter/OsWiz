@@ -34,7 +34,11 @@ def layout(meta, desktop):
     files = set(meta["files"])
     required = set(BOOT)
     if meta.get("windows") is not None:
-        required.update(WINDOWS)
+        required.add(WINDOWS[0])
+        if not isinstance(meta["windows"], dict):
+            raise ValueError("Invalid Windows setup profile")
+        if meta["windows"].get("profile") != "tiny11":
+            required.add(WINDOWS[1])
     if meta.get("macos") is not None:
         required.add(MAC)
     if files != required or desktop != (files == set(BOOT)):
@@ -44,7 +48,7 @@ def layout(meta, desktop):
 def settings(cd):
     if cd.meta.get("windows") is not None:
         _, data, opts = cd.windows(cd.section(WINDOWS[0])[1])
-        if data != volume(answer(opts["index"], opts["locale"], opts["slim"])):
+        if data is not None and data != volume(answer(opts["index"], opts["locale"], opts["slim"])):
             raise ValueError("The original Windows answer volume is not reproducible")
     if cd.meta.get("macos") is not None:
         region, sha = cd.section(MAC)
@@ -61,7 +65,19 @@ def inspect_product(path, meta):
         return cd.verify_image(lambda key: print(f"Verifying {key}…", flush=True))
 
 
-def compose(source, base, folder, product):
+def replace_windows(meta, cmd, path, verified):
+    # Tiny11 owns its answer file. Do not retain the old setup USB or
+    # apply a second cleanup pass to the exported image.
+    if WINDOWS[1] in meta["files"]:
+        cmd.extend(["-rm", "/" + WINDOWS[1], "--"])
+        del meta["files"][WINDOWS[1]]
+    cmd.extend(["-map", str(path.absolute()), "/" + WINDOWS[0]])
+    meta["files"][WINDOWS[0]] = {"bytes": verified["bytes"], "sha256": verified["iso_sha256"]}
+    meta["windows"] = {"boot": "separate-guest", "index": 1, "locale": verified["locale"],
+                       "slim": False, "profile": "tiny11"}
+
+
+def compose(source, base, folder, product, tiny11=None):
     layout(source.meta, False)
     layout(base.meta, True)
     settings(source)
@@ -81,18 +97,23 @@ def compose(source, base, folder, product):
         cmd.extend(["-map", str(entry), "/" + key])
     if base_probe(folder / "kernel.bin", folder / "guest.bin"):
         raise ValueError("Use a standard desktop CD")
+    if tiny11:
+        replace_windows(meta, cmd, *tiny11)
     manifest = folder / "manifest.json"
     manifest.write_text(json.dumps(meta, indent=2))
     cmd.extend(["-map", str(manifest), "/manifest.json",
                 "-boot_image", "any", "replay", "-commit", "-end"])
-    print("Writing a new bootable CD with the existing installers…", flush=True)
+    print("Writing a new bootable CD" + (" with Tiny11…" if tiny11 else " with the existing installers…"),
+          flush=True)
     subprocess.run(cmd, check=True)
     source.unchanged()
     base.unchanged()
     return meta
 
 
-def refresh(old, old_sha, desktop, desktop_sha, output):
+def refresh(old, old_sha, desktop, desktop_sha, output, *, tiny11_iso=None, tiny11_report=None):
+    if (tiny11_iso is None) != (tiny11_report is None):
+        raise ValueError("Supply both --tiny11-iso and --tiny11-report")
     output = output.absolute()
     if output.suffix.lower() != ".iso" or output.exists() or output.is_symlink():
         raise ValueError("Choose a new ISO path")
@@ -100,6 +121,17 @@ def refresh(old, old_sha, desktop, desktop_sha, output):
         layout(source.meta, False)
         layout(base.meta, True)
         required = source.identity.st_size + 2 * base.identity.st_size + (128 << 20)
+        tiny11 = None
+        if tiny11_iso:
+            from windows.slim.tiny11 import verify
+            print("Checking the Tiny11 build report and DVD…", flush=True)
+            verified = verify(tiny11_iso, tiny11_report)
+            print("Tiny11 DVD SHA-256", verified["iso_sha256"], flush=True)
+            for warning in verified["warnings"]:
+                print("Builder warning", warning, flush=True)
+            tiny11 = tiny11_iso, verified
+            original_bytes = source.section(WINDOWS[0])[0].length if WINDOWS[0] in source.meta["files"] else 0
+            required += verified["bytes"] - original_bytes
         if shutil.disk_usage(output.parent).free < required:
             raise ValueError("Not enough space for the refreshed ISO and desktop staging files")
         pin(base, desktop_sha)
@@ -107,7 +139,7 @@ def refresh(old, old_sha, desktop, desktop_sha, output):
         with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
             folder = Path(tmp)
             product = folder / "new.iso"
-            meta = compose(source, base, folder, product)
+            meta = compose(source, base, folder, product, tiny11)
             product.chmod(0o600)
             digest = inspect_product(product, meta)
             source.unchanged()
@@ -125,8 +157,11 @@ def main():
     parser.add_argument("--base-iso", type=Path, required=True)
     parser.add_argument("--base-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--tiny11-iso", type=Path, help="replace the Windows DVD with a local Tiny11 build")
+    parser.add_argument("--tiny11-report", type=Path, help="matching Tiny11 Builder job report.json")
     args = parser.parse_args()
-    refresh(args.source, args.source_sha256, args.base_iso, args.base_sha256, args.output)
+    refresh(args.source, args.source_sha256, args.base_iso, args.base_sha256, args.output,
+            tiny11_iso=args.tiny11_iso, tiny11_report=args.tiny11_report)
 
 
 if __name__ == "__main__":

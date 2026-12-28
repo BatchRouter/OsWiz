@@ -1,5 +1,6 @@
-"""Read-only Windows UDF preflight. Requires pycdlib for ISO access only."""
+"""Verify Windows UDF media and optionally stage a private installation tree."""
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -8,6 +9,11 @@ import re
 import stat
 import struct
 from xml.etree import ElementTree as ET
+
+if __package__:
+    from . import stage_udf
+else:
+    import stage_udf
 
 
 def digest(stream, length):
@@ -59,7 +65,7 @@ def edition(stream, length, index):
             "image_count": count, "wim_bytes": length}
 
 
-def setup_paths(disc):
+def setup_paths(disc, *, root_answer_sha256=None):
     if not disc.has_udf():
         raise ValueError("Expected UDF Windows installation media")
     catalog = disc.eltorito_boot_catalog
@@ -72,9 +78,16 @@ def setup_paths(disc):
            for platform, entry in entries) != 1:
         raise ValueError("Expected one bootable EFI no-emulation entry")
     files = {}
+    entries_seen = 0
     for folder, dirs, names in disc.walk(udf_path="/"):
+        entries_seen += len(dirs) + len(names) + 1
+        if entries_seen > 2 * stage_udf.MAX_ENTRIES + 1:
+            raise ValueError("Too many UDF entries")
         for name in (*dirs, *names):
             key = name.casefold()
+            if (root_answer_sha256 and key == "autounattend.xml" and folder == "/"
+                    and name in names and name not in dirs):
+                continue
             if key in {"autounattend.xml", "unattend.xml", "pid.txt", "$oem$"} or (
                     key.startswith("install") and key.endswith(".swm")):
                 raise ValueError("Unsupported setup customization or split Windows image")
@@ -83,6 +96,16 @@ def setup_paths(disc):
             if path.casefold() in files:
                 raise ValueError("Ambiguous setup paths")
             files[path.casefold()] = path
+    if root_answer_sha256:
+        path = files.get("/autounattend.xml")
+        if not path:
+            raise ValueError("Missing expected DVD answer file")
+        with disc.open_file_from_iso(udf_path=path) as stream:
+            if not 0 < stream.length() <= 16384:
+                raise ValueError("Unexpected DVD answer length")
+            xml = stream.read(stream.length()).decode("utf-8-sig").replace("\r\n", "\n").strip()
+            if hashlib.sha256(xml.encode()).hexdigest() != root_answer_sha256:
+                raise ValueError("Unexpected DVD answer content")
     for key in ("/setup.exe", "/boot/etfsboot.com", "/efi/microsoft/boot/efisys.bin",
                 "/efi/boot/bootx64.efi", "/sources/boot.wim"):
         if key not in files:
@@ -93,8 +116,8 @@ def setup_paths(disc):
     return choices[0]
 
 
-def inspect_dvd(disc, index, wim_sha256=None):
-    path = setup_paths(disc)
+def inspect_dvd(disc, index, wim_sha256=None, *, root_answer_sha256=None):
+    path = setup_paths(disc, root_answer_sha256=root_answer_sha256)
     with disc.open_file_from_iso(udf_path=path) as stream:
         result = edition(stream, stream.length(), index)
         result["install_file"] = path
@@ -109,9 +132,15 @@ def inspect_dvd(disc, index, wim_sha256=None):
     return result
 
 
-def inspect(path, expected, index, wim_sha256=None):
+def inspect(path, expected, index, wim_sha256=None, *, extract=None, root_answer_sha256=None):
     import pycdlib
 
+    if root_answer_sha256 and (extract is not None or wim_sha256 is not None):
+        raise ValueError("A customized DVD cannot be used for original staging or WIM export")
+    if extract is not None:
+        if wim_sha256 is not None:
+            raise ValueError("Choose original staging or final WIM verification")
+        stage_udf.local_path(path.absolute())
     if path.suffix.lower() != ".iso" or not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError("Expected a regular local ISO")
     # pycdlib's Windows device check requires a pathname in stream.name.
@@ -126,16 +155,20 @@ def inspect(path, expected, index, wim_sha256=None):
         if actual != expected.lower():
             raise ValueError("Windows DVD SHA-256 mismatch")
         stream.seek(0)
-        disc = pycdlib.PyCdlib()
-        disc.open_fp(stream)
-        try:
-            result = inspect_dvd(disc, index, wim_sha256)
-        finally:
-            disc.close()
-        after = path.lstat()
-        if (not os.path.samestat(before, after) or before.st_size != after.st_size
-                or before.st_mtime_ns != after.st_mtime_ns):
-            raise ValueError("ISO changed during verification")
+        with (stage_udf.staging(extract) if extract is not None else nullcontext()) as root:
+            disc = pycdlib.PyCdlib()
+            disc.open_fp(stream)
+            try:
+                result = inspect_dvd(disc, index, wim_sha256, root_answer_sha256=root_answer_sha256)
+                if root is not None:
+                    result.update(stage_udf.extract(disc, root, result["install_file"]))
+                    result["source_dir"] = str(extract / "media")
+            finally:
+                disc.close()
+            after = path.lstat()
+            if (not os.path.samestat(before, after) or before.st_size != after.st_size
+                    or before.st_mtime_ns != after.st_mtime_ns):
+                raise ValueError("ISO changed during verification")
     result["iso_sha256"] = actual
     if wim_sha256 is not None:
         result["builder_args"] = ["--windows", str(path.absolute()), "--windows-sha256", actual,
@@ -148,7 +181,9 @@ def main():
     parser.add_argument("--iso", type=Path, required=True)
     parser.add_argument("--sha256", required=True, help="trusted SHA-256 of this Windows ISO")
     parser.add_argument("--image-index", type=int, default=1)
-    parser.add_argument("--wim-sha256", help="require the single final WIM exported by Offline.ps1")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--wim-sha256", help="require the single final WIM exported by Offline.ps1")
+    mode.add_argument("--extract", type=Path, help="new absolute private workspace for original media")
     opts = parser.parse_args()
     for value in (opts.sha256, opts.wim_sha256):
         if value is not None and not re.fullmatch("[0-9a-fA-F]{64}", value):
@@ -158,7 +193,7 @@ def main():
     except ImportError:
         parser.error("This optional ISO check requires pycdlib in the current Python environment")
     try:
-        result = inspect(opts.iso, opts.sha256, opts.image_index, opts.wim_sha256)
+        result = inspect(opts.iso, opts.sha256, opts.image_index, opts.wim_sha256, extract=opts.extract)
     except (OSError, ValueError, ET.ParseError, errors.PyCdlibException) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2))

@@ -37,6 +37,24 @@ class RefreshTests(unittest.TestCase):
             disc.assert_not_called()
             self.assertEqual(path.read_bytes(), b"keep")
 
+    def test_tiny11_replacement_preserves_apple_and_removes_old_usb(self):
+        meta = self.combined
+        meta["macos"] = {"status": "candidate"}
+        meta["files"][refresh.MAC] = {"sha256": "a" * 64}
+        cmd = []
+        with self.assertRaisesRegex(ValueError, "both"):
+            refresh.refresh(None, None, None, None, self.root / "out.iso", tiny11_iso=self.root / "new.iso")
+        refresh.replace_windows(meta, cmd, self.root / "new.iso",
+                                {"iso_sha256": "b" * 64, "bytes": 4096, "locale": "fr-FR"})
+        refresh.layout(meta, False)
+        self.assertEqual(meta["windows"], dict(boot="separate-guest", index=1, locale="fr-FR",
+                                               slim=False, profile="tiny11"))
+        self.assertEqual(meta["files"][refresh.MAC]["sha256"], "a" * 64)
+        self.assertNotIn("windows/answer.img", meta["files"])
+        self.assertIn("/windows/answer.img", cmd)
+        self.assertIn("/windows/setup.iso", cmd)
+        self.assertNotIn("/macos/restore.ipsw", cmd)
+
     def test_installer_options_are_verified(self):
         cd = SimpleNamespace(meta=self.combined, section=lambda key: (None, "1" * 64))
         opts = dict(index=2, locale="en-US", slim=True)

@@ -1,6 +1,9 @@
 # Optional offline Windows image preparation
 
-Use this on an authorized Windows build machine before packaging your private OsWiz ISO. The input is a trusted, already extracted Windows 11 x64 installation tree. Verify the original Microsoft ISO first. The builder does not download media, mount an ISO, request elevation, accept terms, supply a key or run Setup.
+For the Tiny11 guest use [Tiny11 Builder and the DVD import checks](TINY11.md).
+The PowerShell workflow on this page is an independent, limited app-removal option.
+
+Use this on an authorized Windows build machine before packaging your private OsWiz ISO. Start with a trusted Microsoft Windows 11 x64 ISO and an independently verified SHA-256. The builder does not download media, mount an ISO, request elevation, accept terms, supply a key or run Setup.
 
 ## Check the original DVD without mounting it
 
@@ -12,6 +15,21 @@ python -B media/windows/slim/preflight.py --iso "$OriginalIso" --sha256 "$Origin
 
 The supported profile is an x64 Windows 11 client with one unsplit WIM or ESD and readable, uncompressed XML metadata. The check rejects embedded setup answers, OEM overlays and product-key files. It does not authenticate a separate extracted tree, install anything or inspect an installed Windows profile.
 
+## Stage a verified source for Offline.ps1
+
+Add `--extract` to prepare a new source tree directly from that ISO as a regular user. Choose a short, unused absolute path under an existing private local NTFS directory that only you and trusted administrators can modify. The workspace inherits Windows access permissions. Keep other writers away from both the ISO and the workspace. On POSIX use a local parent owned by you with mode 0700. Use a fresh path for each run.
+
+```powershell
+$json = python -B media/windows/slim/preflight.py --iso "$OriginalIso" --sha256 "$OriginalSHA256" --image-index 1 --extract 'D:\Media\Win11'
+if ($LASTEXITCODE -ne 0) { throw 'Windows source staging failed' }
+$staged = ($json -join [Environment]::NewLine) | ConvertFrom-Json
+$staged | Format-List
+```
+
+The command verifies the DVD hash, checks the selected edition and copies the full UDF tree. It compares all file lengths and rereads the staged installation WIM or ESD to compare SHA-256 with the bytes streamed from the ISO. It publishes `source_dir` as `D:\Media\Win11\media` after verification. Save `install_sha256` for the export step, especially if changing sessions. Other setup files are length-checked only. This check covers the initial copy and cannot protect a tree from later changes.
+
+The staging limits are 65,536 entries, 32 path components, 16 GiB of files and 2048-byte DVD blocks with contiguous short allocation descriptors. The initial free-space check includes a 512 MiB reserve plus a per-entry allowance. Allow additional room for the later exports. Ambiguous names, links, unsupported extents and existing destinations fail closed. Normal failures clean up the temporary copy. A hard interruption may leave an incomplete `.stage-*` directory. Leave it out of the build and inspect the workspace before manual cleanup.
+
 ## What a smaller image changes
 
 The [paired KernelWiz timer test](../../../docs/efi-reader.md) reads the original `boot.wim` to reach NT hardware discovery. It never applies `install.wim`. For the original x64 Windows 11 Enterprise LTSC 2024 evaluation DVD, the installation payload is 4,300,455,560 bytes. Reducing that file may help later deployment and storage tests.
@@ -22,15 +40,20 @@ Keep the original DVD for the current timer test. Repacking changes the trusted 
 
 ## Export the selected edition
 
-Use Windows PowerShell 5.1 with DISM compatible with the target build. Real offline servicing requires an already authorized administrator session. Use private folders on a fixed local NTFS volume, with room for two WIM exports, the other setup files and an optional ISO. The destination must be new, outside the source, with an existing parent. Use the actual image index shown for your licensed edition.
+Use Windows PowerShell 5.1 with DISM compatible with the target build. Real offline servicing requires an already authorized administrator session. Use private folders on a fixed local NTFS volume, with room for two WIM exports, the other setup files and an optional ISO. The destination must be new, outside the source, with an existing parent. Check the edition and image index against your license. In a separate session, first restore the staging report with `$staged = Get-Content -Raw -LiteralPath 'D:\Media\staging.json' | ConvertFrom-Json` if you saved it with `$staged | ConvertTo-Json | Out-File -LiteralPath 'D:\Media\staging.json' -Encoding utf8 -NoClobber` in the previous session.
 
 ```powershell
 . .\media\windows\slim\Offline.ps1
-Get-WindowsImage -ImagePath 'D:\Media\Win11\sources\install.wim'
+$source = $staged.source_dir
+$image = Join-Path $source $staged.install_file.TrimStart('/')
+if ((Get-FileHash -LiteralPath $image -Algorithm SHA256 -ErrorAction Stop).Hash -ne $staged.install_sha256) {
+    throw 'Recheck the staged installation image and the saved staging report'
+}
+Get-WindowsImage -ImagePath $image
 
 $build = @{
-    Source = 'D:\Media\Win11'
-    ImageIndex = 1
+    Source = $source
+    ImageIndex = $staged.index
     Profile = 'Minimal'
     Destination = 'D:\Builds\Win11-private'
     Oscdimg = 'C:\Program Files (x86)\Windows Kits\10\Assessment and Deployment Kit\Deployment Tools\amd64\Oscdimg\oscdimg.exe'
@@ -40,7 +63,7 @@ $result = New-OsWizOfflineImage @build
 $result | Format-List
 ```
 
-Substitute `install.esd` for the inventory command if that is the sole installation image. Omit `Oscdimg` to produce the media folder only. The optional Microsoft-signed ADK utility builds a dual BIOS/UEFI UDF ISO using the original boot files. Use the returned `IsoSHA256` for this new ISO, **index 1** and the matching language. Use the guest runner's `--stock` profile and matching answer image to skip duplicate first-boot cleanup.
+Omit `Oscdimg` to produce the media folder only. The optional Microsoft-signed ADK utility builds a dual BIOS/UEFI UDF ISO using the original boot files. Use the returned `IsoSHA256` for this new ISO, **index 1** and the matching language. Use the guest runner's `--stock` profile and matching answer image to skip duplicate first-boot cleanup.
 
 ## Verify the repacked DVD and pass it to the OsWiz builder
 

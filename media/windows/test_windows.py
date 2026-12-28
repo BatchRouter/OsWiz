@@ -16,6 +16,14 @@ from prepare import answer, volume
 
 
 class MediaTests(unittest.TestCase):
+    def test_no_setup_usb_when_answer_is_on_dvd(self):
+        cmd = " ".join(guest.command(5, True, False, dvd_answer=True))
+        self.assertIn("ide-cd", cmd)
+        self.assertNotIn("answer.img", cmd)
+        self.assertNotIn("usb-storage", cmd)
+        self.assertIn("tpm-crb", cmd)
+        self.assertIn("answer.img", " ".join(guest.command(5, True, False)))
+
     def test_setup(self):
         tree = ET.fromstring(answer(2, "fr-FR"))
         self.assertEqual(tree.tag, "{urn:schemas-microsoft-com:unattend}unattend")
