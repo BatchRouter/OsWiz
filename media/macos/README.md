@@ -8,6 +8,10 @@ guest display in a window. An experimental [view-only app handoff](transport/REA
 can carry selected windows separately. Local protocol tests do not establish
 successful macOS restore, capture or display on a physical Mac.
 
+An [independent QEMU display](CONSOLE.md) can also supply a read-only
+whole-guest window to the Windows lab. This path can display an existing
+Intel VM without treating its system disk as Apple silicon restore media.
+
 ## Inspect the restore image offline
 
 From the repository root on Linux or macOS, supply a trusted local Apple
