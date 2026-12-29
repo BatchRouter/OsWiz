@@ -598,6 +598,7 @@ class InstalledAppsTests(unittest.TestCase):
                 recovery.boot_standalone = separate
                 apps.run(args, preview=True, demand=demand, recovery=recovery)
                 base, request, dvd = checked.call_args.args
+                self.assertEqual(checked.call_args.kwargs, {"linux_apps": True})
                 self.assertIs(request, recovery)
                 self.assertEqual(dvd, args.dvd_sha256)
                 self.assertIs(start.call_args.args[1], base if separate else regions[0])

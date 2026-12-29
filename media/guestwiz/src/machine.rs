@@ -21,6 +21,8 @@ const MAX_FRAME: u64 = 4096 * 3072 * 3 + 128;
 pub enum Kind {
     Windows,
     Sierra,
+    IntelEfi,
+    IntelConsole,
     Apps,
     Deploy,
     FreshApps,
@@ -33,13 +35,15 @@ impl Kind {
             Self::Deploy => "/run/guestwiz-deploy",
             Self::FreshApps => "/run/guestwiz-new-apps",
             Self::Windows | Self::Apps => "/run/guestwiz-win",
-            Self::Sierra | Self::SierraConsole => "/run/guestwiz-mac",
+            Self::Sierra | Self::SierraConsole | Self::IntelEfi | Self::IntelConsole => {
+                "/run/guestwiz-mac"
+            }
         }
     }
     pub(super) fn uid(self) -> u32 {
         match self {
             Self::Windows | Self::Apps | Self::FreshApps => 1101,
-            Self::Sierra | Self::SierraConsole => 1102,
+            Self::Sierra | Self::SierraConsole | Self::IntelEfi | Self::IntelConsole => 1102,
             Self::Deploy => 1103,
         }
     }
@@ -53,6 +57,8 @@ impl Kind {
                 ("vdd", "ow-new-usb"),
             ],
             Self::FreshApps => &[("vdb", "ow-win-tools")],
+            // Generic EFI never uses a host-provided drive or partition.
+            Self::IntelEfi | Self::IntelConsole => &[],
             Self::Sierra => &[("vdb", "ow-sierra"), ("vdc", "ow-base")],
             Self::SierraConsole => &[("vdd", "ow-sierra"), ("vde", "ow-base")],
             Self::Apps => &[
@@ -68,13 +74,19 @@ impl Kind {
             && !(self == Self::Deploy && cfg!(feature = "software-setup"))
             && matches!(
                 self,
-                Self::Apps | Self::Windows | Self::Deploy | Self::FreshApps
+                Self::Apps
+                    | Self::Windows
+                    | Self::Deploy
+                    | Self::FreshApps
+                    | Self::IntelEfi
+                    | Self::IntelConsole
             )
     }
 
     fn devices(self, boot_disc: bool) -> &'static [(&'static str, &'static str)] {
         match (boot_disc, self) {
             (true, Self::Windows) => &[("loop0", "ow-tiny11")],
+            (true, Self::IntelEfi | Self::IntelConsole) => &[("loop1", "ow-intel")],
             (true, Self::Deploy) => &[
                 ("loop0", "ow-tiny11"),
                 ("vdc", "ow-new-helper"),
@@ -91,7 +103,7 @@ impl Kind {
         let kvm = self.use_kvm(ready);
         let cpu = match self {
             Self::Sierra | Self::SierraConsole => "Penryn",
-            Self::Windows | Self::Deploy => "max",
+            Self::Windows | Self::Deploy | Self::IntelEfi | Self::IntelConsole => "max",
             Self::Apps | Self::FreshApps => "Nehalem",
         };
         let apps = matches!(self, Self::Apps | Self::FreshApps);
@@ -130,7 +142,11 @@ impl Kind {
                 "2"
             },
             "-m",
-            if apps || self == Self::Deploy {
+            if self == Self::Deploy && kvm {
+                // WinPE and the image it is writing both occupy Linux RAM.
+                // Release the smaller setup VM before starting full Windows.
+                "3072"
+            } else if apps || self == Self::Deploy {
                 "4096"
             } else {
                 "2048"
@@ -230,7 +246,7 @@ impl Kind {
             );
             return args;
         }
-        if matches!(self, Self::Windows | Self::Sierra) {
+        if matches!(self, Self::Windows | Self::Sierra | Self::IntelEfi) {
             // Keep QMP alive until the supervisor can distinguish shutdown
             // from a lost control connection. No guest may reboot the preview.
             args.push("-no-shutdown".into());
@@ -401,6 +417,30 @@ fn preview_io(stats: &Value) -> Option<(u64, u64)> {
     drive_io(stats, "test")
 }
 
+// Only a verified optical projection may start a generic EFI guest.
+fn projection_matches(kind: Kind, view: Option<(Profile, bool)>) -> bool {
+    match view {
+        None => !matches!(kind, Kind::Deploy | Kind::IntelEfi | Kind::IntelConsole),
+        Some((Profile::Deploy, _)) => kind == Kind::Deploy,
+        Some((Profile::Installers, generic)) => {
+            kind == Kind::Windows
+                || kind
+                    == if generic {
+                        Kind::IntelEfi
+                    } else {
+                        Kind::Sierra
+                    }
+        }
+        Some((Profile::Recovery, generic)) => {
+            kind == if generic {
+                Kind::IntelConsole
+            } else {
+                Kind::SierraConsole
+            }
+        }
+    }
+}
+
 impl Machine {
     pub fn accelerated(&self) -> bool {
         self.kvm
@@ -411,13 +451,8 @@ impl Machine {
     }
 
     pub fn start_with_media(kind: Kind, views: Option<&super::optical::Views>) -> io::Result<Self> {
-        if let Some(media) = views {
-            match (kind, media.profile) {
-                (Kind::Windows | Kind::Sierra, Profile::Installers)
-                | (Kind::SierraConsole, Profile::Recovery)
-                | (Kind::Deploy, Profile::Deploy) => {}
-                _ => return invalid("DVD projection does not match guest"),
-            }
+        if !projection_matches(kind, views.map(|m| (m.profile, m.generic_efi))) {
+            return invalid("DVD projection does not match guest");
         }
         let uid = kind.uid();
         let kvm = kind.use_kvm(Path::new("/run/guestwiz-kvm.ready").is_file());
@@ -508,7 +543,7 @@ impl Machine {
         let accel = if kvm {
             let support = vm.request(json!({"execute":"query-kvm"}))?;
             if support["enabled"] != true || support["present"] != true {
-                return invalid("Windows KVM acceleration was not confirmed");
+                return invalid("Guest KVM acceleration was not confirmed");
             }
             "kvm"
         } else {
@@ -552,7 +587,10 @@ impl Machine {
                 }
             }
             if reply["event"] == "SHUTDOWN"
-                && matches!(self.kind, Kind::Windows | Kind::Sierra | Kind::Deploy)
+                && matches!(
+                    self.kind,
+                    Kind::Windows | Kind::Sierra | Kind::IntelEfi | Kind::Deploy
+                )
             {
                 let reason = match reply["data"]["reason"].as_str() {
                     Some("guest-reset") => "reset",
@@ -869,6 +907,9 @@ mod tests {
         } else {
             "kvm"
         };
+        let setup_mib = if winpe == "kvm" { "3072" } else { "4096" };
+        assert!(setup.windows(2).any(|p| p == ["-m", setup_mib]));
+        assert!(apps.windows(2).any(|p| p == ["-m", "4096"]));
         for (args, accel) in [(&setup, winpe), (&apps, "kvm")] {
             assert!(args.windows(2).any(|p| p == ["-nic", "none"]));
             assert!(args.windows(2).any(|p| p == ["-accel", accel]));
@@ -951,6 +992,8 @@ mod tests {
         for kind in [
             Kind::Sierra,
             Kind::SierraConsole,
+            Kind::IntelEfi,
+            Kind::IntelConsole,
             Kind::Windows,
             Kind::Deploy,
             Kind::Apps,
@@ -979,11 +1022,13 @@ mod tests {
             (Kind::Windows, vec!["/dev/loop0"]),
             (Kind::Sierra, vec!["/dev/loop1", "/dev/loop2"]),
             (Kind::SierraConsole, vec!["/dev/loop1", "/dev/loop2"]),
+            (Kind::IntelEfi, vec!["/dev/loop1"]),
+            (Kind::IntelConsole, vec!["/dev/loop1"]),
         ] {
             let args = kind.args(true, true, false);
             assert_eq!(
                 args.iter().any(|a| a == "-no-shutdown"),
-                kind != Kind::SierraConsole
+                !matches!(kind, Kind::SierraConsole | Kind::IntelConsole)
             );
             assert!(args.iter().any(|a| a == "-no-reboot"));
             let mut names = Vec::new();
@@ -999,6 +1044,45 @@ mod tests {
                     .iter()
                     .any(|a| a.contains("/dev/sr") || a.contains("/dev/vd"))
             );
+        }
+    }
+
+    #[test]
+    fn generic_efi_requires_a_matching_projection_and_uses_available_kvm() {
+        for (kind, profile) in [
+            (Kind::IntelEfi, Profile::Installers),
+            (Kind::IntelConsole, Profile::Recovery),
+        ] {
+            assert!(!projection_matches(kind, None));
+            for candidate in [Profile::Installers, Profile::Recovery, Profile::Deploy] {
+                assert_eq!(
+                    projection_matches(kind, Some((candidate, true))),
+                    profile == candidate
+                );
+                assert!(!projection_matches(kind, Some((candidate, false))));
+            }
+            assert_eq!(kind.uid(), 1102);
+            for ready in [true, false] {
+                let args = kind.args(ready, true, false);
+                for (name, value) in [
+                    ("-nic", "none"),
+                    ("-display", "none"),
+                    ("-cpu", if ready { "host" } else { "max" }),
+                    ("-accel", if ready { "kvm" } else { "tcg,thread=multi" }),
+                ] {
+                    assert!(args.windows(2).any(|p| p == [name, value]));
+                }
+                assert_eq!(args.iter().filter(|s| s.starts_with("ide-cd,")).count(), 1);
+                assert!(
+                    !args
+                        .iter()
+                        .any(|a| a.contains("ide-hd") || a.contains("virtserialport"))
+                );
+            }
+        }
+        for kind in [Kind::Sierra, Kind::SierraConsole] {
+            assert!(!projection_matches(kind, Some((Profile::Installers, true))));
+            assert!(!projection_matches(kind, Some((Profile::Recovery, true))));
         }
     }
 

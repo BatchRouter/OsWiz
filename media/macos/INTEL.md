@@ -59,6 +59,35 @@ optical volume inside its own ISO. Its guest loader runs under OVMF.
 
 ## How the windows arrive
 
+### Linux-managed optical guests
+
+An AHCI handoff image built with the updated GuestWiz advertises
+`intel_media=efi-dvd-v1`. Build the combined ISO using the native Python
+layout. In this mode one outer VM boots KernelWiz and hands the desktop
+to Linux. The following command uses the selected build's three verified
+digests and the local 1920 × 1080 QEMU window.
+
+```powershell
+python -B media/windows/intel_preview.py --linux-guests --local-display `
+  --iso $output --iso-sha256 $combinedPin --dvd-sha256 $dvdPin --intel-sha256 $efiPin
+```
+
+GuestWiz validates the catalog and installer extents inside Linux before
+launch. Tiny11 receives only its read-only DVD. A generic EFI guest
+receives only the Intel ISO. Each has separate firmware variables, a
+separate Linux account and no network adapter. Both can use KVM. Inspect
+the two `OW_LINUX_GUEST_RUNNING` records to check actual acceleration.
+`OW_LINUX_DUAL_VIDEO` reports connected displays. Inspect both screens
+before reporting a successful operating system boot.
+
+The Sierra recovery profile still uses its pinned second volume and
+the Penryn software CPU. A malformed recovery disc cannot substitute
+an arbitrary partition. A generic EFI disc can also supply the Intel
+display beside a prepared Windows VM when the updated desktop reads
+the disc over AHCI. Only the Windows app VM has a writable overlay.
+
+### Host-managed optical guests
+
 KernelWiz hands off to Linux with ShellWiz. The handoff image uses WHPX
 and the older desktop image uses TCG. The Windows host launches separate
 VMs for Tiny11 and the Intel disc. Tiny11 and generic EFI media use WHPX.

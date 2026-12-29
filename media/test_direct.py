@@ -163,6 +163,15 @@ class HandoffTest(unittest.TestCase):
                 self.binary+b"OW_LINUX_MANAGER_READY OW_LINUX_DVD_READY OW_LINUX_SIERRA_DVD")
             with self.assertRaisesRegex(ValueError, "RAM deployment support"):
                 direct.payload(self.source, self.binary, self.session, linux_guests=folder, linux_ata=folder)
+            manager = (folder / "guestwiz").read_bytes() + b" OW_LINUX_FRESH_READY"
+            for ahci, marker in ((True, False), (False, True), (True, True)):
+                binary = manager + (b" OW_LINUX_GENERIC_EFI" if marker else b"")
+                (folder / "guestwiz").write_bytes(binary)
+                capabilities = {}
+                with patch.object(direct, "module_overlay"):
+                    direct.payload(self.source, self.binary, self.session, linux_guests=folder,
+                                   linux_ata=folder if ahci else None, capabilities=capabilities)
+                self.assertEqual(capabilities, {"intel_media": "efi-dvd-v1"} if ahci and marker else {})
             extra = runtime / "lib" / "unknown.txt"
             extra.write_bytes(b"fixture")
             with self.assertRaisesRegex(ValueError, "Unexpected"):

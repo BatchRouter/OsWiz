@@ -51,6 +51,21 @@ fn ticket(data: &[u8]) -> io::Result<&[u8]> {
 
 pub struct Scratch(File);
 impl Scratch {
+    // Rewritten blocks inflate QEMU's cumulative write counter. Report the
+    // actual tmpfs allocation separately, even across the firmware switch.
+    pub fn report(&self) {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(meta) = self.0.metadata() {
+            let allocated = meta.blocks() / 2048;
+            if let Some(available) = fs::read_to_string("/proc/meminfo")
+                .ok()
+                .and_then(|s| available_mib(&s))
+            {
+                println!("OW_LINUX_RAM_MIB disk={allocated} available={available}");
+            }
+        }
+    }
+
     fn create() -> io::Result<Self> {
         let mut marker = [0; 4096];
         File::open("/dev/vda")?.read_exact(&mut marker)?;
@@ -81,6 +96,15 @@ impl Scratch {
         fchown(&self.0, Some(uid), Some(uid))
     }
 }
+fn available_mib(data: &str) -> Option<u64> {
+    let mut fields = data
+        .lines()
+        .find_map(|s| s.strip_prefix("MemAvailable:"))?
+        .split_whitespace();
+    let kib = fields.next()?.parse::<u64>().ok()?;
+    (fields.next() == Some("kB") && fields.next().is_none()).then_some(kib / 1024)
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         if let Err(e) = fs::remove_file(DISK) {
@@ -261,6 +285,7 @@ pub fn install(panel: &mut UnixStream, display: &mut Display) -> io::Result<Scra
                 capture = now + Duration::from_secs(2);
             }
             if now >= io_at {
+                scratch.report();
                 if let Some((r, w)) = vm.progress()? {
                     println!("OW_LINUX_DEPLOY_IO read={r} written={w}");
                     if steps.count == 3 {
@@ -278,6 +303,7 @@ pub fn install(panel: &mut UnixStream, display: &mut Display) -> io::Result<Scra
     }
     drop(vm);
     scratch.verify()?;
+    scratch.report();
     println!("OW_LINUX_FRESH_GPT");
     Ok(scratch)
 }
@@ -285,6 +311,22 @@ pub fn install(panel: &mut UnixStream, display: &mut Display) -> io::Result<Scra
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_linux_available_memory_in_kib() {
+        assert_eq!(
+            available_mib("MemFree: 77 kB\nMemAvailable:    4097 kB\n"),
+            Some(4)
+        );
+        for line in [
+            "MemFree: 1024 kB",
+            "MemAvailable: 4 MB",
+            "MemAvailable: -7 kB",
+            "MemAvailable: 2048 kB extra",
+            "MemAvailable:",
+        ] {
+            assert_eq!(available_mib(line), None);
+        }
+    }
     #[test]
     fn setupwiz_checkpoints_require_step_three() {
         for (i, (_, label)) in STEPS.iter().enumerate() {

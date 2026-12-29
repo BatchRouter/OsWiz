@@ -9,7 +9,7 @@ KernelWiz Linux guest alongside ShellWiz.
 ## Try a new Windows installation in memory
 
 The experimental **Install Tiny11 in RAM…** action is available on a
-combined Tiny11 and Sierra build in a compatible 1080p kit. Leave
+combined Tiny11 and Intel EFI build in a compatible 1080p kit. Leave
 KernelWiz handoff and QEMU's local display checked. Read the confirmation
 before starting. Allow 19 GiB of available host RAM and commit capacity.
 No prepared or saved VM is needed. The Windows disk selector for Sierra
@@ -22,7 +22,7 @@ The experimental installer can stop before first boot. One test started
 Windows and displayed Notepad, then stopped responding to typing.
 Use **Preview Windows apps** with a prepared disk for the tested typing
 path. Closing QEMU discards the temporary installation and documents.
-The Sierra installer stays on the DVD during this test.
+The Intel EFI installer stays on the DVD during this test.
 
 Kit authors can set `OSWIZ_RAM_INSTALL=1` with `OSWIZ_HANDOFF_PREVIEW=1`,
 `OSWIZ_LINUX_APPS=1` and `OSWIZ_LOCAL_DISPLAY=1` after rebuilding the
@@ -55,15 +55,15 @@ that disk.
 
 ## Reuse a prepared Windows disk after an update
 
-Select the new Sierra build in **Test in VM**. In a local display kit,
-**Windows disk for local Sierra** appears when the library contains a
+Select the new Intel EFI build in **Test in VM**. In a local display kit,
+**Windows disk for Intel EFI preview** appears when the library contains a
 prepared copy with the same Tiny11 DVD and the current tools. The default
 is **This build only**. Select the original build by name and digest,
 then choose **Run prepared Windows apps inside Linux**. Confirm both
 builds in the prompt. No new preview or saved installation is created.
 
 The launcher verifies the original enrollment and file identities under
-the disk lock. The new disc supplies the desktop and recovery data. See
+the disk lock. The new disc supplies the desktop and Intel EFI data. See
 [GuestWiz DVD selection](guestwiz/README.md#read-sierra-from-the-dvd-beside-windows-apps)
 for the alternative with an older disc. Other launch modes ignore the
 disk selector. If the Tiny11 payload or tools changed, prepare a separate
@@ -78,11 +78,12 @@ both discs** for two live panels in SetupWiz. Neither test writes an
 installation disk. The Mac app sharing actions use an independent host.
 
 With an updated [GuestWiz](guestwiz/README.md) kit, choose **Boot both in
-Linux** to let the Linux desktop run both read-only guests. This needs the
-Sierra recovery profile, a handoff image built with GuestWiz, and about
-8 GiB of available RAM. Leave the KernelWiz handoff option enabled.
+Linux** to let the Linux desktop run both read-only guests. This needs
+a handoff image built with GuestWiz and about 8 GiB of available RAM.
+Use a combined DVD with `intel_media=efi-dvd-v1` for generic Intel EFI
+media. Older GuestWiz builds require Sierra recovery. Leave KernelWiz handoff enabled.
 Choose **Stop session** to stop both guests and return to ShellWiz.
-Windows can use [optional KVM acceleration](guestwiz/README.md#accelerate-windows-inside-linux).
+Windows and generic Intel EFI can use [KVM acceleration](guestwiz/README.md#accelerate-windows-inside-linux).
 Sierra uses software CPU emulation. For individual application windows
 choose one of the prepared Windows previews below.
 
@@ -288,6 +289,15 @@ To view applications from a running Mac session alongside this Windows
 preview, choose **Windows in Linux + Mac windows…**. See the [one-use
 connection instructions](guestwiz/README.md#show-selected-mac-windows-beside-windows-apps).
 The Mac feed uses the viewer otherwise reserved for local Sierra.
+
+For a local 1080p session, enable the QEMU window and check that the
+confirmation names QEMU. Older kits offer VMWiz for viewing. To press
+a button in an approved Mac window, follow the [button session guide](macos/transport/BUTTONS.md)
+and select **Request Mac button access** before launching. The picker
+requires separate confirmation for Windows startup and button access.
+If the kit cannot display Mac windows locally, the button request stops.
+To use VMWiz instead, deselect the QEMU window and request access again.
+The ordinary window offer and the library's `--mac` option remain view only.
 On a KVM-enabled build check **Session log** for the selected Windows
 accelerator. If KVM is unavailable, software emulation may take over
 20 minutes. The separate host-managed preview is also available.

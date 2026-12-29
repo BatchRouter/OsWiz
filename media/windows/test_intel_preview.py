@@ -53,6 +53,46 @@ class IntelTests(unittest.TestCase):
             self.assertEqual(options["local_pair"], None if options["boot_disc"] else
                              (cd, "dvd", "mac", "recovery"))
 
+    def test_generic_efi_requires_one_capable_boot_dvd(self):
+        args = SimpleNamespace(desktop_iso=None)
+        cd = Mock(meta=dict(desktop_mode="kernelwiz-handoff-v1", guest_media="ahci-v1",
+                            intel_media="efi-dvd-v1"))
+        with patch.object(lab.setup_host, "wait_shell"), \
+                patch("direct_desktop.process", return_value=nullcontext((self.desktop, None))) as start:
+            for feature in ("guest_media", "intel_media"):
+                with patch.dict(cd.meta, {feature: "unsupported"}), self.assertRaisesRegex(ValueError, "combined"):
+                    lab.linux_preview(args, "qemu", cd, self.root, "dvd", "efi", None)
+            args.desktop_iso = self.path
+            with self.assertRaisesRegex(ValueError, "combined"):
+                lab.linux_preview(args, "qemu", cd, self.root, "dvd", "efi", None)
+            start.assert_not_called()
+            args.desktop_iso = None
+            lab.linux_preview(args, "qemu", cd, self.root, "dvd", "efi", None)
+            self.assertTrue(start.call_args.kwargs["boot_disc"])
+            self.assertIsNone(start.call_args.kwargs["local_pair"])
+
+    def test_generic_efi_apps_check_the_actual_boot_desktop(self):
+        opts = SimpleNamespace(iso=self.path, iso_sha256="b"*64, intel_sha256="e"*64, boot_standalone=True)
+        base = Mock(meta=dict(desktop_mode="kernelwiz-handoff-v1", files={}, guest_media="ahci-v1",
+                              app_media="sierra-dvd-v1", intel_media="efi-dvd-v1"))
+        cd = Mock(meta=dict(desktop_mode="kernelwiz-handoff-v1", files={}, guest_media="ahci-v1"))
+        with patch.object(lab.whpx, "Disc", side_effect=lambda path: nullcontext(cd)), \
+                patch.object(lab, "media", return_value=("efi", "windows")), \
+                patch.object(lab, "recovery_volume", return_value=None) as volume:
+            with lab.recovery_source(base, opts, "d"*64, linux_apps=True) as parts:
+                self.assertEqual(parts, (cd, "efi", None))
+            opts.boot_standalone = False
+            with self.assertRaisesRegex(ValueError, "Generic Intel EFI"), \
+                    lab.recovery_source(base, opts, "d"*64, linux_apps=True):
+                self.fail()
+            cd.meta.update(base.meta)
+            with self.assertRaisesRegex(ValueError, "Sierra"), lab.recovery_source(base, opts, "d"*64):
+                self.fail()
+            volume.side_effect = ValueError("Recovery volume SHA-256 mismatch")
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"), \
+                    lab.recovery_source(base, opts, "d"*64, linux_apps=True):
+                self.fail()
+
     def test_local_display_requires_linux_managed_optical_guests(self):
         flags = ["--iso", "combined.iso", "--iso-sha256", "a"*64, "--intel-sha256", "b"*64,
                  "--dvd-sha256", "c"*64, "--local-display"]

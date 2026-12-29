@@ -387,7 +387,7 @@ def fresh_command(root, key):
     """Build a RAM-only deployment command. Never select an enrolled disk."""
     build = read(root, key)
     if not build.intel:
-        raise ValueError("Select a combined Tiny11 and Sierra build")
+        raise ValueError("Select a combined Tiny11 and Intel EFI build")
     image = preview_source(build)
     advanced = KIT / "Advanced"
     driver = advanced / "Deployment"
@@ -547,7 +547,7 @@ def picker(parent, root, preferred=None, *, standalone=False):
             if local_screen is not None:
                 source_row = ttk.Frame(box)
                 source_row.grid(sticky="ew", pady=(6, 0))
-                ttk.Label(source_row, text="Windows disk for local Sierra").pack(side="left")
+                ttk.Label(source_row, text="Windows disk for Intel EFI preview").pack(side="left")
                 source_box = ttk.Combobox(source_row, state="readonly", width=49)
                 source_box.pack(side="left", padx=(8, 0), fill="x", expand=True)
     if os.environ.get("OSWIZ_FAST_PREVIEW") == "1":
@@ -613,14 +613,14 @@ def picker(parent, root, preferred=None, *, standalone=False):
                 cmd = fresh_command(root, build.iso)
             elif intel:
                 if linux_guests and (handoff is None or not handoff.get() or (gpu and gpu.get())):
-                    raise ValueError("Enable KernelWiz handoff and select a GuestWiz build with Sierra recovery.")
+                    raise ValueError("Enable KernelWiz handoff and select a GuestWiz build with an Intel EFI disc.")
                 cmd = intel_command(root, build.iso, windows=both, linux_guests=linux_guests,
                                     local_display=linux_guests and local_screen is not None and local_screen.get())
                 message = ("Boot the Intel EFI disc and Tiny11 DVD" if both else "Boot the Intel EFI disc")
                 if linux_guests:
-                    message = ("GuestWiz needs a compatible desktop and Sierra recovery. Allow 8 GiB of RAM. "
-                               "Software emulation can take several minutes.\n\n"
-                               "Start Sierra recovery and Tiny11 inside OsWiz Linux")
+                    message = ("Allow 8 GiB of RAM for GuestWiz. Sierra recovery uses software emulation. "
+                               "Other Intel EFI discs need a compatible combined boot DVD.\n\n"
+                               "Start the Intel EFI disc and Tiny11 inside OsWiz Linux")
                 if not messagebox.askyesno("Diskless boot test", message + " in offline test VMs?\n\n"
                         "Only use media you trust. No installation disk or networking is attached. "
                         "The display is read only. EFI startup does not establish macOS compatibility.",
@@ -632,21 +632,28 @@ def picker(parent, root, preferred=None, *, standalone=False):
                 recovery = build.iso if build.intel and not mac else None
                 choice = source_box.current() if source_box is not None and recovery and compatible else 0
                 if not 0 <= choice <= len(compatible):
-                    raise ValueError("Select a prepared Windows disk for the Sierra preview.")
+                    raise ValueError("Select a prepared Windows disk for the Intel EFI preview.")
                 original = compatible[choice - 1] if choice else build
+                local = local_screen is not None and local_screen.get()
+                if local and mac and os.environ.get("OSWIZ_LOCAL_MAC_DISPLAY") != "1":
+                    if request:
+                        raise ValueError("This kit cannot share Mac windows in QEMU's 1080p window. "
+                                         "Deselect the 1080p window to request buttons in VMWiz.")
+                    local = False
                 cmd = preview_command(root, original.iso, handoff=True, preload=True, auto_warm=True,
                                       warm=bool(choice),
                                       linux_apps=True, mac=mac, intel_recovery=recovery,
-                                      local_display=local_screen is not None and local_screen.get() and
-                                      (not mac or os.environ.get("OSWIZ_LOCAL_MAC_DISPLAY") == "1"))
-                mode = ("Include the read-only Sierra console and allow 10 GiB of RAM. " if recovery
+                                      local_display=local)
+                mode = ("Include the read-only Intel EFI console and allow 10 GiB of RAM. " if recovery
                         else "Allow 8 GiB of RAM. ")
                 if choice:
                     mode += (f"Use the read-only Windows disk from {original.label()} with "
-                             f"Sierra from {build.label()}. Both builds use the same Tiny11 DVD. ")
+                             f"Intel EFI from {build.label()}. Both builds use the same Tiny11 DVD. ")
                 if mac:
-                    mode += ("Connect selected windows from a running Mac session. Local Sierra stays off. "
-                             "The Mac controls sharing and keeps its changes. ")
+                    display = "QEMU's 1080p window" if local else "VMWiz"
+                    mode += f"Show selected Mac windows in {display}. The Intel EFI console stays off. "
+                    mode += ("Button access needs separate approval here and on the Mac. "
+                             "Changes on the Mac persist. " if request else "Mac windows are view only. ")
                 if not messagebox.askyesno("Run Windows inside Linux",
                         "Boot the existing offline Tiny11 preview inside OsWiz? " + mode +
                         "Without KVM acceleration startup can take over 20 minutes. Windows signs in automatically as "

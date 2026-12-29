@@ -243,11 +243,11 @@ impl Setup {
                     let message = match disc {
                         Disc::Windows => {
                             self.texture = None;
-                            "Windows stopped. You can keep watching Sierra recovery."
+                            "Windows stopped. You can keep watching the Intel EFI disc."
                         }
                         Disc::Sierra => {
                             self.mac_texture = None;
-                            "Sierra recovery stopped. You can keep watching Windows Setup."
+                            "The Intel EFI preview stopped. You can keep watching Windows Setup."
                         }
                     };
                     self.status = message.into();

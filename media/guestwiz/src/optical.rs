@@ -1,6 +1,7 @@
 //! Read the native builder's small ISO 9660 profile. Never mount either installer.
 //! Trust comes from verifying the whole OsWiz image before boot. The embedded
 //! hashes detect corruption and make sure we project the intended files.
+mod efi;
 use super::invalid;
 use linux_raw_sys::loop_device::{
     LO_FLAGS_AUTOCLEAR, LO_FLAGS_READ_ONLY, LOOP_CONFIGURE, loop_config,
@@ -131,12 +132,12 @@ fn both(field: &[u8]) -> io::Result<u64> {
 struct Layout {
     win: Region,
     mac: Region,
-    base: Region,
+    base: Option<Region>,
     manifest: Value,
 }
 
 // A prepared Windows VM already has its system disk. Its companion needs
-// only the two Sierra projections. The Windows DVD remains inaccessible.
+// only Intel media and the optional Sierra projection. The Windows DVD remains inaccessible.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Profile {
     Installers,
@@ -146,10 +147,12 @@ pub enum Profile {
 
 impl Profile {
     fn regions(self, layout: &Layout) -> impl Iterator<Item = (u32, Region)> {
-        [(0, layout.win), (1, layout.mac), (2, layout.base)]
+        [Some(layout.win), Some(layout.mac), layout.base]
             .into_iter()
+            .enumerate()
             .skip(usize::from(self == Self::Recovery))
             .take(if self == Self::Deploy { 1 } else { 3 })
+            .filter_map(|(i, part)| part.map(|region| (i as u32, region)))
     }
 }
 
@@ -181,21 +184,36 @@ impl Layout {
         }
         for (name, part) in [(WINDOWS, win), (INTEL, mac)] {
             let item = &manifest["files"][name];
-            if !(65536..=32 << 30).contains(&part.len)
+            let minimum = if name == INTEL { 22 * SECTOR } else { 65536 };
+            if !(minimum..=32 << 30).contains(&part.len)
                 || !part.len.is_multiple_of(SECTOR)
                 || item["bytes"] != part.len
-                || !item["sha256"]
-                    .as_str()
-                    .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                || !item["sha256"].as_str().is_some_and(|s| {
+                    s.len() == 64
+                        && s.bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                })
             {
                 return invalid("unexpected installer extent");
             }
         }
-        let mac_root = mac.root(reader, b"OSWIZ_RECOVERY")?;
-        let base = mac.find(&mac_root.sector(reader, 0)?, b"base.gpt", false)?;
-        if base.len != BASE_BYTES || base.start < mac_root.end() {
-            return invalid("expected the partitioned recovery disc");
+        let intel = &manifest["macos"];
+        if intel.as_object().map(|m| m.len()) != Some(3)
+            || intel["bytes"] != mac.len
+            || intel["sha256"] != manifest["files"][INTEL]["sha256"]
+        {
+            return invalid("inconsistent Intel manifest");
         }
+        let base = if efi::probe(mac, reader)? {
+            let mac_root = mac.root(reader, b"OSWIZ_RECOVERY")?;
+            let base = mac.find(&mac_root.sector(reader, 0)?, b"base.gpt", false)?;
+            if base.len != BASE_BYTES || base.start < mac_root.end() {
+                return invalid("expected the partitioned recovery disc");
+            }
+            Some(base)
+        } else {
+            None
+        };
         Ok(Self {
             win,
             mac,
@@ -234,10 +252,12 @@ impl Layout {
                 let bytes = &mut block[..length as usize];
                 reader.read_exact(bytes)?;
                 section.update(&*bytes);
-                let start = pos.max(self.base.start);
-                let stop = (pos + length).min(self.base.end());
-                if start < stop {
-                    recovery.update(&bytes[(start - pos) as usize..(stop - pos) as usize]);
+                if let Some(base) = self.base {
+                    let start = pos.max(base.start);
+                    let stop = (pos + length).min(base.end());
+                    if start < stop {
+                        recovery.update(&bytes[(start - pos) as usize..(stop - pos) as usize]);
+                    }
                 }
                 pos += length;
                 done += length;
@@ -251,7 +271,10 @@ impl Layout {
                 return invalid("installer digest mismatch");
             }
         }
-        if profile != Profile::Deploy && format!("{:x}", recovery.finalize()) != BASE_HASH {
+        if self.base.is_some()
+            && profile != Profile::Deploy
+            && format!("{:x}", recovery.finalize()) != BASE_HASH
+        {
             return invalid("recovery volume digest mismatch");
         }
         Ok(())
@@ -291,6 +314,7 @@ fn capacity(name: &str) -> io::Result<u64> {
 pub struct Views {
     _handles: Vec<File>,
     pub profile: Profile,
+    pub generic_efi: bool,
 }
 
 impl Views {
@@ -335,6 +359,7 @@ impl Views {
                 .map(|(index, part)| attach(index, part))
                 .collect::<io::Result<_>>()?,
             profile,
+            generic_efi: layout.base.is_none(),
         };
         println!("OW_LINUX_DVD_VERIFIED");
         Ok(views)
@@ -379,26 +404,65 @@ mod tests {
         data
     }
 
-    #[test]
-    fn resolves_nested_sectors_without_reading_or_mounting_the_images() {
-        // Allocate only the descriptor and directory prefix of a synthetic DVD.
-        let mut bytes = vec![0; 84 * 2048];
-        let mac_len = BASE_BYTES as u32 + 20 * 2048;
+    fn fixture(recovery: bool, section: bool) -> (Vec<u8>, u32) {
+        // For Sierra, only allocate the prefix preceding the large GPT.
+        let mut bytes = vec![0; 88 * 2048];
+        let mac_len = if recovery {
+            BASE_BYTES as u32 + 24 * 2048
+        } else {
+            24 * 2048
+        };
         let size = 64 * 2048 + mac_len;
-        for (start, length, label) in [(0, size, "OSWIZ"), (64, mac_len, "OSWIZ_RECOVERY")] {
+        for (start, length, label) in [
+            (0, size, "OSWIZ"),
+            (
+                64,
+                mac_len,
+                if recovery { "OSWIZ_RECOVERY" } else { "INTEL" },
+            ),
+        ] {
             let pvd = &mut bytes[(start + 16) * 2048..][..2048];
             pvd[..7].copy_from_slice(b"\x01CD001\x01");
             pvd[40..72].fill(b' ');
             pvd[40..40 + label.len()].copy_from_slice(label.as_bytes());
             number(&mut pvd[80..88], length / 2048);
             pvd[128..132].copy_from_slice(&[0, 8, 8, 0]);
-            pvd[156..190].copy_from_slice(&entry(&[0], 18, 2048, 2));
+            pvd[156..190].copy_from_slice(&entry(&[0], if start == 0 { 18 } else { 19 }, 2048, 2));
         }
+        let mac = &mut bytes[64 * 2048..];
+        let boot = &mut mac[17 * 2048..];
+        boot[..30].copy_from_slice(b"\x00CD001\x01EL TORITO SPECIFICATION");
+        boot[71] = 20;
+        mac[18 * 2048..][..7].copy_from_slice(b"\xffCD001\x01");
+        if recovery {
+            mac[19 * 2048..][..2048].copy_from_slice(&directory(&[entry(
+                b"BASE.GPT;1",
+                24,
+                BASE_BYTES as u32,
+                0,
+            )]));
+        }
+        let cat = &mut mac[20 * 2048..];
+        cat[0] = 1;
+        cat[1] = if section { 0 } else { 0xef };
+        cat[30..32].copy_from_slice(&[0x55, 0xaa]);
+        let sum = u16::from_le_bytes([cat[0], cat[1]]).wrapping_add(0xaa55);
+        cat[28..30].copy_from_slice(&sum.wrapping_neg().to_le_bytes());
+        cat[32] = 0x88;
+        cat[38] = 4;
+        cat[40] = 21;
+        if section {
+            cat[64..68].copy_from_slice(&[0x91, 0xef, 1, 0]);
+            cat[96] = 0x88;
+            cat[102] = 8;
+            cat[104] = 22;
+        }
+        let sha = format!("{:x}", Sha256::digest(mac));
         let manifest = serde_json::json!({
             "format":1, "profile":"ShellWiz", "desktop_mode":"kernelwiz-handoff-v1",
-            "guest_media":"ahci-v1", "windows":{"profile":"tiny11"}, "macos":{"profile":"intel-efi"},
-            "files":{(WINDOWS):{"bytes":65536,"sha256":"0".repeat(64)},
-                     (INTEL):{"bytes":mac_len,"sha256":"1".repeat(64)}}
+            "guest_media":"ahci-v1", "windows":{"profile":"tiny11"}, "macos":{"profile":"intel-efi","bytes":mac_len,"sha256":sha},
+            "files":{(WINDOWS):{"bytes":65536,"sha256":format!("{:x}",Sha256::digest(&bytes[32*2048..64*2048]))},
+                     (INTEL):{"bytes":mac_len,"sha256":sha}}
         }).to_string();
         bytes[21 * 2048..][..manifest.len()].copy_from_slice(manifest.as_bytes());
         for (index, entries) in [
@@ -412,36 +476,110 @@ mod tests {
             ),
             (19, vec![entry(b"SETUP.ISO;1", 32, 65536, 0)]),
             (20, vec![entry(b"INTEL.ISO;1", 64, mac_len, 0)]),
-            (82, vec![entry(b"BASE.GPT;1", 20, BASE_BYTES as u32, 0)]),
         ] {
             bytes[index * 2048..][..2048].copy_from_slice(&directory(&entries));
         }
+        (bytes, size)
+    }
+
+    #[test]
+    fn resolves_nested_sectors_without_reading_or_mounting_the_images() {
+        let (mut bytes, size) = fixture(true, false);
         let read = |bytes: &[u8]| Layout::read(&mut Cursor::new(bytes), u64::from(size));
         let result = read(&bytes).unwrap();
         assert_eq!(
             Profile::Recovery.regions(&result).collect::<Vec<_>>(),
-            [(1, result.mac), (2, result.base)]
+            [(1, result.mac), (2, result.base.unwrap())]
         );
         assert_eq!(Profile::Installers.regions(&result).count(), 3);
         assert_eq!(
             Profile::Deploy.regions(&result).collect::<Vec<_>>(),
             [(0, result.win)]
         );
-        assert_eq!(result.base.start, 84 * SECTOR);
+        assert_eq!(result.base.unwrap().start, 88 * SECTOR);
         assert_eq!(result.win.end(), result.mac.start);
-        assert_eq!(result.base.end(), result.mac.end());
+        assert_eq!(result.base.unwrap().end(), result.mac.end());
         for i in [
             16 * 2048,
             18 * 2048 + 32,
             21 * 2048,
             80 * 2048 + 40,
-            82 * 2048 + 10,
+            83 * 2048 + 10,
         ] {
             bytes[i] ^= 1;
             assert!(read(&bytes).is_err());
             bytes[i] ^= 1;
         }
         number(&mut bytes[19 * 2048 + 2..], 33);
+        assert!(read(&bytes).is_err());
+    }
+
+    #[test]
+    fn generic_efi_profiles_verify_only_their_own_devices() {
+        for section in [false, true] {
+            let (bytes, size) = fixture(false, section);
+            let mut media = Cursor::new(bytes);
+            let layout = Layout::read(&mut media, u64::from(size)).unwrap();
+            assert_eq!(layout.base, None);
+            for (profile, expected) in [
+                (Profile::Installers, vec![(0, layout.win), (1, layout.mac)]),
+                (Profile::Recovery, vec![(1, layout.mac)]),
+                (Profile::Deploy, vec![(0, layout.win)]),
+            ] {
+                assert_eq!(profile.regions(&layout).collect::<Vec<_>>(), expected);
+                layout.verify(&mut media, profile, |_| Ok(())).unwrap();
+                for (id, region) in [(0, layout.win), (1, layout.mac)] {
+                    let i = region.end() as usize - 1;
+                    media.get_mut()[i] ^= 1;
+                    let check = layout.verify(&mut media, profile, |_| Ok(()));
+                    if expected.contains(&(id, region)) {
+                        assert_eq!(check.unwrap_err().to_string(), "installer digest mismatch");
+                    } else {
+                        check.unwrap();
+                    }
+                    media.get_mut()[i] ^= 1;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_efi_catalog_bounds_manifest_and_missing_recovery() {
+        let (mut bytes, size) = fixture(false, true);
+        let read = |data: &[u8]| Layout::read(&mut Cursor::new(data), u64::from(size));
+        let cat = 84 * 2048;
+        for (i, bad) in [
+            (80 * 2048 + 80, 25),
+            (81 * 2048 + 71, 19),
+            (82 * 2048, 2),
+            (cat + 28, 0),
+            (cat + 32, 1),
+            (cat + 64, 0x90),
+            (cat + 65, 0),
+            (cat + 66, 255),
+            (cat + 97, 1),
+            (cat + 102, 0),
+            (cat + 102, 9),
+            (cat + 104, 18),
+            (cat + 104, 19),
+            (cat + 104, 20),
+            (cat + 128, 1),
+        ] {
+            let old = bytes[i];
+            bytes[i] = bad;
+            assert!(read(&bytes).is_err(), "offset {i}");
+            bytes[i] = old;
+        }
+        let label = &mut bytes[80 * 2048 + 40..][..14];
+        label.copy_from_slice(b"OSWIZ_RECOVERY");
+        assert!(read(&bytes).is_err());
+        let (mut bytes, _) = fixture(false, false);
+        let digest = format!("{:x}", Sha256::digest(&bytes[64 * 2048..]));
+        let index = bytes
+            .windows(64)
+            .position(|w| w == digest.as_bytes())
+            .unwrap();
+        bytes[index] = if bytes[index] == b'0' { b'1' } else { b'0' };
         assert!(read(&bytes).is_err());
     }
 
@@ -503,10 +641,10 @@ mod tests {
                 start: 2048,
                 len: 4096,
             },
-            base: Region {
+            base: Some(Region {
                 start: 4096,
                 len: 2048,
-            },
+            }),
             manifest: serde_json::json!({"files":{
                 (WINDOWS):{"sha256":format!("{:x}",Sha256::digest([0;2048]))},
                 (INTEL):{"sha256":format!("{:x}",Sha256::digest([0;4096]))}
@@ -578,10 +716,10 @@ mod tests {
                 start: 2048,
                 len: 4096,
             },
-            base: Region {
+            base: Some(Region {
                 start: 4096,
                 len: 2048,
-            },
+            }),
             manifest: serde_json::json!({"files":{
                 (WINDOWS):{"sha256":"unused"},
                 (INTEL):{"sha256":format!("{:x}",Sha256::digest([0;4096]))}

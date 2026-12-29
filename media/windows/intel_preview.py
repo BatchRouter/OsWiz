@@ -71,7 +71,7 @@ def recovery_volume(cd, intel):
 
 
 @contextmanager
-def recovery_source(base, recovery, dvd_sha256):
+def recovery_source(base, recovery, dvd_sha256, *, linux_apps=False):
     """Keep the combined CD open for the entire desktop and optical guest session."""
     pins = SimpleNamespace(iso_sha256=recovery.iso_sha256, intel_sha256=recovery.intel_sha256,
                            dvd_sha256=dvd_sha256)
@@ -85,7 +85,10 @@ def recovery_source(base, recovery, dvd_sha256):
             raise ValueError("Recovery build must contain the same pinned handoff desktop")
         volume = recovery_volume(cd, intel)
         if volume is None:
-            raise ValueError("Expected the verified Sierra recovery volume")
+            if not linux_apps:
+                raise ValueError("Expected the verified Sierra recovery volume")
+            import direct_desktop
+            direct_desktop.recovery_disc(base if separate else cd, (cd, intel, volume))
         yield cd, intel, volume
         cd.unchanged()
 
@@ -300,8 +303,11 @@ def show_both(qemu, cd, folder, flash, region, desktop, intel, *, recovery=None,
 def linux_preview(args, qemu, cd, folder, windows, intel, recovery):
     """The host starts one machine and connects only to its ShellWiz display."""
     import direct_desktop
-    if recovery is None or cd.meta.get("desktop_mode") != "kernelwiz-handoff-v1":
-        raise ValueError("GuestWiz requires the verified Sierra recovery and Tiny11 handoff profile")
+    if cd.meta.get("desktop_mode") != "kernelwiz-handoff-v1":
+        raise ValueError("GuestWiz requires the Intel EFI and Tiny11 handoff profile")
+    if recovery is None and (args.desktop_iso or cd.meta.get("guest_media") != "ahci-v1"
+                             or cd.meta.get("intel_media") != "efi-dvd-v1"):
+        raise ValueError("Generic Intel EFI requires a compatible combined boot DVD")
     with (whpx.Disc(args.desktop_iso) if args.desktop_iso else nullcontext(cd)) as boot:
         if boot is not cd:
             layout(boot.meta, True)
@@ -309,8 +315,7 @@ def linux_preview(args, qemu, cd, folder, windows, intel, recovery):
             if any(boot.meta["files"][key] != cd.meta["files"][key]
                    for key in ("boot/kernel.bin", "boot/grub/grub.cfg")):
                 raise ValueError("The boot CD must use the same KernelWiz and GRUB configuration")
-        print("GuestWiz runs both read-only previews inside Linux. Sierra uses software emulation.",
-              flush=True)
+        print("GuestWiz runs both read-only previews inside Linux.", flush=True)
         discover = boot is cd and boot.meta.get("guest_media") == "ahci-v1"
         if discover:
             print("OsWiz will read both installers from the boot DVD.", flush=True)

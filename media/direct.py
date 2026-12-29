@@ -119,6 +119,7 @@ def linux_overlay(archive, folder, *, boot_disc=False, bios=None):
         raise ValueError("Rebuild GuestWiz with Sierra DVD support before adding AHCI")
     if boot_disc and b"OW_LINUX_FRESH_READY" not in data:
         raise ValueError("Rebuild GuestWiz with RAM deployment support before adding AHCI")
+    generic_efi = boot_disc and b"OW_LINUX_GENERIC_EFI" in data
     if bios is not None:
         if b"OW_LINUX_SETUP_BIOS" not in data:
             raise ValueError("Rebuild GuestWiz with SeaBIOS setup support")
@@ -153,10 +154,11 @@ def linux_overlay(archive, folder, *, boot_disc=False, bios=None):
         archive.add("opt/guestwiz/" + name, data, mode=stat.S_IFREG | mode)
     if required:
         raise ValueError("Incomplete QEMU runtime")
+    return generic_efi
 
 
 def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linux_kvm=None, linux_ata=None,
-            linux_display=None, linux_setup_bios=None):
+            linux_display=None, linux_setup_bios=None, capabilities=None):
     if linux_setup_bios is not None and not all((app_overlay, linux_display, linux_guests, linux_ata, linux_kvm)):
         raise ValueError("The setup BIOS requires the Windows app, local display, GuestWiz, AHCI and KVM overlays")
     if linux_ata is not None and linux_guests is None:
@@ -187,11 +189,14 @@ def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linu
         for path, data, mode in application_files(app_overlay):
             overlay.add(path, data, mode=mode)
     if linux_guests is not None:
-        linux_overlay(overlay, linux_guests, boot_disc=linux_ata is not None, bios=linux_setup_bios)
+        generic_efi = linux_overlay(overlay, linux_guests, boot_disc=linux_ata is not None,
+                                    bios=linux_setup_bios)
         if linux_kvm is not None:
             kvm_overlay(overlay, linux_kvm, source[16:16+n])
         if linux_ata is not None:
             module_overlay(overlay, linux_ata, source[16:16+n], "ata", ATA_MODULES, "two AHCI")
+            if generic_efi and capabilities is not None:
+                capabilities["intel_media"] = "efi-dvd-v1"
     overlay.add("TRAILER!!!", mode=0)
     extra = target.getvalue()
     if app_overlay is not None or linux_guests is not None or linux_display is not None:
@@ -214,12 +219,13 @@ def assemble(base, digest, kernel, ports, target, *, app_overlay=None, linux_gue
         meta = original.meta
         if meta["profile"] != "ShellWiz" or original.verify_image() != digest or set(meta["files"]) != {KERNEL, GUEST, CONFIG} or any(
                 meta.get(k) is not None for k in ("windows", "macos", "desktop_mode", "guest_media", "app_media",
-                                                  "fresh_media")):
+                                                  "fresh_media", "intel_media")):
             raise ValueError("Use a pinned standalone ShellWiz ISO without guest media")
         script = (ROOT / "media/desktop/session").read_bytes().replace(b"\r\n", b"\n")
         guest = payload(original.read(original.section(GUEST)[0], 320 << 20), ports, script,
                         app_overlay=app_overlay, linux_guests=linux_guests, linux_kvm=linux_kvm,
-                        linux_ata=linux_ata, linux_display=linux_display, linux_setup_bios=linux_setup_bios)
+                        linux_ata=linux_ata, linux_display=linux_display, linux_setup_bios=linux_setup_bios,
+                        capabilities=meta)
         meta["desktop_mode"] = MODE
         if linux_ata is not None:
             meta["guest_media"] = "ahci-v1"

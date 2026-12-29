@@ -298,7 +298,7 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::R
     fs::remove_file("/run/wiz/surfaces.sock")?;
     let mut display = super::deploy::Display::default();
     // Keep the new disk alive until the apps VM has fully stopped.
-    let _scratch = if fresh {
+    let scratch = if fresh {
         match super::deploy::install(panel, &mut display) {
             Ok(disk) => Some(disk),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok(()),
@@ -417,6 +417,13 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::R
             health_at = Instant::now() + Duration::from_secs(3);
         }
         if !linked && !stopping && last.elapsed() > Duration::from_secs(30) {
+            if let Some(disk) = &scratch {
+                disk.report();
+            } else {
+                // The QMP process can stay responsive after KVM has stopped.
+                // Check it alongside the prepared disk's startup counters.
+                vm.check_execution()?;
+            }
             if let Some((read, written)) = vm.progress()? {
                 println!("OW_LINUX_APP_IO read={read} written={written}");
                 let message = format!(

@@ -13,7 +13,9 @@ a single outer VM on the Windows host.
 This experimental profile requires the local VGA, AHCI, KVM and Windows
 app overlays. See the [VM picker](../VM-LIBRARY.md#try-a-new-windows-installation-in-memory)
 or run `python -B media/windows/fresh_apps.py --help` in the kit. Use
-only trusted English Tiny11 index 1 and Intel Sierra recovery media.
+only trusted English Tiny11 index 1 and a validated Intel EFI disc.
+Use Sierra recovery with older desktops. The Intel slot is not booted
+during Windows deployment.
 Keep the private DVD and the signed driver files out of source control.
 This option deploys into a temporary VM with automatic Windows Audit Mode
 sign-in. It never writes an installation to the laptop.
@@ -36,7 +38,7 @@ GuestWiz verifies the Tiny11 extent on the selected DVD and exposes
 only that extent through loop0. It exclusively creates a sparse 64 GiB
 file in a dedicated 11 GiB tmpfs. The guest sees its full logical size.
 If allocated blocks exceed the memory limit, setup can fail. The single-vCPU
-KVM deployment guest uses 4 GiB, the Tiny11 and helper DVDs, the answer
+KVM deployment guest uses 3 GiB, the Tiny11 and helper DVDs, the answer
 USB and one new disk. WinPE checks the marker again before partitioning.
 GuestWiz accepts only the eight ordered acknowledgements from the
 deployment port, normal QEMU exit and a GPT header. The app guest then
@@ -45,6 +47,13 @@ USB and deployment port are absent. WinPE runs as UID 1103. Only after
 the helper finishes, the VM exits and the GPT check passes does the new
 disk change ownership to the app VM's UID 1101. Closing the window
 releases the RAM disk.
+
+The KVM setup VM releases its memory before the 4 GiB app VM starts.
+The software setup diagnostic keeps its 4 GiB allocation. At each disk
+sample and after Windows Setup exits, `OW_LINUX_RAM_MIB` reports the
+allocated tmpfs disk blocks and the Linux guest's available memory.
+The host has its own separate memory budget. The cumulative writes in
+`OW_LINUX_DEPLOY_IO` include blocks that have since been replaced.
 
 Rebuild GuestWiz and add `--linux-setup-bios /path/to/bios-256k.bin`
 to the desktop build with `--app-overlay`, `--linux-display`,
@@ -104,9 +113,16 @@ started. This run cannot validate the new provider at first sign-in.
 Keep the original tools CD with each prepared disk. Use a fresh
 temporary deployment to test a different provider.
 
+A diagnostic with 13312 MiB for Linux and 3072 MiB for WinPE reached
+step 3. Windows had issued 3769961472 bytes of writes and the disk
+occupied 2173 MiB. The host reserve tripped while other tests were
+starting, before the next checkpoint. This does not establish a lower
+minimum for the launcher or a successful deployment with 3 GiB.
+
 During deployment and the first Windows startup on that RAM disk, GuestWiz polls
 [`query-status`](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html#command-QMP-query-status)
-every three seconds while the control channel responds. A stopped CPU
+every three seconds while the control channel responds. Prepared disk
+previews check CPU execution with each 30-second startup sample. A stopped CPU
 can leave a responsive monitor and a static frame. Check for
 `OW_LINUX_EXECUTION_STOPPED`, then `OW_LINUX_RAM_RELEASED` on a RAM
 installation. The panel reports the failure and ShellWiz remains usable.
@@ -139,7 +155,8 @@ Regular optical previews never enter this path.
 
 ## Watch both installers
 
-Choose **Boot both in Linux** on a Sierra build in the VM picker.
+Choose **Boot both in Linux** on a combined Tiny11 and Intel EFI build.
+Generic EFI media requires a [compatible combined DVD](../macos/INTEL.md#linux-managed-optical-guests).
 KernelWiz hands control to Linux. ShellWiz opens SetupWiz, which requests
 one diskless preview. GuestWiz starts two local QEMU processes, sends
 their displays to SetupWiz, and owns both child lifetimes. Choose
@@ -148,12 +165,12 @@ their displays to SetupWiz, and owns both child lifetimes. Choose
 ### What crosses the VM boundary in the optical test
 
 The Windows launcher validates the combined image and its payloads,
-including the nested recovery volume. It starts one WHPX q35 machine
+including the nested recovery volume when present. It starts one WHPX q35 machine
 with six vCPUs and 7680 MiB of RAM. Only the display port and serial
 log connect to the host for the preview. The current launcher automatically
 uses the [boot DVD](#read-the-installers-from-the-boot-dvd) for combined
 images built with optical discovery. Older images and tests using a
-separate desktop CD still use these three read-only virtio views.
+separate desktop CD still use these three read-only virtio views for Sierra.
 
 | Device | Serial | Content | Guest user |
 | --- | --- | --- | --- |
@@ -215,14 +232,14 @@ The previews fit inside SetupWiz.
 After SetupWiz requests a preview, GuestWiz opens only the private,
 read-only `/dev/sr0`. It reads the native builder's single-sector ISO 9660
 directories and supports contiguous level 3 files. It checks lengths,
-bounds and overlap, hashes both installers, and checks the partitioned
-Sierra volume in the same pass. No filesystem is mounted. SetupWiz reports
+bounds and overlap, validates the EFI catalog, hashes both installers,
+and checks any partitioned Sierra volume in the same pass. No filesystem is mounted. SetupWiz reports
 verification progress. The virtual DVD must remain connected throughout.
 
 Expect `OW_LINUX_DVD_READY`, `OW_LINUX_DVD_FOUND` and
-`OW_LINUX_DVD_VERIFIED` before either guest runs. The last marker requires
-three size-limited, read-only loop devices. Windows gets loop0. Sierra
-gets loop1 and loop2. The parent holds the handles and the kernel detaches
+`OW_LINUX_DVD_VERIFIED` before either guest runs. Windows gets loop0.
+Generic EFI gets only loop1. Sierra gets loop1 and loop2. All projections
+are size-limited and read-only. The parent holds the handles and the kernel detaches
 each mapping on last close. Check both screens and the shutdown records
 as in [the optical test](#run-the-optical-test). A failed check ends the
 test without retrying a different media source.

@@ -71,6 +71,23 @@ class RefreshTests(unittest.TestCase):
             disc.assert_not_called()
             self.assertEqual(path.read_bytes(), b"keep")
 
+    def test_only_the_replacement_desktop_can_advertise_dvd_capabilities(self):
+        source = SimpleNamespace(meta={**self.combined, "app_media": "legacy", "fresh_media": "old"},
+                                 path=self.root / "source.iso", unchanged=lambda: None)
+        base = SimpleNamespace(meta={**self.basic, "desktop_mode": "kernelwiz-handoff-v1",
+                                     "guest_media": "ahci-v1", "intel_media": "efi-dvd-v1"},
+                               section=lambda _: (Extent(0, 100), "a" * 64),
+                               verify=lambda _, out: out.write(b"test"), unchanged=lambda: None)
+        with patch("refresh.settings"), patch("refresh.base_probe", return_value=False), \
+                patch("refresh.subprocess.run"):
+            result = refresh.compose(source, base, self.root, self.root / "new.iso")
+        for field in ("intel_media", "guest_media", "desktop_mode"):
+            self.assertEqual(result[field], base.meta[field])
+        self.assertNotIn("app_media", result)
+        self.assertNotIn("fresh_media", result)
+        self.assertEqual(source.meta["fresh_media"], "old")
+        self.assertNotIn("intel_media", source.meta)
+
     def test_tiny11_replacement_preserves_apple_and_removes_old_usb(self):
         meta = self.combined
         meta["macos"] = {"status": "candidate"}

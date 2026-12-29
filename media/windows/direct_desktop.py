@@ -57,7 +57,7 @@ def optical_views(cd, regions, *, beside_apps=False):
         if (windows.start + windows.length > intel.start
                 and intel.start + intel.length > windows.start):
             raise ValueError("Invalid Linux optical layout")
-    if (recovery.start < intel.start + 16 * 2048
+    if (recovery is None or recovery.start < intel.start + 16 * 2048
             or recovery.start + recovery.length > intel.start + intel.length):
         raise ValueError("Invalid Linux optical layout")
     args = []
@@ -116,9 +116,15 @@ def fresh_views(cd, source, folder, tools):
 
 def recovery_disc(cd, local_sierra):
     """Use a verified combined DVD only when the boot desktop can read it."""
-    if local_sierra is None or cd.meta.get("app_media") != "sierra-dvd-v1":
+    if local_sierra is None:
         return None
-    source, _, _ = local_sierra
+    source, _, volume = local_sierra
+    if volume is None and (cd.meta.get("intel_media") != "efi-dvd-v1"
+                           or cd.meta.get("app_media") != "sierra-dvd-v1"
+                           or source.meta.get("guest_media") != "ahci-v1"):
+        raise ValueError("Generic Intel EFI requires a compatible GuestWiz desktop and AHCI DVD")
+    if cd.meta.get("app_media") != "sierra-dvd-v1":
+        return None
     if cd.meta.get("guest_media") != "ahci-v1":
         raise ValueError("Sierra DVD support requires the AHCI desktop")
     if source.meta.get("guest_media") != "ahci-v1":
@@ -251,7 +257,8 @@ def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_
                          local_display=local_display, fresh=fresh)
     dvd = recovery_disc(cd, local_sierra)
     if dvd is not None:
-        print("GuestWiz will read Sierra from the " +
+        title = "Intel EFI media" if local_sierra[2] is None else "Sierra"
+        print(f"GuestWiz will read {title} from the " +
               ("boot DVD." if dvd == 0 else "second read-only DVD."), flush=True)
     if local_display:
         print("Using QEMU's local display. Click for input. Ctrl+Alt+G releases the mouse.", flush=True)
@@ -282,9 +289,9 @@ def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_
             if fresh is not None and "OW_LINUX_FRESH_READY" not in desktop.transcript().splitlines():
                 raise RuntimeError("The handoff CD has no active Linux RAM installer")
             if local_sierra is not None and "OW_LINUX_SIERRA_READY" not in desktop.transcript().splitlines():
-                raise RuntimeError("The handoff CD has no active Linux Sierra console")
+                raise RuntimeError("The handoff CD has no active Linux Intel EFI console")
             if dvd is not None and f"OW_LINUX_SIERRA_DVD sr{dvd}" not in desktop.transcript().splitlines():
-                raise RuntimeError("GuestWiz did not select the expected Sierra DVD")
+                raise RuntimeError("GuestWiz did not select the expected Intel EFI DVD")
             if local_apps is not None and mac_apps and "OW_LINUX_MAC_LINK" not in desktop.transcript().splitlines():
                 raise RuntimeError("The handoff CD does not support Mac windows alongside Linux-managed Windows")
             if boot_disc and "OW_LINUX_DVD_READY" not in desktop.transcript().splitlines():

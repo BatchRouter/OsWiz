@@ -223,8 +223,23 @@ class HandoffTest(unittest.TestCase):
                 self.assertTrue(all("offset" not in n and n["read-only"] and n["file"]["read-only"]
                                     for n in nodes))
                 self.assertNotIn("macos.sock", " ".join(cmd))
+        with self.assertRaisesRegex(ValueError, "Generic Intel EFI"):
+            direct.recovery_disc(self.cd, (previous, Mock(), None))
+        self.cd.meta["intel_media"] = "efi-dvd-v1"
+        for index, source in enumerate((self.cd, previous)):
+            cmd, ports = direct.command("qemu", self.cd, local_apps=local,
+                                        local_sierra=(source, Mock(), None))
+            self.assertEqual(ports, ["display"])
+            drives = [cmd[i+1] for i, label in enumerate(cmd) if label == "-drive"]
+            self.assertEqual(len(drives), 1+index)
+            self.assertTrue(all("readonly=on" in d for d in drives))
+            nodes = [json.loads(cmd[i+1]) for i, label in enumerate(cmd) if label == "-blockdev"]
+            self.assertEqual([n["node-name"] for n in nodes],
+                             ["ow-win-preview", "ow-win-tools", f"ow-vars-dvd{index}"])
         previous.meta.clear()
-        self.assertIsNone(direct.recovery_disc(self.cd, (previous, None, None)))
+        with self.assertRaisesRegex(ValueError, "Generic Intel EFI"):
+            direct.recovery_disc(self.cd, (previous, Mock(), None))
+        self.assertIsNone(direct.recovery_disc(self.cd, (previous, Mock(), Mock())))
         self.assertIsNone(direct.recovery_disc(self.cd, None))
         self.cd.meta.pop("guest_media")
         with self.assertRaisesRegex(ValueError, "AHCI"):

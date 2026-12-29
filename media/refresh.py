@@ -99,6 +99,12 @@ def compose(source, base, folder, product, tiny11=None):
     layout(base.meta, True)
     settings(source)
     meta = copy.deepcopy(source.meta)
+    # Capabilities belong to the replacement desktop. Do not retain flags
+    # from a newer source when installing an older desktop or vice versa.
+    for key in ("desktop_mode", "guest_media", "app_media", "fresh_media", "intel_media"):
+        meta.pop(key, None)
+        if key in base.meta:
+            meta[key] = copy.deepcopy(base.meta[key])
     cmd = ["xorriso", "-no_rc", "-abort_on", "FAILURE", "-return_with", "FAILURE", "32",
            "-indev", "stdio:" + str(source.path), "-outdev", "stdio:" + str(product), "-overwrite", "on",
            "-compliance", "iso_9660_level=3", "-stdio_sync", "end"]

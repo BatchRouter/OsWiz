@@ -125,11 +125,16 @@ fn stopped(panel: &mut impl Write, kind: Kind) -> io::Result<()> {
     let (name, message) = match kind {
         Kind::Windows => (
             "windows",
-            "The Windows preview stopped. The Sierra preview is separate.",
+            "The Windows preview stopped. The Intel EFI preview is separate.",
         ),
         Kind::Sierra => (
             "sierra",
             "The Sierra preview stopped. The Windows preview is separate.",
+        ),
+        // The wire identifier predates support for arbitrary EFI media.
+        Kind::IntelEfi => (
+            "sierra",
+            "The Intel EFI preview stopped. The Windows preview is separate.",
         ),
         _ => return invalid("unexpected optical guest"),
     };
@@ -170,8 +175,15 @@ fn preview(panel: &mut UnixStream, boot_disc: bool) -> io::Result<()> {
         machine::check_discs(&[Kind::Windows, Kind::Sierra])?;
         None
     };
-    stage(panel, 2, "Starting Sierra recovery inside OsWiz")?;
-    let mut mac = Some(Machine::start_with_media(Kind::Sierra, views.as_ref())?);
+    let intel = if views.as_ref().is_some_and(|v| v.generic_efi) {
+        println!("OW_LINUX_GENERIC_EFI installers");
+        stage(panel, 2, "Starting the Intel EFI disc inside OsWiz")?;
+        Kind::IntelEfi
+    } else {
+        stage(panel, 2, "Starting Sierra recovery inside OsWiz")?;
+        Kind::Sierra
+    };
+    let mut mac = Some(Machine::start_with_media(intel, views.as_ref())?);
     stage(panel, 3, "Starting Tiny11 inside OsWiz")?;
     let mut windows = Some(Machine::start_with_media(Kind::Windows, views.as_ref())?);
     let accelerated = windows.as_ref().is_some_and(Machine::accelerated);
@@ -206,7 +218,9 @@ fn preview(panel: &mut UnixStream, boot_disc: bool) -> io::Result<()> {
             stage(
                 panel,
                 4,
-                if accelerated {
+                if accelerated && mac.as_ref().is_some_and(Machine::accelerated) {
+                    "Both displays connected. Windows and Intel EFI use KVM inside Linux."
+                } else if accelerated && intel == Kind::Sierra {
                     "Both displays connected. Windows uses KVM. Sierra uses software emulation."
                 } else {
                     "Both displays connected. Linux manages both guests in this read-only test."
@@ -222,7 +236,7 @@ fn preview(panel: &mut UnixStream, boot_disc: bool) -> io::Result<()> {
                 key_at = now + Duration::from_secs(1);
             }
             preview_tick(panel, &mut windows, &mut win_view, Kind::Windows, key)?;
-            preview_tick(panel, &mut mac, &mut mac_view, Kind::Sierra, false)?;
+            preview_tick(panel, &mut mac, &mut mac_view, intel, false)?;
             if windows.is_none() && mac.is_none() {
                 stage(
                     panel,
@@ -316,7 +330,13 @@ fn recovery_console(dvd: bool) -> io::Result<()> {
     } else {
         None
     };
-    let mut vm = Machine::start_with_media(Kind::SierraConsole, media.as_ref())?;
+    let kind = if media.as_ref().is_some_and(|v| v.generic_efi) {
+        println!("OW_LINUX_GENERIC_EFI console");
+        Kind::IntelConsole
+    } else {
+        Kind::SierraConsole
+    };
+    let mut vm = Machine::start_with_media(kind, media.as_ref())?;
     let mut output = frame::Console::default();
     while vm.alive()? {
         if let Some(frame) = vm.capture_raw()? {
@@ -437,7 +457,11 @@ mod tests {
     }
     #[test]
     fn guest_exit_is_a_bounded_stage_notice_not_a_session_end() {
-        for (kind, name) in [(Kind::Windows, "windows"), (Kind::Sierra, "sierra")] {
+        for (kind, name) in [
+            (Kind::Windows, "windows"),
+            (Kind::Sierra, "sierra"),
+            (Kind::IntelEfi, "sierra"),
+        ] {
             let mut buf = Vec::new();
             stopped(&mut buf, kind).unwrap();
             assert_eq!(buf[0], b'S');

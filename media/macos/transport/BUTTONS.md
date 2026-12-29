@@ -68,7 +68,16 @@ python3 -IB media/macos/transport/offer_buttons.py host "$vm"
    there. Choose **Windows + Mac apps**, or enable **Show approved Mac
    windows** before **Test installed apps**. Only use the saved-disk option
    when writing to that Windows installation is intended.
-3. Review the warning, enter the verified SSH alias and paste the one-use
+
+   For [Windows managed by Linux](../../VM-LIBRARY.md#experimental-windows-apps-managed-by-linux),
+   select a build with a prepared Windows preview. Use a matching kit with
+   [local Mac display support](../../guestwiz/README.md#open-windows-apps-in-qemus-own-window).
+   Enable KernelWiz handoff and QEMU's 1080p window. With **Request Mac
+   button access** checked, choose **Windows in Linux + Mac windows…**.
+   Confirm that the Windows preview prompt names QEMU and mentions button
+   access before approving startup. Local Sierra stays off.
+
+3. Review the separate button warning, enter the verified SSH alias and paste the one-use
    button ID. The checkbox resets after use. Declining cancels the connection.
    An ordinary viewer or restore offer cannot authorize buttons.
 4. Wait for the terminal to report both the button connection and the
@@ -107,6 +116,11 @@ Windows guest used WHPX. Moving the Notepad header and typing into the
 editor worked. Notepad accepted more text after the Mac stream closed.
 Windows shut down from the ShellWiz panel with exit code zero. The disk
 and firmware files retained their original sizes and modification times.
+
+A synthetic picker test checks both PC confirmations, cancellation, and
+the local 1080p launch arguments. It sends a test offer through a private
+pipe and substitutes a mock process for the launcher. This test does not
+exercise a live Mac or deliver a press inside the local VM.
 
 The bridge tests cover malformed data, replay, limits, stalled or disconnected
 endpoints and default view-only behavior. Run the POSIX helper round trip

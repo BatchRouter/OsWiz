@@ -50,7 +50,7 @@ def verify_source(cd, args):
     region, answer, opts = cd.windows(args.dvd_sha256)
     if (answer or cd.meta.get("macos", {}).get("profile") != "intel-efi"
             or cd.meta.get("desktop_mode") != "kernelwiz-handoff-v1"):
-        raise ValueError("Use the combined Tiny11 and Sierra handoff DVD without extra answer files")
+        raise ValueError("Use the combined Tiny11 and Intel EFI handoff DVD without extra answer files")
     deploy_new.verify_profile(opts)
     optical.inventory(cd.stream, region, require_bios=True)
 

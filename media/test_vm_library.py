@@ -121,7 +121,7 @@ class LibraryTests(unittest.TestCase):
 
     def test_no_intel_disc_no_test(self):
         self.register()
-        with self.assertRaisesRegex(ValueError, "Sierra"):
+        with self.assertRaisesRegex(ValueError, "Intel EFI"):
             lib.fresh_command(self.root, self.key)
         with self.assertRaisesRegex(ValueError, "Intel EFI"):
             lib.intel_command(self.root, self.key)
@@ -595,6 +595,85 @@ class LibraryTests(unittest.TestCase):
             for flag in ("--recovery-iso", "--intel-sha256", "--prepare", "--mac-buttons"):
                 self.assertNotIn(flag, cmd)
             launch.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt" and sys.version_info < (3, 12), "Windows button pipes need Python 3.12")
+    def test_local_mac_buttons_require_both_pc_prompts_and_private_offer(self):
+        from macos.transport import control, receive
+
+        build = self.register()
+        state = lib.preview_state(self.root, build, "d"*64)
+        lib.setup_state._mkdir(state)
+        lib.setup_state._write(state / "state.json", b"fixture")
+        tk = Mock()
+        tk.ttk.Combobox.return_value.current.return_value = 0
+
+        def variable(*, master, value):
+            var = Mock(get=Mock(return_value=value))
+            var.set.side_effect = lambda value: setattr(var.get, "return_value", value)
+            return var
+
+        tk.BooleanVar.side_effect = variable
+        with patch.dict(sys.modules, tkinter=tk), patch.object(lib.subprocess, "Popen") as launch, \
+                patch.object(receive, "start_viewer", return_value=None) as passive, \
+                patch.dict(os.environ, OSWIZ_HANDOFF_PREVIEW="1", OSWIZ_LINUX_APPS="1",
+                           OSWIZ_HANDOFF_SHA256="4"*64, OSWIZ_LOCAL_DISPLAY="1", OSWIZ_LOCAL_MAC_DISPLAY="1"):
+            lib.picker(Mock(), self.root)
+            action = next(b.kwargs["command"] for b in tk.ttk.Button.call_args_list
+                          if b.kwargs.get("text") == "Windows in Linux + Mac windows…")
+            buttons = next(c.kwargs["variable"] for c in tk.ttk.Checkbutton.call_args_list
+                           if "Request Mac button access" in c.kwargs["text"])
+            self.assertFalse(buttons.get())
+            buttons.set(True)
+            with patch.dict(os.environ, OSWIZ_LOCAL_MAC_DISPLAY="0"):
+                action()
+            self.assertFalse(buttons.get())
+            tk.messagebox.showerror.assert_called_once()
+            tk.messagebox.askyesno.assert_not_called()
+
+            for answers in ([False], [True, False]):
+                buttons.set(True)
+                tk.messagebox.askyesno.side_effect = answers
+                action()
+                self.assertFalse(buttons.get())
+                self.assertEqual(tk.messagebox.askyesno.call_args.kwargs["default"], "no")
+            tk.simpledialog.askstring.assert_not_called()
+            launch.assert_not_called()
+            passive.assert_not_called()
+
+            # A cancelled button request cannot carry over to an ordinary offer.
+            tk.messagebox.askyesno.side_effect = [True]
+            tk.simpledialog.askstring.side_effect = ["mac-lab", "1"*32]
+            action()
+            passive.assert_called_once()
+            self.assertIn("view only", tk.messagebox.askyesno.call_args.args[1])
+            launch.assert_not_called()
+
+            # A bad button offer must not retry using the ordinary viewer.
+            buttons.set(True)
+            tk.messagebox.askyesno.side_effect = [True, True]
+            tk.simpledialog.askstring.side_effect = ["mac-lab", "invalid"]
+            action()
+            self.assertFalse(buttons.get())
+            launch.assert_not_called()
+            passive.assert_called_once()
+
+            buttons.set(True)
+            tk.messagebox.askyesno.side_effect = [True, True]
+            tk.simpledialog.askstring.side_effect = ["mac-lab", "2"*32]
+            read, write = os.pipe()
+            with os.fdopen(read, "rb") as source, os.fdopen(write, "wb") as target:
+                launch.return_value.stdin = target
+                action()
+                self.assertFalse(buttons.get())
+                launch.assert_called_once()
+                self.assertTrue(target.closed)
+                self.assertEqual(control.read_request(source), (control.command("mac-lab"), "2"*32))
+            self.assertIn("1080p", tk.messagebox.askyesno.call_args_list[-2].args[1])
+            self.assertIn("Mac must also approve", tk.messagebox.askyesno.call_args.args[1])
+            expected = lib.preview_command(self.root, build.iso, handoff=True, preload=True,
+                                           linux_apps=True, mac=True, local_display=True)
+            launch.assert_called_once_with([*expected, "--mac-buttons"], stdin=lib.subprocess.PIPE)
+            passive.assert_called_once()
 
     def test_linux_guest_picker_confirms_without_creating_a_disk(self):
         lib.library(self.root, create=True)

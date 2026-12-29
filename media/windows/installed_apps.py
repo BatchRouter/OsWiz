@@ -404,7 +404,8 @@ def run(args, *, preview=False, button_link=None, demand=None, recovery=None):
                 boot_cd, sierra = cd, None
                 if recovery is not None:
                     import intel_preview
-                    sierra = session.enter_context(intel_preview.recovery_source(cd, recovery, args.dvd_sha256))
+                    sierra = session.enter_context(
+                        intel_preview.recovery_source(cd, recovery, args.dvd_sha256, linux_apps=True))
                     if not recovery.boot_standalone:
                         boot_cd = sierra[0]
                 state = session.enter_context(lock())
