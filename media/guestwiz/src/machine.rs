@@ -304,6 +304,49 @@ pub struct Machine {
     kvm: bool,
 }
 
+// QEMU may keep its process, monitor and last video frame alive after
+// stopping every CPU. Only forward our fixed messages to the desktop.
+#[derive(Debug)]
+struct ExecutionStopped(&'static str);
+
+impl std::fmt::Display for ExecutionStopped {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(self.0)
+    }
+}
+
+impl std::error::Error for ExecutionStopped {}
+
+pub fn execution_message(error: &io::Error) -> Option<&'static str> {
+    error
+        .get_ref()?
+        .downcast_ref::<ExecutionStopped>()
+        .map(|e| e.0)
+}
+
+fn running(status: &Value, kvm: bool) -> io::Result<()> {
+    let (code, message) = match status["status"].as_str() {
+        Some("running") if status["running"] == true => return Ok(()),
+        Some("internal-error") if kvm => (
+            "internal-error",
+            "The KVM virtual machine stopped after an internal error. Windows cannot continue.",
+        ),
+        Some("internal-error") => (
+            "internal-error",
+            "The Windows emulator stopped after an internal error.",
+        ),
+        Some("io-error") => (
+            "io-error",
+            "The Windows virtual machine stopped after a disk error.",
+        ),
+        Some("guest-panicked") => ("guest-panicked", "Windows reported a crash and stopped."),
+        Some("paused") => ("paused", "The Windows virtual machine paused unexpectedly."),
+        _ => return invalid("expected an active virtual machine"),
+    };
+    println!("OW_LINUX_EXECUTION_STOPPED {code} kvm={kvm}");
+    Err(io::Error::other(ExecutionStopped(message)))
+}
+
 // The app provider can lose its stream at the same instant QEMU exits.
 // Check the child's status even if the loop never reads the failure notice.
 fn app_active(status: Option<ExitStatus>, allow_clean_exit: bool) -> io::Result<bool> {
@@ -491,6 +534,10 @@ impl Machine {
         Ok(())
     }
 
+    pub fn check_execution(&mut self) -> io::Result<()> {
+        running(&self.request(json!({"execute":"query-status"}))?, self.kvm)
+    }
+
     pub fn shutdown(&mut self) -> io::Result<()> {
         self.request(json!({"execute":"system_powerdown"}))?;
         Ok(())
@@ -574,6 +621,27 @@ impl Drop for Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_responsive_monitor_does_not_prove_the_cpus_are_running() {
+        let fault = json!({"status":"internal-error","running":false});
+        for kvm in [false, true] {
+            running(&json!({"status":"running","running":true}), kvm).unwrap();
+            let err = running(&fault, kvm).unwrap_err();
+            assert_eq!(execution_message(&err).unwrap().contains("KVM"), kvm);
+            for status in ["io-error", "paused", "guest-panicked"] {
+                let err = running(&json!({"status":status,"running":false}), kvm).unwrap_err();
+                assert!(execution_message(&err).is_some());
+            }
+            for status in [
+                json!({"running":true}),
+                json!({"status":"running","running":false}),
+                json!({"status":"unknown input"}),
+            ] {
+                let err = running(&status, kvm).unwrap_err();
+                assert_eq!(execution_message(&err), None);
+            }
+        }
+    }
     #[test]
     fn app_vm_crashes_and_premature_exits_are_never_successful_shutdowns() {
         use std::os::unix::process::ExitStatusExt;

@@ -51,12 +51,24 @@ extends the installation deadlines. Linux still requires KVM to start
 the installed Windows apps. Check the two `accel=` markers separately.
 Do not treat a successful software setup as evidence of accelerated setup.
 
-On the current nested WHPX test machine, KVM WinPE trials stopped at the
-firmware logo or timed out on a control request. The software setup test
-advanced to reading the answer USB and the helper disc. These are boot
-diagnostics. Keep the RAM option off in regular kits until deployment and
-first boot have been verified on the target machine. The prepared-disk
-preview is independent of this experiment.
+On the WHPX test machine, the diskless control reached Windows Setup.
+One nested KVM deployment reported suberror 1 (instruction emulation
+failure) and QEMU returned `internal-error` before the first disk write.
+Other runs timed out on a control request or remained in the running
+state with no write progress. The software setup test read the answer
+USB and helper disc without reaching the first checkpoint in ten minutes.
+Keep the RAM option off in regular kits until deployment and first boot
+have been verified. The prepared-disk preview remains available.
+
+During deployment and Windows app startup, GuestWiz polls
+[`query-status`](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html#command-QMP-query-status)
+every three seconds while the control channel responds. A stopped CPU
+can leave a responsive monitor and a static frame. Check for
+`OW_LINUX_EXECUTION_STOPPED`, then `OW_LINUX_RAM_RELEASED` on a RAM
+installation. The panel reports the failure and ShellWiz remains usable.
+Once the helper sends READY, normal shutdown and disk verification take
+over. The separate deployment deadlines still cover running guests
+that never reach the next checkpoint.
 
 Check for `OW_LINUX_FRESH_DVD`, `OW_LINUX_DVD_VERIFIED`, the eight
 `OW_LINUX_DEPLOY` notices, `OW_LINUX_FRESH_GPT` and a separate

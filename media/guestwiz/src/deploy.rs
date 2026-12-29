@@ -197,6 +197,7 @@ pub fn install(panel: &mut UnixStream, display: &mut Display) -> io::Result<Scra
     let mut deadline = start + Duration::from_secs(if software { 1200 } else { 420 });
     let mut key_at = start + Duration::from_secs(1);
     let mut capture = start;
+    let mut health_at = start + Duration::from_secs(3);
     let mut io_at = start + Duration::from_secs(30);
     let mut steps = Steps::default();
     let mut eof = false;
@@ -238,6 +239,12 @@ pub fn install(panel: &mut UnixStream, display: &mut Display) -> io::Result<Scra
             continue;
         }
         if !steps.complete() {
+            // After READY the guest is expected to shut down. From that
+            // point only the clean exit and disk checks can prove success.
+            if now >= health_at {
+                vm.check_execution()?;
+                health_at = now + Duration::from_secs(3);
+            }
             if steps.count == 0
                 && now >= key_at
                 && now - start < Duration::from_secs(if software { 60 } else { 20 })

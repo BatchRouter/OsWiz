@@ -212,6 +212,7 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::R
     let mut video = display.video;
     let mut capture = Instant::now();
     let mut last = Instant::now();
+    let mut health_at = last + Duration::from_secs(3);
     while vm.app_running(linked || stopping)? {
         for notice in rx.try_iter() {
             match notice {
@@ -226,6 +227,10 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::R
                 Notice::Failed if !stopping => return invalid("Windows app stream stopped"),
                 _ => {}
             }
+        }
+        if !linked && !stopping && Instant::now() >= health_at {
+            vm.check_execution()?;
+            health_at = Instant::now() + Duration::from_secs(3);
         }
         if !linked && !stopping && last.elapsed() > Duration::from_secs(30) {
             if let Some((read, written)) = vm.progress()? {

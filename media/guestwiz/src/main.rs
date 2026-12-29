@@ -334,7 +334,9 @@ fn main() -> io::Result<()> {
         let _ = stage(
             &mut panel,
             -1,
-            if fresh {
+            if let Some(message) = machine::execution_message(e) {
+                message
+            } else if fresh {
                 "The temporary Windows install stopped. Close the VM to discard it."
             } else if apps {
                 "The Windows preview stopped unexpectedly. Your prepared disk is unchanged. Reopen OsWiz to try again."
