@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import quick_preview as preview
 import direct_desktop as direct
@@ -193,7 +193,7 @@ class CompactPreview(unittest.TestCase):
                 process.return_value = nullcontext((desktop, None))
                 preview.run(preview.arguments(self.base + self.source + ["--boot"]))
                 self.assertEqual(events[-3:], ["locked", "active", "released"])
-                memory.assert_called_once_with()
+                self.assertEqual(memory.call_args_list, [call(apps=False)] * 2)
                 options = process.call_args.kwargs
                 self.assertEqual(options.pop("preview_drive").name, "preview.vmdk")
                 self.assertEqual(options, dict(installer=True, local_display=True, boot_disc=True))

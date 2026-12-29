@@ -196,7 +196,9 @@ def check_memory(*, apps=False):
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
         raise OSError("Cannot check available memory")
     if min(status[2], status[4]) < required << 30:
-        raise ValueError(f"Allow {required} GiB of available RAM and commit capacity for the compact preview")
+        raise ValueError(f"Allow {required} GiB of available RAM and commit capacity for the compact preview. "
+                         f"Available RAM {status[2] / (1 << 30):.2f} GiB, commit {status[4] / (1 << 30):.2f} GiB. "
+                         "Close another preview or free memory before retrying.")
 
 
 def scratch_root(tmp):
@@ -239,6 +241,10 @@ def run(args):
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64.exe"))
     if args.boot and not qemu:
         raise ValueError("Select QEMU with WHPX to boot a preview")
+    if args.boot:
+        # Avoid locking and rehashing multi-gigabyte inputs when the host
+        # already lacks capacity. Check again immediately before QEMU starts.
+        check_memory(apps=bool(args.prepared_apps))
     out = args.save_after_preview
     if out and args.vm_library:
         import vm_library
@@ -266,7 +272,7 @@ def run(args):
                 check_destination(out, cd.stream.size)
                 print("Wait for both displays. Choose Stop session, then close QEMU to save this ISO.",
                       flush=True)
-            check_memory()
+            check_memory(apps=False)
             transcript = ""
             with direct_desktop.process(str(Path(qemu).absolute()), cd, folder, folder / "desktop.log",
                                         installer=True, boot_disc=True, local_display=True,

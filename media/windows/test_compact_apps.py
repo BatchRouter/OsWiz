@@ -4,7 +4,7 @@ import io
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import compact_apps as apps
 import direct_desktop as direct
@@ -117,13 +117,34 @@ class CompactApps(unittest.TestCase):
             args = preview.arguments(self.base + self.lab + ["--boot"])
             preview.run(args)
             self.assertEqual(events[-3:], ["locked", "active", "released"])
-            memory.assert_called_once_with(apps=True)
+            self.assertEqual(memory.call_args_list, [call(apps=True)] * 2)
             self.assertEqual(process.call_args.kwargs, dict(local_apps=devices, local_sierra=intel,
                                                             local_display=True, preview_drive=path))
             desktop.transcript.return_value = "OW_LINUX_GUEST_STOPPED Apps exit status: 1"
             with self.assertRaises(RuntimeError):
                 preview.run(args)
             self.assertEqual(events[-1], "released")
+
+    def test_low_memory_skips_preparation_or_releases_before_boot(self):
+        args = preview.arguments(self.base + self.lab + ["--boot"])
+        with (patch.object(preview.sys, "platform", "win32"), patch.object(preview.shutil, "which", return_value="qemu"),
+              patch.object(preview.tempfile, "TemporaryDirectory", return_value=nullcontext(".")) as scratch,
+              patch.object(preview, "scratch_root", return_value=Path(Path.cwd().anchor)),
+              patch.object(preview.setup_state, "_mkdir"), patch.object(preview.setup_state, "_private", return_value=True),
+              patch.object(preview, "prepare", return_value=nullcontext((self.cd, Mock()))) as seal,
+              patch.object(apps, "prepared", return_value=nullcontext((Mock(), Mock()))) as lab,
+              patch.object(preview, "check_memory", side_effect=ValueError("low RAM")) as memory,
+              patch.object(direct, "process") as process):
+            with self.assertRaisesRegex(ValueError, "low RAM"):
+                preview.run(args)
+            scratch.assert_not_called()
+            seal.assert_not_called()
+            lab.assert_not_called()
+            memory.side_effect = [None, ValueError("low RAM")]
+            with self.assertRaisesRegex(ValueError, "low RAM"):
+                preview.run(args)
+            lab.assert_called_once()
+            process.assert_not_called()
 
     def test_check_both_memory_limits(self):
         for ram, commit in ((11, 12), (12, 11), (12, 12)):
