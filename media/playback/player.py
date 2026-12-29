@@ -68,7 +68,7 @@ def display(reader, root):
     with subprocess.Popen([str(reader), "--sample", str(fifo)], stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, text=True) as proc:
         try:
-            yield ["--vout=yuv", "--yuv-chroma=RV32", "--yuv-file=" + str(fifo)]
+            yield ["--intf=dummy", "--vout=yuv", "--yuv-chroma=RV32", "--yuv-file=" + str(fifo)]
             data, _ = proc.communicate(timeout=10)
             if proc.returncode or not data.startswith("OSWIZ_APPKIT_VIDEO "):
                 raise RuntimeError("The AppKit process did not confirm any video")

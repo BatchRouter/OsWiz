@@ -40,7 +40,26 @@ private func openSample(_ path: String) -> Int32 {
     return fd
 }
 
+// VLC 3.0.x modules/video_output/yuv.c writes its own stream header
+// and FRAME lines even when YUV4MPEG2 is disabled.
+private func line(_ fd: Int32) -> String? {
+    var chars = [UInt8]()
+    while chars.count < 128 {
+        var ch: UInt8 = 0
+        let n = Darwin.read(fd, &ch, 1)
+        if n < 0 && errno == EINTR { continue }
+        if n == 0 && chars.isEmpty { return nil }
+        guard n == 1 else { fail("truncated sample header") }
+        if ch == 10 { return String(decoding: chars, as: UTF8.self) }
+        guard ch >= 32 && ch < 127 else { fail("invalid header character") }
+        chars.append(ch)
+    }
+    fail("header too long")
+}
+
 private func readFrame(_ fd: Int32) -> Data? {
+    guard let prefix = line(fd) else { return nil }
+    guard prefix == "FRAME" else { fail("missing frame marker") }
     var bytes = Data(count: frameBytes)
     let complete = bytes.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) -> Bool in
         var offset = 0
@@ -48,10 +67,7 @@ private func readFrame(_ fd: Int32) -> Data? {
             let n = Darwin.read(fd, buffer.baseAddress!.advanced(by: offset), frameBytes - offset)
             if n < 0 && errno == EINTR { continue }
             if n < 0 { fail("FIFO read failed") }
-            if n == 0 {
-                if offset != 0 { fail("truncated RV32 frame") }
-                return false
-            }
+            if n == 0 { fail("truncated RV32 frame") }
             offset += n
         }
         return true
@@ -205,12 +221,19 @@ private final class DisplaySample: NSObject, NSApplicationDelegate {
         let path = CommandLine.arguments[2]
         DispatchQueue.global(qos: .userInitiated).async {
             let fd = openSample(path)
+            guard let header = line(fd),
+                  header.range(of: #"^RV32 W1920 H1080 F[0-9]+:[0-9]+ Ip A[0-9]+:[0-9]+$"#,
+                               options: .regularExpression) != nil else { fail("unexpected RV32 header") }
+            FileHandle.standardError.write(Data("OSWIZ_VLC_STREAM \(header)\n".utf8))
             var samples = Samples()
             while let bytes = readFrame(fd) {
                 if mailbox.offer(samples.record(bytes)) {
                     DispatchQueue.main.async {
                         if let frame = mailbox.take() { view.present(frame) }
                     }
+                }
+                if samples.received == 1 || samples.received.isMultiple(of: 300) {
+                    FileHandle.standardError.write(Data("OSWIZ_VLC_FRAMES \(samples.received) valid \(samples.valid)\n".utf8))
                 }
             }
             close(fd)
