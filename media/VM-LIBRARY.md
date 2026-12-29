@@ -6,6 +6,30 @@ for a new build or **Resume VM** for an existing disk. The builder launches
 the QEMU host tools. [SetupWiz](setupwiz/README.md) runs inside the
 KernelWiz Linux guest alongside ShellWiz.
 
+## Try a new Windows installation in memory
+
+The experimental **Install Tiny11 in RAM…** action is available on a
+combined Tiny11 and Sierra build in a compatible 1080p kit. Leave
+KernelWiz handoff and QEMU's local display checked. Read the confirmation
+before starting. Allow 19 GiB of available host RAM and commit capacity.
+No prepared or saved VM is needed. The Windows disk selector for Sierra
+has no effect on this action.
+
+The offline guest signs in as a temporary Windows Administrator. Use
+test data only. Select **Open when ready** by Notepad in ShellWiz.
+**Session log** shows the read-only Windows display and setup updates.
+Installation can take several minutes. Windows starts from the new disk
+after deployment. Closing QEMU discards the installation and documents.
+The Sierra installer stays on the DVD during this test.
+
+Kit authors can set `OSWIZ_RAM_INSTALL=1` with `OSWIZ_HANDOFF_PREVIEW=1`,
+`OSWIZ_LINUX_APPS=1` and `OSWIZ_LOCAL_DISPLAY=1` after rebuilding the
+[GuestWiz desktop](guestwiz/README.md#install-tiny11-in-memory). Include
+`media/windows/fresh_apps.py` and the same pinned deployment helper,
+driver files and tools used by the app preview. A combined image with
+`fresh_media=tiny11-ram-v1` boots directly. An earlier combined image
+uses the updated, pinned handoff CD alongside the original DVD.
+
 ## Update the desktop in a combined Tiny11 ISO
 
 Open **Update OsWiz ISO** in a kit that provides it, or run the builder

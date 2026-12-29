@@ -17,6 +17,7 @@ direct=0
 vga=0
 local_pair=0
 boot_disc=0
+fresh_apps=0
 local_apps=0
 local_sierra=0
 if [ -x /usr/local/bin/wiz-ports ] && grep -qw 'oswiz.mode=handoff' /proc/cmdline; then
@@ -44,7 +45,18 @@ if [ -x /usr/local/bin/wiz-ports ] && grep -qw 'oswiz.mode=handoff' /proc/cmdlin
             echo OW_LINUX_MAC_LINK
         fi
         local_pair=1
-        if [ "$(cat /sys/block/vda/serial)" = ow-win-preview ]; then
+        if [ "$(cat /sys/block/vda/serial)" = ow-new-dvd0 ] ||
+            [ "$(cat /sys/block/vda/serial)" = ow-new-dvd1 ]; then
+            # Only the explicit RAM deployment launcher has this set of
+            # read-only inputs. A normal DVD boot stays a diskless preview.
+            [ "$vga" = 1 ] && [ "$mac_apps" = 0 ] && [ -d /opt/guestwiz/ata ] &&
+                [ -b /dev/vdd ] && [ ! -e /dev/vde ] || exit 1
+            fresh_apps=1
+            local_apps=1
+            touch /run/wiz/local-windows.apps /run/wiz/fresh-windows.apps
+            mkdir /run/guestwiz-fresh
+            mount -t tmpfs -o size=11G,mode=0711,nodev,noexec,nosuid tmpfs /run/guestwiz-fresh
+        elif [ "$(cat /sys/block/vda/serial)" = ow-win-preview ]; then
             local_apps=1
             touch /run/wiz/local-windows.apps
             case "$(cat /sys/block/vdc/serial)" in
@@ -73,7 +85,7 @@ if [ -x /usr/local/bin/wiz-ports ] && grep -qw 'oswiz.mode=handoff' /proc/cmdlin
         boot_disc=1
         local_pair=1
     fi
-    if [ "$boot_disc" = 1 ] || [ "$local_sierra" = dvd ]; then
+    if [ "$boot_disc" = 1 ] || [ "$local_sierra" = dvd ] || [ "$fresh_apps" = 1 ]; then
         [ "$(uname -r)" = "6.8.0-163-generic" ]
         insmod /opt/guestwiz/ata/libahci.ko
         insmod /opt/guestwiz/ata/ahci.ko
@@ -181,7 +193,10 @@ if [ "$direct" = 1 ]; then
                 echo OW_LINUX_KVM_UNAVAILABLE
             fi
         fi
-        if [ "$boot_disc" = 1 ]; then
+        if [ "$fresh_apps" = 1 ]; then
+            [ -f /run/guestwiz-kvm.ready ] || exit 1
+            /usr/local/bin/guestwiz fresh-apps >/dev/console 2>&1 &
+        elif [ "$boot_disc" = 1 ]; then
             /usr/local/bin/guestwiz boot-disc >/dev/console 2>&1 &
         else
             /usr/local/bin/guestwiz >/dev/console 2>&1 &

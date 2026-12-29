@@ -347,6 +347,7 @@ impl Setup {
         let linked = provider.is_some();
         let startup =
             self.local_preview && running && !linked && !self.shutting_down && self.number < 4;
+        let installing = self.local_preview && !self.on_demand && self.preparing;
         let about = provider == Some(launcher::Provider::Wzl3);
         if linked {
             self.wake = None;
@@ -445,13 +446,24 @@ impl Setup {
                             }
                         } else if running {
                             if ui
-                                .add(Action::secondary(Icon::Power, "Shut down Windows"))
+                                .add(Action::secondary(
+                                    Icon::Power,
+                                    if installing {
+                                        "Cancel installation"
+                                    } else {
+                                        "Shut down Windows"
+                                    },
+                                ))
                                 .clicked()
                             {
                                 self.queued = None;
                                 self.shutting_down = self.local_preview;
                                 self.send_console(b"H");
-                                self.record("Requested Windows shutdown");
+                                self.record(if installing {
+                                    "Cancelled temporary installation"
+                                } else {
+                                    "Requested Windows shutdown"
+                                });
                             }
                         } else if ui.add(Action::secondary(Icon::Close, "Close")).clicked() {
                             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
@@ -473,6 +485,8 @@ impl Setup {
                     ("Connected to Windows", "Open an app here. ShellWiz search also offers Notepad and Character Map.")
                 } else if linked {
                     ("Connected to Windows", "Open an app here or find it in ShellWiz search.")
+                } else if installing {
+                    ("Installing Tiny11 in memory", self.status.as_str())
                 } else if self.on_demand && self.preparing {
                     ("Preparing Windows", self.status.as_str())
                 } else if startup && self.drawer {
@@ -486,6 +500,11 @@ impl Setup {
                 };
                 ui.label(text(heading, 21., p.text).strong());
                 ui.label(text(detail, 14., p.muted));
+                if running && self.preparing && let Some((step, total)) = self.install {
+                    ui.add_space(5.);
+                    ui.add(ProgressBar::new(f32::from(step-1)/f32::from(total))
+                        .fill(p.accent).text(format!("Step {step} of {total}")).desired_height(19.));
+                }
                 if startup && self.drawer {
                     ui.add_space(8.);
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 170.), Sense::hover());
@@ -505,11 +524,6 @@ impl Setup {
                         ui.label(text(entry, 13., p.muted).monospace());
                     }
                     return;
-                }
-                if running && self.preparing && let Some((step, total)) = self.install {
-                    ui.add_space(5.);
-                    ui.add(ProgressBar::new(f32::from(step-1)/f32::from(total))
-                        .fill(p.accent).text(format!("Step {step} of {total}")).desired_height(19.));
                 }
                 ui.add_space(12.);
                 Frame::new().fill(p.bg).corner_radius(9).stroke(Stroke::new(1_f32, p.line)).inner_margin(8).show(ui, |ui| {

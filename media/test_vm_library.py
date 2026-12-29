@@ -97,8 +97,30 @@ class LibraryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Ambiguous"):
             lib.entries(self.root)
 
+    def test_fresh_install_reuses_only_verified_media_and_never_any_saved_state(self):
+        lib.library(self.root, create=True)
+        item = lib.Build(str(self.path), self.key, "d"*64, None, "f"*64)
+        lib.setup_state._write(self.root / (self.key + ".intel.json"), json.dumps(vars(item)).encode())
+        with patch.dict(os.environ, {"OSWIZ_HANDOFF_SHA256": "e"*64}), \
+                patch.object(lib, "preview_state", side_effect=AssertionError("unexpected preview lookup")), \
+                patch.object(lib.Build, "saved", side_effect=AssertionError("unexpected saved VM lookup")):
+            cmd = lib.fresh_command(self.root, item.iso)
+            self.assertIn("--install-in-ram", cmd)
+            self.assertIn("--desktop-iso", cmd)
+            self.assertEqual(cmd[cmd.index("--desktop-sha256")+1], "e"*64)
+            for flag, pin in (("iso", item.iso), ("dvd", item.dvd), ("helper", "c"*64), ("tools", "d"*64)):
+                self.assertEqual(cmd[cmd.index("--"+flag+"-sha256")+1], pin)
+            self.assertNotIn("--state", cmd)
+            self.assertNotIn("--resume", cmd)
+            self.assertNotIn("--prepare", cmd)
+            with patch.object(lib, "Disc") as disc:
+                disc.return_value.__enter__.return_value.meta = {"fresh_media": "tiny11-ram-v1"}
+                self.assertEqual(lib.fresh_command(self.root, item.iso), cmd[:-4])
+
     def test_no_intel_disc_no_test(self):
         self.register()
+        with self.assertRaisesRegex(ValueError, "Sierra"):
+            lib.fresh_command(self.root, self.key)
         with self.assertRaisesRegex(ValueError, "Intel EFI"):
             lib.intel_command(self.root, self.key)
 

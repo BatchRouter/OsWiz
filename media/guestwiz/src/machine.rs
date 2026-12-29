@@ -21,25 +21,36 @@ pub enum Kind {
     Windows,
     Sierra,
     Apps,
+    Deploy,
+    FreshApps,
     SierraConsole,
 }
 
 impl Kind {
     fn home(self) -> &'static str {
         match self {
+            Self::Deploy => "/run/guestwiz-deploy",
+            Self::FreshApps => "/run/guestwiz-new-apps",
             Self::Windows | Self::Apps => "/run/guestwiz-win",
             Self::Sierra | Self::SierraConsole => "/run/guestwiz-mac",
         }
     }
     fn uid(self) -> u32 {
         match self {
-            Self::Windows | Self::Apps => 1101,
+            Self::Windows | Self::Apps | Self::Deploy | Self::FreshApps => 1101,
             Self::Sierra | Self::SierraConsole => 1102,
         }
     }
     fn discs(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Windows => &[("vda", "ow-tiny11")],
+            Self::Deploy => &[
+                ("vda", "ow-new-ticket"),
+                ("vdb", "ow-win-tools"),
+                ("vdc", "ow-new-helper"),
+                ("vdd", "ow-new-usb"),
+            ],
+            Self::FreshApps => &[("vdb", "ow-win-tools")],
             Self::Sierra => &[("vdb", "ow-sierra"), ("vdc", "ow-base")],
             Self::SierraConsole => &[("vdd", "ow-sierra"), ("vde", "ow-base")],
             Self::Apps => &[
@@ -51,12 +62,22 @@ impl Kind {
     }
 
     fn use_kvm(self, ready: bool) -> bool {
-        ready && matches!(self, Self::Apps | Self::Windows)
+        ready
+            && !(self == Self::Deploy && cfg!(feature = "software-setup"))
+            && matches!(
+                self,
+                Self::Apps | Self::Windows | Self::Deploy | Self::FreshApps
+            )
     }
 
     fn devices(self, boot_disc: bool) -> &'static [(&'static str, &'static str)] {
         match (boot_disc, self) {
             (true, Self::Windows) => &[("loop0", "ow-tiny11")],
+            (true, Self::Deploy) => &[
+                ("loop0", "ow-tiny11"),
+                ("vdc", "ow-new-helper"),
+                ("vdd", "ow-new-usb"),
+            ],
             (true, Self::Sierra | Self::SierraConsole) => {
                 &[("loop1", "ow-sierra"), ("loop2", "ow-base")]
             }
@@ -68,9 +89,10 @@ impl Kind {
         let kvm = self.use_kvm(ready);
         let cpu = match self {
             Self::Sierra | Self::SierraConsole => "Penryn",
-            Self::Windows => "max",
-            Self::Apps => "Nehalem",
+            Self::Windows | Self::Deploy => "max",
+            Self::Apps | Self::FreshApps => "Nehalem",
         };
+        let apps = matches!(self, Self::Apps | Self::FreshApps);
         let mut args = vec![
             "--inhibit-cache",
             "--library-path",
@@ -96,7 +118,13 @@ impl Kind {
             "-accel",
             if kvm { "kvm" } else { "tcg,thread=multi" },
             "-cpu",
-            if kvm { "host" } else { cpu },
+            if kvm && self == Self::Deploy {
+                "host,hv-relaxed=on,hv-vapic=on,hv-time=on,hv-vpindex=on,hv-synic=on,hv-stimer=on"
+            } else if kvm {
+                "host"
+            } else {
+                cpu
+            },
             "-smp",
             if kvm && self == Self::Windows {
                 "4"
@@ -104,12 +132,18 @@ impl Kind {
                 "2"
             },
             "-m",
-            if self == Self::Apps { "4096" } else { "2048" },
+            if apps || self == Self::Deploy {
+                "4096"
+            } else {
+                "2048"
+            },
             "-device",
             "VGA",
             "-boot",
-            if self == Self::Apps {
+            if apps {
                 "order=c,strict=on"
+            } else if self == Self::Deploy {
+                "strict=on"
             } else {
                 "order=d,strict=on"
             },
@@ -123,12 +157,49 @@ impl Kind {
         .into_iter()
         .map(String::from)
         .collect::<Vec<_>>();
-        if self == Self::Apps {
+        if self == Self::Deploy {
+            args.extend(
+                [
+                    "-drive",
+                    "if=none,id=dvd,format=raw,readonly=on,file=/dev/loop0",
+                    "-device",
+                    "ide-cd,bus=ide.2,drive=dvd,bootindex=1",
+                    "-drive",
+                    "if=none,id=tools,format=raw,readonly=on,file=/dev/vdc",
+                    "-device",
+                    "ide-cd,bus=ide.3,drive=tools",
+                    "-device",
+                    "virtio-serial-pci,id=wzfbus",
+                    "-chardev",
+                    "socket,id=progress,path=/run/guestwiz-deploy.sock",
+                    "-device",
+                    "virtserialport,bus=wzfbus.0,chardev=progress,name=org.oswiz.deploy.0",
+                    "-device",
+                    "qemu-xhci",
+                    "-drive",
+                    "if=none,id=settings,file=/dev/vdd,format=raw,snapshot=on",
+                    "-device",
+                    "usb-storage,drive=settings,removable=on",
+                    "-drive",
+                    super::deploy::DRIVE,
+                    "-device",
+                    "ide-hd,bus=ide.0,drive=test",
+                ]
+                .into_iter()
+                .map(String::from),
+            );
+            return args;
+        }
+        if apps {
             args.retain(|a| a != "-no-reboot");
             args.extend(
                 [
                     "-drive",
-                    "if=none,id=test,format=raw,file=/dev/vda,snapshot=on",
+                    if self == Self::FreshApps {
+                        super::deploy::DRIVE
+                    } else {
+                        "if=none,id=test,format=raw,file=/dev/vda,snapshot=on"
+                    },
                     "-device",
                     "ide-hd,bus=ide.0,drive=test",
                     "-device",
@@ -187,13 +258,18 @@ pub fn second_dvd() -> io::Result<bool> {
 
 fn approved(readonly: &str, serial: &str, expected: &str, sectors: &str) -> bool {
     readonly.trim_end() == "1"
-        && (serial.trim_end() == expected
+        && ((serial.trim_end() == expected && expected != "ow-new-ticket")
+            || (expected == "ow-new-ticket"
+                && matches!(serial.trim_end(), "ow-new-dvd0" | "ow-new-dvd1"))
             || (expected == "ow-win-vars" && console_dvd(serial).is_some()))
         && sectors
             .trim_end()
             .parse::<u64>()
             .is_ok_and(|n| match expected {
                 "ow-win-preview" => n == 1 << 27,
+                "ow-new-ticket" => n == 8,
+                "ow-new-usb" => n == 2880,
+                "ow-new-helper" => n % 4 == 0 && (128..=131072).contains(&n),
                 "ow-win-vars" => n == 1056,
                 "ow-win-tools" => n % 4 == 0 && (128..=131072).contains(&n),
                 _ => n % 4 == 0 && (128..=64 * 1024 * 1024).contains(&n),
@@ -238,11 +314,15 @@ fn app_active(status: Option<ExitStatus>, allow_clean_exit: bool) -> io::Result<
     }
 }
 
-// Other drives, including the tools DVD, are intentionally excluded.
-fn preview_io(stats: &Value) -> Option<(u64, u64)> {
-    let disk = stats.as_array()?.iter().find(|d| d["device"] == "test")?;
+// Match the exact node. Only the system disk counts toward installation progress.
+fn drive_io(stats: &Value, name: &str) -> Option<(u64, u64)> {
+    let disk = stats.as_array()?.iter().find(|d| d["device"] == name)?;
     let counts = &disk["stats"];
     Some((counts["rd_bytes"].as_u64()?, counts["wr_bytes"].as_u64()?))
+}
+
+fn preview_io(stats: &Value) -> Option<(u64, u64)> {
+    drive_io(stats, "test")
 }
 
 impl Machine {
@@ -258,12 +338,19 @@ impl Machine {
         if let Some(media) = views {
             match (kind, media.profile) {
                 (Kind::Windows | Kind::Sierra, Profile::Installers)
-                | (Kind::SierraConsole, Profile::Recovery) => {}
+                | (Kind::SierraConsole, Profile::Recovery)
+                | (Kind::Deploy, Profile::Deploy) => {}
                 _ => return invalid("DVD projection does not match guest"),
             }
         }
         let uid = kind.uid();
         let kvm = kind.use_kvm(Path::new("/run/guestwiz-kvm.ready").is_file());
+        if (kind == Kind::Deploy && views.is_none())
+            || (kind == Kind::FreshApps && !kvm)
+            || (kind == Kind::Deploy && !kvm && !cfg!(feature = "software-setup"))
+        {
+            return invalid("RAM deployment requires KVM and a verified DVD");
+        }
         if kvm {
             if !fs::symlink_metadata("/dev/kvm")?
                 .file_type()
@@ -299,7 +386,10 @@ impl Machine {
             chown(&dev, Some(uid), Some(uid))?;
         }
         let (control, peer) = UnixStream::pair()?;
-        control.set_read_timeout(Some(Duration::from_secs(8)))?;
+        // Nested WinPE can pause QMP for longer than a display refresh
+        // while it loads the boot image. Still bound the time per request.
+        let timeout = if kind == Kind::Deploy { 60 } else { 8 };
+        control.set_read_timeout(Some(Duration::from_secs(timeout)))?;
         control.set_write_timeout(Some(Duration::from_secs(2)))?;
         let child = Command::new("/opt/guestwiz/loader")
             .args(kind.args(kvm, views.is_some()))
@@ -356,7 +446,14 @@ impl Machine {
     fn request(&mut self, req: Value) -> io::Result<Value> {
         writeln!(self.qmp.get_mut(), "{req}")?;
         for _ in 0..32 {
-            let reply = self.read()?;
+            let reply = self.read().inspect_err(|error| {
+                println!(
+                    "OW_LINUX_CONTROL_ERROR {:?} {} {:?}",
+                    self.kind,
+                    req["execute"],
+                    error.kind()
+                );
+            })?;
             if let Some(value) = reply.get("return") {
                 return Ok(value.clone());
             }
@@ -378,7 +475,7 @@ impl Machine {
     }
 
     pub fn boot_key(&mut self) -> io::Result<()> {
-        if self.kind != Kind::Windows {
+        if !matches!(self.kind, Kind::Windows | Kind::Deploy) {
             return invalid("only the Windows DVD has a boot key");
         }
         self.request(
@@ -401,6 +498,13 @@ impl Machine {
 
     pub fn progress(&mut self) -> io::Result<Option<(u64, u64)>> {
         let stats = self.request(json!({"execute":"query-blockstats"}))?;
+        if self.kind == Kind::Deploy {
+            for name in ["dvd", "tools", "settings"] {
+                if let Some((bytes, _)) = drive_io(&stats, name) {
+                    println!("OW_LINUX_INPUT_IO {name} read={bytes}");
+                }
+            }
+        }
         Ok(preview_io(&stats))
     }
 
@@ -440,6 +544,14 @@ impl Machine {
 
     pub fn app_running(&mut self, allow_clean_exit: bool) -> io::Result<bool> {
         app_active(self.child.try_wait()?, allow_clean_exit)
+    }
+
+    pub fn clean_exit(&mut self) -> io::Result<bool> {
+        match self.child.try_wait()? {
+            Some(status) if status.success() => Ok(true),
+            None => Ok(false),
+            _ => invalid("deployment VM failed"),
+        }
     }
 }
 
@@ -536,6 +648,55 @@ mod tests {
         }
         assert_eq!(console_dvd("ow-win-vars"), None);
         assert!(!approved("1", "ow-vars-dvd2", "ow-win-vars", "1056"));
+    }
+
+    #[test]
+    fn deployment_and_first_boot_disks_are_disjoint_from_any_prepared_disk() {
+        let expected = ["ow-new-dvd0", "ow-new-dvd1"];
+        for id in expected {
+            assert!(approved("1", id, "ow-new-ticket", "8"));
+            assert!(!approved("0", id, "ow-new-ticket", "8"));
+            assert!(!approved("1", id, "ow-new-ticket", "134217728"));
+        }
+        assert!(!approved("1", "ow-new-ticket", "ow-new-ticket", "8"));
+        assert!(!approved("1", "ow-new-dvd2", "ow-new-ticket", "8"));
+        assert!(approved("1", "ow-new-usb", "ow-new-usb", "2880"));
+        assert!(!approved("1", "ow-new-usb", "ow-new-usb", "2881"));
+        let setup = Kind::Deploy.args(true, true);
+        let apps = Kind::FreshApps.args(true, false);
+        let winpe = if cfg!(feature = "software-setup") {
+            "tcg,thread=multi"
+        } else {
+            "kvm"
+        };
+        for (args, accel) in [(&setup, winpe), (&apps, "kvm")] {
+            assert!(args.windows(2).any(|p| p == ["-nic", "none"]));
+            assert!(args.windows(2).any(|p| p == ["-accel", accel]));
+            assert_eq!(
+                args.iter()
+                    .filter(|x| x.as_str() == super::super::deploy::DRIVE)
+                    .count(),
+                1
+            );
+            assert!(!args.join(" ").contains("/dev/vda"));
+        }
+        let setup = setup.join(" ");
+        let apps = apps.join(" ");
+        for word in [
+            "org.oswiz.deploy.0",
+            "/dev/loop0",
+            "/dev/vdc",
+            "/dev/vdd",
+            "-no-reboot",
+            "bootindex=1",
+        ] {
+            assert!(setup.contains(word));
+            assert!(!apps.contains(word));
+        }
+        for word in ["org.oswiz.windows.0", "/dev/vdb", "order=c"] {
+            assert!(apps.contains(word));
+            assert!(!setup.contains(word));
+        }
     }
 
     #[test]

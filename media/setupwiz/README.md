@@ -11,6 +11,13 @@ in VM**. After allocating a saved disk, the same build offers **Resume VM**.
 
 ## Open apps from ShellWiz
 
+For a fresh, disposable installation choose [Install Tiny11 in RAM](../VM-LIBRARY.md#try-a-new-windows-installation-in-memory).
+The Windows apps panel shows the current installation step. **Session log**
+opens a live read-only view. **Open when ready** queues an app through setup
+and first boot. Cancelling an app request leaves installation running.
+**Cancel installation** discards the temporary disk. After setup the same
+button changes to **Shut down Windows**. No saved Windows disk is attached.
+
 For an offline demonstration choose **Preview Windows apps**. Use
 **Open when ready** to queue one Windows application. Choosing a different
 application replaces the request. Cancel it before the guest connects to

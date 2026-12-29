@@ -141,6 +141,7 @@ struct Layout {
 pub enum Profile {
     Installers,
     Recovery,
+    Deploy,
 }
 
 impl Profile {
@@ -148,6 +149,7 @@ impl Profile {
         [(0, layout.win), (1, layout.mac), (2, layout.base)]
             .into_iter()
             .skip(usize::from(self == Self::Recovery))
+            .take(if self == Self::Deploy { 1 } else { 3 })
     }
 }
 
@@ -213,13 +215,15 @@ impl Layout {
         let mut recovery = Sha256::new();
         let mut done = 0;
         let mut last = 0;
-        let total = if profile == Profile::Installers {
-            self.win.len + self.mac.len
-        } else {
-            self.mac.len
+        let total = match profile {
+            Profile::Installers => self.win.len + self.mac.len,
+            Profile::Recovery => self.mac.len,
+            Profile::Deploy => self.win.len,
         };
         for (name, part) in [(WINDOWS, self.win), (INTEL, self.mac)] {
-            if profile == Profile::Recovery && name == WINDOWS {
+            if (profile == Profile::Recovery && name == WINDOWS)
+                || (profile == Profile::Deploy && name == INTEL)
+            {
                 continue;
             }
             reader.seek(SeekFrom::Start(part.start))?;
@@ -247,7 +251,7 @@ impl Layout {
                 return invalid("installer digest mismatch");
             }
         }
-        if format!("{:x}", recovery.finalize()) != BASE_HASH {
+        if profile != Profile::Deploy && format!("{:x}", recovery.finalize()) != BASE_HASH {
             return invalid("recovery volume digest mismatch");
         }
         Ok(())
@@ -297,7 +301,7 @@ impl Views {
     ) -> io::Result<Self> {
         let (name, minor) = match (profile, second) {
             (_, false) => ("sr0", 0),
-            (Profile::Recovery, true) => ("sr1", 1),
+            (Profile::Recovery | Profile::Deploy, true) => ("sr1", 1),
             _ => return invalid("installer preview requires the boot DVD"),
         };
         let mut dvd = device(name, 11, minor)?;
@@ -419,6 +423,10 @@ mod tests {
             [(1, result.mac), (2, result.base)]
         );
         assert_eq!(Profile::Installers.regions(&result).count(), 3);
+        assert_eq!(
+            Profile::Deploy.regions(&result).collect::<Vec<_>>(),
+            [(0, result.win)]
+        );
         assert_eq!(result.base.start, 84 * SECTOR);
         assert_eq!(result.win.end(), result.mac.start);
         assert_eq!(result.base.end(), result.mac.end());
@@ -505,6 +513,21 @@ mod tests {
             }}),
         };
         let mut media = Cursor::new(vec![0; 6144]);
+        let mut win_only = Cursor::new(vec![0; 2048]);
+        layout
+            .verify(&mut win_only, Profile::Deploy, |n| {
+                assert_eq!(n, 100);
+                Ok(())
+            })
+            .unwrap();
+        win_only.get_mut()[1024] = 1;
+        assert_eq!(
+            layout
+                .verify(&mut win_only, Profile::Deploy, |_| Ok(()))
+                .unwrap_err()
+                .to_string(),
+            "installer digest mismatch"
+        );
         assert_eq!(
             layout
                 .verify(&mut media, Profile::Installers, |_| Err(

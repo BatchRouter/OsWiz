@@ -147,7 +147,7 @@ fn exchange(mut windows: UnixStream, mut linux: UnixStream, tx: &Sender<Notice>)
     }
 }
 
-pub fn run(panel: &mut UnixStream, surfaces: UnixListener) -> io::Result<()> {
+pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::Result<()> {
     request(panel)?;
     stage(panel, 1, "ShellWiz started inside OsWiz")?;
     // The local renderer is started just before SetupWiz.
@@ -164,15 +164,26 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener) -> io::Result<()> {
     };
     drop(surfaces);
     fs::remove_file("/run/wiz/surfaces.sock")?;
-    stage(
-        panel,
-        2,
-        "Using a temporary copy of the offline Windows disk",
-    )?;
+    let mut display = super::deploy::Display::default();
+    // Keep the new disk alive until the apps VM has fully stopped.
+    let _scratch = if fresh {
+        match super::deploy::install(panel, &mut display) {
+            Ok(disk) => Some(disk),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok(()),
+            Err(e) => return Err(e),
+        }
+    } else {
+        stage(
+            panel,
+            2,
+            "Using a temporary copy of the offline Windows disk",
+        )?;
+        None
+    };
     let listener = UnixListener::bind(PROVIDER)?;
     fs::set_permissions(PROVIDER, fs::Permissions::from_mode(0o600))?;
     chown(PROVIDER, Some(1101), Some(1101))?;
-    let mut vm = Machine::start(Kind::Apps)?;
+    let mut vm = Machine::start(if fresh { Kind::FreshApps } else { Kind::Apps })?;
     listener.set_nonblocking(true)?;
     let (windows, _) = listener.accept()?;
     drop(listener);
@@ -197,8 +208,8 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener) -> io::Result<()> {
     let mut first = true;
     let mut stopping = false;
     let mut linked = false;
-    let mut watch = false;
-    let mut video = super::Channel::default();
+    let mut watch = display.watch;
+    let mut video = display.video;
     let mut capture = Instant::now();
     let mut last = Instant::now();
     while vm.app_running(linked || stopping)? {

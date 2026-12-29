@@ -1,5 +1,6 @@
 //! Single-use SetupWiz service inside the Linux initramfs.
 mod apps;
+mod deploy;
 mod frame;
 mod machine;
 mod optical;
@@ -287,18 +288,26 @@ fn main() -> io::Result<()> {
     {
         return invalid("requires the OsWiz handoff desktop");
     }
-    let boot_disc = match std::env::args().nth(1).as_deref() {
+    let profile = std::env::args().nth(1);
+    let fresh = profile.as_deref() == Some("fresh-apps");
+    let boot_disc = match profile.as_deref() {
         Some("sierra-console") => return recovery_console(false),
         Some("sierra-dvd") => return recovery_console(true),
         Some("boot-disc") => true,
-        None => false,
+        Some("fresh-apps") | None => false,
         _ => return invalid("unexpected GuestWiz profile"),
     };
     let socket = "/run/wiz/windows.sock";
-    let apps =
-        !boot_disc && fs::read_to_string("/sys/block/vda/serial")?.trim_end() == "ow-win-preview";
+    let apps = fresh
+        || (!boot_disc
+            && fs::read_to_string("/sys/block/vda/serial")?.trim_end() == "ow-win-preview");
     let surfaces = if apps {
-        machine::check_discs(&[Kind::Apps])?;
+        if fresh {
+            deploy::check()?;
+            println!("OW_LINUX_FRESH_READY");
+        } else {
+            machine::check_discs(&[Kind::Apps])?;
+        }
         Some(UnixListener::bind("/run/wiz/surfaces.sock")?)
     } else {
         None
@@ -314,7 +323,7 @@ fn main() -> io::Result<()> {
     panel.set_write_timeout(Some(Duration::from_secs(5)))?;
     panel.set_read_timeout(Some(Duration::from_secs(30)))?;
     let result = if let Some(surfaces) = surfaces {
-        apps::run(&mut panel, surfaces)
+        apps::run(&mut panel, surfaces, fresh)
     } else {
         authorize(&mut panel)?;
         println!("OW_LINUX_PREVIEW_REQUEST");
@@ -325,7 +334,9 @@ fn main() -> io::Result<()> {
         let _ = stage(
             &mut panel,
             -1,
-            if apps {
+            if fresh {
+                "The temporary Windows install stopped. Close the VM to discard it."
+            } else if apps {
                 "The Windows preview stopped unexpectedly. Your prepared disk is unchanged. Reopen OsWiz to try again."
             } else {
                 "OsWiz stopped the preview. Check the Linux guest log."

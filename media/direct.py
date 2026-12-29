@@ -104,6 +104,8 @@ def linux_overlay(archive, folder, *, boot_disc=False):
         raise ValueError("Rebuild GuestWiz with boot DVD support before adding AHCI")
     if boot_disc and b"OW_LINUX_SIERRA_DVD" not in data:
         raise ValueError("Rebuild GuestWiz with Sierra DVD support before adding AHCI")
+    if boot_disc and b"OW_LINUX_FRESH_READY" not in data:
+        raise ValueError("Rebuild GuestWiz with RAM deployment support before adding AHCI")
     archive.add("usr/local/bin/guestwiz", data, mode=stat.S_IFREG | 0o755)
     flash = uefi.firmware(folder / "firmware", reader="preview")
     split = uefi.READER_FIRMWARE[0][1]
@@ -192,7 +194,8 @@ def assemble(base, digest, kernel, ports, target, *, app_overlay=None, linux_gue
     with Disc(base) as original:
         meta = original.meta
         if meta["profile"] != "ShellWiz" or original.verify_image() != digest or set(meta["files"]) != {KERNEL, GUEST, CONFIG} or any(
-                meta.get(k) is not None for k in ("windows", "macos", "desktop_mode", "guest_media", "app_media")):
+                meta.get(k) is not None for k in ("windows", "macos", "desktop_mode", "guest_media", "app_media",
+                                                  "fresh_media")):
             raise ValueError("Use a pinned standalone ShellWiz ISO without guest media")
         script = (ROOT / "media/desktop/session").read_bytes().replace(b"\r\n", b"\n")
         guest = payload(original.read(original.section(GUEST)[0], 320 << 20), ports, script,
@@ -202,6 +205,8 @@ def assemble(base, digest, kernel, ports, target, *, app_overlay=None, linux_gue
         if linux_ata is not None:
             meta["guest_media"] = "ahci-v1"
             meta["app_media"] = "sierra-dvd-v1"
+            if app_overlay and linux_kvm and linux_display:
+                meta["fresh_media"] = "tiny11-ram-v1"
         files = {KERNEL: kernel, GUEST: guest}
         for name, data in files.items():
             meta["files"][name] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}

@@ -1,6 +1,7 @@
 """Exercise the handoff transport without running a VM or viewer."""
 import io
 import json
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -21,6 +22,40 @@ class HandoffTest(unittest.TestCase):
             "KWL_X11_READY", "KWL_MAPPED ShellWiz Desktop", "KWL_MAPPED ShellWiz Taskbar",
             "KWL_DESKTOP_READY", "KWL_SURFACE_STARTED", "OW_DIRECT_MAC_READY", "OW_DIRECT_PANEL_READY",
             "OW_DIRECT_READY"]
+
+    def test_ram_install_has_no_host_disk_or_app_ports_and_rejects_mixed_modes(self):
+        self.cd.meta.update(guest_media="ahci-v1", fresh_media="tiny11-ram-v1")
+        previous = SimpleNamespace(path=Path("previous.iso"), meta={"guest_media": "ahci-v1"})
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            for name, size in (("tools.iso", 65536), ("stage.iso", 65536), ("once.bin", 4096),
+                               ("diagnostic.img", 2880 * 512)):
+                (p / name).write_bytes(bytes(size))
+            for index, source in enumerate((self.cd, previous)):
+                fresh = (source, p, p / "tools.iso")
+                cmd, names = direct.command("qemu", self.cd, fresh=fresh, local_display=True)
+                self.assertEqual(names, [])
+                self.assertEqual(cmd[cmd.index("-m")+1], str(direct.FRESH_MIB))
+                self.assertEqual(cmd[cmd.index("-nic")+1], "none")
+                self.assertEqual(cmd.count("-drive"), 1 + index)
+                self.assertTrue(all("readonly=on" in cmd[n+1] for n,a in enumerate(cmd) if a == "-drive"))
+                nodes = [json.loads(cmd[n+1]) for n,a in enumerate(cmd) if a == "-blockdev"]
+                self.assertEqual([x["node-name"] for x in nodes],
+                                 [f"ow-new-dvd{index}", "ow-win-tools", "ow-new-helper", "ow-new-usb"])
+                self.assertTrue(all(x["read-only"] and x["file"]["read-only"] for x in nodes))
+                self.assertNotIn("test.raw", " ".join(cmd))
+                self.assertEqual(cmd.count("-chardev"), 1)
+                self.assertNotIn("virtserialport", " ".join(cmd))
+                for bad in (dict(local_display=False), dict(installer=True), dict(mac_apps=True),
+                            dict(local_apps=(None, None)), dict(boot_disc=True), dict(local_pair=())):
+                    with self.assertRaises(ValueError):
+                        direct.command("qemu", self.cd, fresh=fresh, **{"local_display": True, **bad})
+            (p / "once.bin").write_bytes(bytes(4095))
+            with self.assertRaisesRegex(ValueError, "input size"):
+                direct.command("qemu", self.cd, fresh=fresh, local_display=True)
+            del self.cd.meta["fresh_media"]
+            with self.assertRaisesRegex(ValueError, "compatible"):
+                direct.command("qemu", self.cd, fresh=fresh, local_display=True)
 
     def test_diskless_optical_drive_and_local_ports(self):
         for mac in (False, True):

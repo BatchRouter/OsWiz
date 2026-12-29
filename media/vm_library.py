@@ -20,6 +20,10 @@ PREVIEW_NOTICE = ("Create a separate sparse 64 GiB Windows lab disk from this Ti
                   "Windows Audit Mode signs in automatically as the built-in Administrator "
                   "only in a temporary guest with no network. No personal profiles are used. "
                   "Existing installations stay unchanged. The lab disk is kept for future previews.")
+FRESH_NOTICE = ("Install Tiny11 from the selected DVD into memory inside OsWiz Linux? "
+                "Allow at least 19 GiB of free RAM and several minutes. This starts one offline VM "
+                "with automatic temporary Windows Administrator sign-in. Use test data only.\n\n"
+                "No existing Windows disk is attached. Closing the VM discards the entire installation.")
 ON_DEMAND_NOTICE = ("Allow a new offline Windows preview from this Tiny11 build?\n\n"
                     "ShellWiz starts first. If you choose a Windows app in ShellWiz, the launcher "
                     "will create a separate sparse 64 GiB lab disk and start Windows. "
@@ -377,6 +381,28 @@ def command(root, key, *, apps=False, mac=False, mac_console=False, temporary=Fa
     return args
 
 
+def fresh_command(root, key):
+    """Build a RAM-only deployment command. Never select an enrolled disk."""
+    build = read(root, key)
+    if not build.intel:
+        raise ValueError("Select a combined Tiny11 and Sierra build")
+    image = preview_source(build)
+    advanced = KIT / "Advanced"
+    driver = advanced / "Deployment"
+    args = [sys.executable, "-B", "-u", str(KIT / "media/windows/fresh_apps.py"), "--install-in-ram",
+            "--iso", image, "--iso-sha256", build.iso, "--dvd-sha256", build.dvd,
+            "--tools", str(advanced / "OsWiz-Tools.iso"), "--tools-sha256", kit_pin("TOOLS"),
+            "--helper", str(driver / "STAGE.EXE"), "--helper-sha256", kit_pin("HELPER"),
+            "--driver", str(driver)]
+    # This is only a capability hint. The launcher checks both full images
+    # and requires identical KernelWiz and GRUB before starting anything.
+    with Disc(Path(image)) as cd:
+        if cd.meta.get("fresh_media") != "tiny11-ram-v1":
+            args += ["--desktop-iso", str(advanced / "KernelWiz-Handoff.iso"),
+                     "--desktop-sha256", kit_pin("HANDOFF")]
+    return args
+
+
 def intel_command(root, key, *, windows=False, linux_guests=False, local_display=False):
     if local_display and not linux_guests:
         raise ValueError("Local VGA requires GuestWiz")
@@ -489,6 +515,7 @@ def picker(parent, root, preferred=None, *, standalone=False):
     gpu = handoff = local_screen = None
     compatible = []
     source_box = None
+    ram_install = None
     if os.environ.get("OSWIZ_HANDOFF_PREVIEW") == "1":
         handoff = tk.BooleanVar(master=window, value=True)
         boot_preview = ttk.Checkbutton(
@@ -511,6 +538,10 @@ def picker(parent, root, preferred=None, *, standalone=False):
                                      command=lambda: start(preview=True, linux_apps=True, mac=True))
             linked_apps.pack(side="left", padx=(8, 0))
             previews.extend([local_apps, linked_apps])
+            if local_screen is not None and os.environ.get("OSWIZ_RAM_INSTALL") == "1":
+                ram_install = ttk.Button(local_row, text="Install Tiny11 in RAM…",
+                                         command=lambda: start(fresh=True))
+                previews.append(ram_install)
             if local_screen is not None:
                 source_row = ttk.Frame(box)
                 source_row.grid(sticky="ew", pady=(6, 0))
@@ -564,7 +595,7 @@ def picker(parent, root, preferred=None, *, standalone=False):
     buttons.grid(sticky="e")
     running = False
     def start(apps=False, mac=False, preview=False, intel=False, both=False, on_demand=False,
-              sierra=False, linux_guests=False, linux_apps=False):
+              sierra=False, linux_guests=False, linux_apps=False, fresh=False):
         nonlocal running
         if running:
             return
@@ -572,7 +603,13 @@ def picker(parent, root, preferred=None, *, standalone=False):
         request = mac and (apps or preview) and mac_buttons.get()
         mac_buttons.set(False)
         try:
-            if intel:
+            if fresh:
+                if not handoff.get() or not local_screen.get() or (gpu and gpu.get()):
+                    raise ValueError("Enable KernelWiz handoff and QEMU's 1080p window for the RAM installation.")
+                if not messagebox.askyesno("Install Tiny11 in memory", FRESH_NOTICE, parent=window, default="no"):
+                    return
+                cmd = fresh_command(root, build.iso)
+            elif intel:
                 if linux_guests and (handoff is None or not handoff.get() or (gpu and gpu.get())):
                     raise ValueError("Enable KernelWiz handoff and select a GuestWiz build with Sierra recovery.")
                 cmd = intel_command(root, build.iso, windows=both, linux_guests=linux_guests,
@@ -655,7 +692,8 @@ def picker(parent, root, preferred=None, *, standalone=False):
         apps_button.state(["disabled"])
         include.state(["disabled"])
         overlay.state(["disabled"])
-        details.set("Starting Windows inside OsWiz. Choose an app in ShellWiz while it boots." if linux_apps else
+        details.set("Installing Tiny11 in memory. Open Session log inside OsWiz to follow setup." if fresh else
+                    "Starting Windows inside OsWiz. Choose an app in ShellWiz while it boots." if linux_apps else
                     "Starting Sierra and ShellWiz. Choose a Windows app to start Tiny11." if sierra else
                     "Starting the diskless test. Close the OsWiz VM window to stop all test guests." if intel else
                     "Starting ShellWiz. Choose a Windows app in Linux to start Windows. Keep the terminal open."
@@ -698,6 +736,11 @@ def picker(parent, root, preferred=None, *, standalone=False):
         allow.state(["!disabled"])
         for item in previews:
             item.state(["!disabled"])
+        if ram_install is not None:
+            if build.intel:
+                ram_install.pack(side="left", padx=(8, 0))
+            else:
+                ram_install.pack_forget()
         if build.intel:
             intel_row.grid()
             for item in intel_actions:

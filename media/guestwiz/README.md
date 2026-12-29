@@ -1,10 +1,69 @@
 # GuestWiz inside OsWiz
 
 This experimental Rust service runs in the RAM-only OsWiz desktop.
-There are two launch profiles. The optical test starts two installer
+The optical test starts two installer
 previews. The [app test](#run-an-existing-windows-preview-in-linux)
 boots a temporary copy of a prepared Windows system and can add the
-Sierra recovery console. Both use a single outer VM on the Windows host.
+Sierra recovery console. The [RAM installation](#install-tiny11-in-memory)
+starts from the Tiny11 DVD and a blank disk inside Linux. All three use
+a single outer VM on the Windows host.
+
+## Install Tiny11 in memory
+
+This experimental profile requires the local VGA, AHCI, KVM and Windows
+app overlays. See the [VM picker](../VM-LIBRARY.md#try-a-new-windows-installation-in-memory)
+or run `python -B media/windows/fresh_apps.py --help` in the kit. Use
+only trusted English Tiny11 index 1 and Intel Sierra recovery media.
+Keep the private DVD and the signed driver files out of source control.
+This option deploys into a temporary VM with automatic Windows Audit Mode
+sign-in. It never writes an installation to the laptop.
+
+The outer WHPX VM has 16896 MiB of RAM, six virtual CPUs and no NIC.
+The launcher verifies both full discs when a separate boot CD is needed,
+the embedded Tiny11 image and the pinned tools. It creates a new random
+marker, the matching [deployment CD](../windows/deploy_new.md) and a
+FAT12 answer image for this launch only. All four virtio inputs are
+read-only. There is no host Windows VM, writable drive or shared folder.
+
+| Linux input | Serial | Purpose |
+| --- | --- | --- |
+| vda | ow-new-dvd0 or ow-new-dvd1 | 4096-byte marker and DVD selection |
+| vdb | ow-win-tools | Windows app tools for first boot |
+| vdc | ow-new-helper | Pinned WinPE helper, driver and setup profile |
+| vdd | ow-new-usb | Setup answer image for a temporary USB overlay |
+
+GuestWiz verifies the Tiny11 extent on the selected DVD and exposes
+only that extent through loop0. It exclusively creates a sparse 64 GiB
+file in a dedicated 11 GiB tmpfs. The guest sees its full logical size.
+If actual writes exceed the memory limit, setup can fail. The two-vCPU
+KVM deployment guest uses 4 GiB, the Tiny11 and helper DVDs, the answer
+USB and one new disk. WinPE checks the marker again before partitioning.
+GuestWiz accepts only the eight ordered acknowledgements from the
+deployment port, normal QEMU exit and a GPT header. The app guest then
+boots with 4 GiB, the new disk and the tools CD. The installer, answer
+USB and deployment port are absent. Closing the window releases all RAM.
+
+The WinPE stage uses the KVM [Hyper-V clock and interrupt interfaces](https://www.qemu.org/docs/master/system/i386/hyperv.html).
+The app and installer preview CPU profiles are unchanged.
+For a diagnostic build, add `--features software-setup` to the GuestWiz
+test and release build commands. This uses QEMU TCG for WinPE only and
+extends the installation deadlines. Linux still requires KVM to start
+the installed Windows apps. Check the two `accel=` markers separately.
+Do not treat a successful software setup as evidence of accelerated setup.
+
+On the current nested WHPX test machine, KVM WinPE trials stopped at the
+firmware logo or timed out on a control request. The software setup test
+advanced to reading the answer USB and the helper disc. These are boot
+diagnostics. Keep the RAM option off in regular kits until deployment and
+first boot have been verified on the target machine. The prepared-disk
+preview is independent of this experiment.
+
+Check for `OW_LINUX_FRESH_DVD`, `OW_LINUX_DVD_VERIFIED`, the eight
+`OW_LINUX_DEPLOY` notices, `OW_LINUX_FRESH_GPT` and a separate
+`OW_LINUX_GUEST_RUNNING FreshApps` with KVM. The GPT check alone cannot
+prove that Windows starts. Verify `OW_LINUX_APP_LINKED`, type into
+Notepad, close it, shut Windows down and check `OW_LINUX_RAM_RELEASED`.
+Regular optical previews never enter this path.
 
 ## Watch both installers
 

@@ -312,7 +312,8 @@ def stage_files(folder, args, data, code, *, preview=False):
         profile = PREVIEW_PROFILE
     token = secrets.token_hex(16).encode()
     tools(folder / "stage.iso", args.helper, args.helper_sha256, args.driver, token, profile)
-    (folder / "code.fd").write_bytes(code)
+    if code is not None:  # Linux-managed guests have their own pinned firmware.
+        (folder / "code.fd").write_bytes(code)
     (folder / "diagnostic.img").write_bytes(usb)
     return token
 

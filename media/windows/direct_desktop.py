@@ -73,6 +73,19 @@ def optical_views(cd, regions, *, beside_apps=False):
     return args
 
 
+FRESH_MIB = 16896
+
+
+def readonly_inputs(inputs):
+    args = []
+    for i, (serial, path) in enumerate(inputs):
+        node = {"driver": "raw", "node-name": serial, "read-only": True,
+                "file": {"driver": "file", "filename": str(path.absolute()), "read-only": True}}
+        args.extend(["-blockdev", json.dumps(node), "-device",
+                     f"virtio-blk-pci,drive={serial},serial={serial},addr=0x{11+i:x}"])
+    return args
+
+
 def app_views(state, tools, *, dvd=None):
     """Only for an enrolled preview held under setup_state.session's lock."""
     if not state.resumed or state.disk.stat().st_size != (64 << 30) or state.variables.stat().st_size != 540672:
@@ -80,13 +93,24 @@ def app_views(state, tools, *, dvd=None):
     if dvd not in (None, 0, 1):
         raise ValueError("Invalid recovery disc index")
     variables = "ow-win-vars" if dvd is None else f"ow-vars-dvd{dvd}"
-    args = []
-    for i, (serial, path) in enumerate((("ow-win-preview", state.disk),
-                                        ("ow-win-tools", tools), (variables, state.variables))):
-        node = {"driver": "raw", "node-name": serial, "read-only": True,
-                "file": {"driver": "file", "filename": str(path.absolute()), "read-only": True}}
-        args.extend(["-blockdev", json.dumps(node), "-device",
-                     f"virtio-blk-pci,drive={serial},serial={serial},addr=0x{11+i:x}"])
+    return readonly_inputs((("ow-win-preview", state.disk), ("ow-win-tools", tools),
+                            (variables, state.variables)))
+
+
+def fresh_views(cd, source, folder, tools):
+    """Four small read-only inputs. GuestWiz creates the entire target inside Linux."""
+    if (cd.meta.get("fresh_media") != "tiny11-ram-v1" or cd.meta.get("guest_media") != "ahci-v1"
+            or source.meta.get("guest_media") != "ahci-v1"):
+        raise ValueError("RAM installation requires a compatible GuestWiz desktop and DVD")
+    ticket, helper, usb = (folder / name for name in ("once.bin", "stage.iso", "diagnostic.img"))
+    if ticket.stat().st_size != 4096 or usb.stat().st_size != 2880 * 512 or any(
+            not 65536 <= p.stat().st_size <= 64 << 20 or p.stat().st_size % 2048 for p in (helper, tools)):
+        raise ValueError("Unexpected RAM deployment input size")
+    index = int(source is not cd)
+    args = readonly_inputs(((f"ow-new-dvd{index}", ticket), ("ow-win-tools", tools),
+                            ("ow-new-helper", helper), ("ow-new-usb", usb)))
+    if index:
+        args.extend(["-drive", optical_drive(source, 3)])
     return args
 
 
@@ -108,7 +132,7 @@ def optical_drive(cd, index):
 
 
 def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None, local_apps=None,
-            local_sierra=None, boot_disc=False, local_display=False):
+            local_sierra=None, boot_disc=False, local_display=False, fresh=None):
     # Caller has already verified the full CD and original enrollment digest.
     if cd.meta.get("desktop_mode") != "kernelwiz-handoff-v1":
         raise ValueError("Expected a KernelWiz handoff CD")
@@ -140,9 +164,16 @@ def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None, local
     elif local_sierra is not None:
         raise ValueError("The local Sierra console requires a Linux app preview")
     if local_display:
+        if fresh is not None:
+            if (installer or mac_apps or boot_disc or local_pair is not None or local_apps is not None
+                    or local_sierra is not None):
+                raise ValueError("RAM installation must run alone")
+            names = ["display"]
         if names != ["display"]:
             raise ValueError("Local VGA requires Linux-managed guests without an external Mac link")
         names = []
+    elif fresh is not None:
+        raise ValueError("RAM installation requires a local display")
     cmd = [qemu, "-no-user-config", "-nodefaults", "-no-reboot", "-machine", "q35",
            "-accel", "whpx", "-cpu", "host", "-smp", "4", "-m", "2560", "-nic", "none",
            "-display", "sdl" if local_display else "none", "-monitor", "none", "-S", "-device", "VGA",
@@ -157,6 +188,10 @@ def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None, local
         cmd[cmd.index("-m") + 1] = "7680"
         cmd[cmd.index("-smp") + 1] = "6"
     dvd = recovery_disc(cd, local_sierra)
+    if fresh is not None:
+        cmd[cmd.index("-m") + 1] = str(FRESH_MIB)
+        cmd[cmd.index("-smp") + 1] = "6"
+        cmd += fresh_views(cd, *fresh)
     if local_apps is not None:
         cmd += app_views(*local_apps, dvd=dvd)
     if local_sierra is not None:
@@ -204,10 +239,10 @@ def verify(text, mac_apps, *, installer=False, local_pair=False, local_display=F
 
 @contextmanager
 def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_pair=None, local_apps=None,
-            local_sierra=None, boot_disc=False, local_display=False):
+            local_sierra=None, boot_disc=False, local_display=False, fresh=None):
     cmd, names = command(qemu, cd, mac_apps=mac_apps, installer=installer, local_pair=local_pair,
                          local_apps=local_apps, local_sierra=local_sierra, boot_disc=boot_disc,
-                         local_display=local_display)
+                         local_display=local_display, fresh=fresh)
     dvd = recovery_disc(cd, local_sierra)
     if dvd is not None:
         print("GuestWiz will read Sierra from the " +
@@ -238,6 +273,8 @@ def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_
                 if (time.monotonic() >= end or not reader.is_alive() or session.vm.poll() is not None
                         or any(s in data for s in ("KW_HANDOFF_REJECT", "KERNELWIZ_PANIC", "KWL_DESKTOP_FAIL"))):
                     raise RuntimeError("KernelWiz handoff failed. " + data[-1200:])
+            if fresh is not None and "OW_LINUX_FRESH_READY" not in desktop.transcript().splitlines():
+                raise RuntimeError("The handoff CD has no active Linux RAM installer")
             if local_sierra is not None and "OW_LINUX_SIERRA_READY" not in desktop.transcript().splitlines():
                 raise RuntimeError("The handoff CD has no active Linux Sierra console")
             if dvd is not None and f"OW_LINUX_SIERRA_DVD sr{dvd}" not in desktop.transcript().splitlines():
@@ -247,7 +284,7 @@ def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_
             if boot_disc and "OW_LINUX_DVD_READY" not in desktop.transcript().splitlines():
                 raise RuntimeError("The handoff CD has no active boot DVD reader")
             verify(desktop.transcript(), mac_apps or local_sierra is not None, installer=installer,
-                   local_pair=boot_disc or local_pair is not None or local_apps is not None,
+                   local_pair=boot_disc or local_pair is not None or local_apps is not None or fresh is not None,
                    local_display=local_display)
             cd.unchanged()
             timer.cancel()

@@ -6,6 +6,9 @@ publish = false
 
 [workspace]
 
+[features]
+software-setup = []
+
 [dependencies]
 libc = "0.2"
 linux-raw-sys = { version = "0.12", features = ["loop_device"] }

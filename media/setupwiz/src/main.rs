@@ -249,7 +249,7 @@ impl Setup {
                         self.number = step;
                         if let Some(checkpoint) = install {
                             self.install = Some(checkpoint);
-                        } else if self.on_demand && step >= 3 {
+                        } else if (self.on_demand || self.local_preview) && step >= 3 {
                             self.preparing = false;
                             self.install = None;
                         }
@@ -356,7 +356,9 @@ fn main() -> eframe::Result {
                 local_preview: preview
                     && std::path::Path::new("/run/wiz/local-windows.apps").is_file(),
                 on_demand,
-                preparing: flags == 156,
+                preparing: flags == 156
+                    || (flags == 159
+                        && std::path::Path::new("/run/wiz/fresh-windows.apps").is_file()),
                 wake,
                 intel_preview: flags == 130,
                 linked,
@@ -405,6 +407,28 @@ mod tests {
         setup.pump(&Context::default());
         assert!(setup.error && setup.runner.is_none());
         assert_eq!(setup.status, message);
+    }
+
+    #[test]
+    fn a_ram_install_switches_to_first_boot_without_losing_the_app_request() {
+        let ctx = Context::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut setup = Setup {
+            local_preview: true,
+            app_session: true,
+            preparing: true,
+            queued: Some(launcher::App::Notepad),
+            runner: Some(Runner { rx, input: None }),
+            ..Default::default()
+        };
+        tx.send(Event::Stage(3, "Applying Tiny11".into(), Some((3, 8))))
+            .unwrap();
+        setup.pump(&ctx);
+        assert!(setup.preparing && setup.install == Some((3, 8)));
+        tx.send(Event::Stage(3, "First boot".into(), None)).unwrap();
+        setup.pump(&ctx);
+        assert!(!setup.preparing && setup.install.is_none());
+        assert!(setup.queued == Some(launcher::App::Notepad));
     }
 
     #[test]
