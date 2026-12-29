@@ -20,6 +20,10 @@ and first boot. Cancelling an app request leaves installation running.
 **Cancel installation** discards the temporary disk. After setup the same
 button changes to **Shut down Windows**. No saved Windows disk is attached.
 
+If a Windows app request takes over 20 seconds, the panel reports the
+delay and pauses its launch buttons. A valid reply restores the buttons.
+You can still shut Windows down. Leaving an app idle does not start the timer.
+
 For an offline demonstration choose **Preview Windows apps**. Use
 **Open when ready** to queue one Windows application. Choosing a different
 application replaces the request. Cancel it before the guest connects to

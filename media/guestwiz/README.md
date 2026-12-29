@@ -80,8 +80,17 @@ in `OW_LINUX_DEPLOY_INTERRUPTED` if the progress stream closes early.
 A single-vCPU run reached the same checkpoint and wrote 2.59 GiB to
 the temporary disk before the lab's host RAM guard stopped the test.
 The byte counter includes repeated writes and cannot predict completion.
-Keep the RAM option off in regular kits until deployment and first boot
-have been verified. The prepared-disk preview remains available.
+
+A subsequent run used 15872 MiB for the outer VM and left **Session log**
+closed. It completed all eight steps in about 10 minutes, exited WinPE
+cleanly, passed the GPT check, and booted the new disk with OVMF and
+KVM. The Windows launcher connected and displayed the queued Notepad
+window in ShellWiz after about 14 minutes from launch. The viewer then
+received a caret update, but typing did not appear and a second app
+did not open. Windows still shut down cleanly on request and GuestWiz
+released the RAM disk. This test does not identify the cause of the
+stall. Leave fresh deployment experimental. The prepared-disk preview
+accepted keyboard input alongside FileWiz and Sierra recovery.
 
 During deployment and the first Windows startup on that RAM disk, GuestWiz polls
 [`query-status`](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html#command-QMP-query-status)
@@ -94,6 +103,13 @@ over. The separate deployment deadlines still cover running guests
 that never reach the next checkpoint. The app session reports
 `OW_LINUX_APP_LINK_TIMEOUT` if the Windows app service has not connected
 within 30 minutes after boot.
+
+After connection, GuestWiz tracks one request at a time. If 20 seconds
+pass without a full reply, `OW_LINUX_APP_WAIT true` tells SetupWiz to
+show the delay and suspend new launches from its panel. A reply clears
+the warning with `OW_LINUX_APP_WAIT false`. An idle app has no deadline.
+The warning does not discard the guest or retry the pending operation.
+The log records no input text or pointer coordinates from this check.
 
 The prepared-disk path retains its existing startup checks. In two
 nested tests with the additional three-second polling, Windows itself

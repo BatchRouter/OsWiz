@@ -40,6 +40,7 @@ struct Setup {
     preview: bool,
     local_preview: bool,
     shutting_down: bool,
+    app_wait: bool,
     on_demand: bool,
     preparing: bool,
     wake: Option<launcher::Wake>,
@@ -96,6 +97,7 @@ impl Setup {
         self.error = false;
         self.stopped_disc = None;
         self.shutting_down = false;
+        self.app_wait = false;
         self.number = 0;
         self.install = None;
         self.step = Step::Run;
@@ -164,6 +166,16 @@ impl Setup {
         }
         while let Some(event) = self.runner.as_ref().and_then(|r| r.rx.try_recv().ok()) {
             match event {
+                Event::AppWait(waiting, message) => {
+                    if self.app_session && !self.shutting_down {
+                        self.app_wait = waiting;
+                        self.record(&message);
+                        self.status = message;
+                        if waiting {
+                            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                        }
+                    }
+                }
                 Event::AppsReady => {
                     if self.app_session && !self.shutting_down {
                         self.status = "Your Windows apps are open in ShellWiz.".into();
@@ -260,6 +272,7 @@ impl Setup {
                 Event::End(success) => {
                     self.controlling = false;
                     self.shutting_down = false;
+                    self.app_wait = false;
                     self.wake = None;
                     if self.intel_preview {
                         self.mac_texture = None;
@@ -406,6 +419,27 @@ mod tests {
         setup.pump(&Context::default());
         assert!(setup.error && setup.runner.is_none());
         assert_eq!(setup.status, message);
+    }
+
+    #[test]
+    fn app_delay_clears_on_recovery_or_shutdown() {
+        let ctx = Context::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut setup = Setup {
+            app_session: true,
+            runner: Some(Runner { rx, input: None }),
+            ..Default::default()
+        };
+        for waiting in [true, false, true] {
+            tx.send(Event::AppWait(waiting, "Response status".into()))
+                .unwrap();
+            setup.pump(&ctx);
+            assert_eq!(setup.app_wait, waiting);
+            assert!(setup.runner.is_some());
+        }
+        tx.send(Event::End(true)).unwrap();
+        setup.pump(&ctx);
+        assert!(!setup.app_wait);
     }
 
     #[test]

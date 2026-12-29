@@ -7,6 +7,7 @@ use std::thread;
 
 pub enum Event {
     AppsReady,
+    AppWait(bool, String),
     Frame(egui::ColorImage),
     AppleFrame(egui::ColorImage),
     Apple(Mac),
@@ -42,6 +43,15 @@ fn read_event(stream: &mut impl Read) -> Option<Event> {
             let n = value.get("step")?.as_i64()?;
             if !(-1..=4).contains(&n) {
                 return None;
+            }
+            if let Some(waiting) = value.get("app_wait") {
+                if n != 4 || value.get("install").is_some() || value.get("stopped").is_some() {
+                    return None;
+                }
+                return Some(Event::AppWait(
+                    waiting.as_bool()?,
+                    value["message"].as_str()?.to_owned(),
+                ));
             }
             if let Some(stopped) = value.get("stopped") {
                 if n != -1 || value.get("install").is_some() {
@@ -210,6 +220,28 @@ pub fn mac_status() -> Option<Mac> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn app_delays_are_only_valid_on_the_running_session() {
+        let decode = |body: &str| {
+            let mut wire = vec![b'S'];
+            wire.extend((body.len() as u32).to_le_bytes());
+            wire.extend_from_slice(body.as_bytes());
+            read_event(&mut wire.as_slice())
+        };
+        assert!(matches!(
+            decode(r#"{"step":4,"app_wait":true,"message":"Delayed"}"#),
+            Some(Event::AppWait(true, _))
+        ));
+        for data in [
+            r#"{"step":4,"app_wait":1,"message":"Delayed"}"#,
+            r#"{"step":3,"app_wait":true,"message":"Delayed"}"#,
+            r#"{"step":4,"app_wait":false,"message":"Ready","install":[2,8]}"#,
+            r#"{"step":4,"app_wait":true,"message":"Delayed","stopped":"windows"}"#,
+        ] {
+            assert!(decode(data).is_none());
+        }
+    }
+
     #[test]
     fn deployment_progress_is_bounded_and_optional() {
         let stage = |fields: &str| {

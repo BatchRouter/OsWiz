@@ -18,8 +18,10 @@ has no effect on this action.
 The offline guest signs in as a temporary Windows Administrator. Use
 test data only. Select **Open when ready** by Notepad in ShellWiz.
 **Session log** shows the read-only Windows display and setup updates.
-The experimental installer can stop before first boot. Only a working
-app window confirms the handoff. Closing QEMU discards the installation and documents.
+The experimental installer can stop before first boot. One test started
+Windows and displayed Notepad, then stopped responding to typing.
+Use **Preview Windows apps** with a prepared disk for the tested typing
+path. Closing QEMU discards the temporary installation and documents.
 The Sierra installer stays on the DVD during this test.
 
 Kit authors can set `OSWIZ_RAM_INSTALL=1` with `OSWIZ_HANDOFF_PREVIEW=1`,

@@ -22,8 +22,48 @@ fn request(panel: &mut (impl Read + Write)) -> io::Result<()> {
 
 enum Notice {
     Linked,
+    Waiting(Instant),
+    Replied,
     Opened,
     Failed,
+}
+
+// Each transport request has one reply. A quiet desktop with no outstanding
+// request is healthy, regardless of how long the user leaves it idle.
+#[derive(Default)]
+struct ResponseWatch {
+    pending: Option<Instant>,
+    warned: bool,
+}
+
+impl ResponseWatch {
+    fn update(&mut self, now: Instant) -> Option<bool> {
+        let stalled = self
+            .pending
+            .is_some_and(|start| now.saturating_duration_since(start) >= Duration::from_secs(20));
+        if self.warned == stalled {
+            return None;
+        }
+        self.warned = stalled;
+        Some(stalled)
+    }
+}
+
+fn app_wait(panel: &mut impl Write, waiting: bool) -> io::Result<()> {
+    let message = if waiting {
+        "Windows has not replied for 20 seconds. Wait for a response or shut down Windows."
+    } else {
+        "Windows is responding again."
+    };
+    packet(
+        panel,
+        b'S',
+        serde_json::json!({
+            "step": 4, "message": message, "app_wait": waiting,
+        })
+        .to_string()
+        .as_bytes(),
+    )
 }
 
 fn words(bytes: &[u8]) -> [u16; 4] {
@@ -86,6 +126,7 @@ fn exchange(mut windows: UnixStream, mut linux: UnixStream, tx: &Sender<Notice>)
         if !valid {
             return invalid("unexpected Windows app request");
         }
+        let _ = tx.send(Notice::Waiting(Instant::now()));
         windows.write_all(&event)?;
         windows.read_exact(&mut header)?;
         let [reply, w, h, flags] = words(&header[4..]);
@@ -144,6 +185,7 @@ fn exchange(mut windows: UnixStream, mut linux: UnixStream, tx: &Sender<Notice>)
             }
             _ => return invalid("unexpected window frame"),
         }
+        let _ = tx.send(Notice::Replied);
     }
 }
 
@@ -215,9 +257,12 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::R
     let mut last = Instant::now();
     let mut health_at = last + Duration::from_secs(3);
     let link_deadline = last + Duration::from_secs(30 * 60);
+    let mut watch_reply = ResponseWatch::default();
     while vm.app_running(linked || stopping)? {
         for notice in rx.try_iter() {
             match notice {
+                Notice::Waiting(start) => watch_reply.pending = Some(start),
+                Notice::Replied => watch_reply.pending = None,
                 Notice::Linked => {
                     linked = true;
                     stage(panel, 4, "Windows is ready in ShellWiz")?;
@@ -229,6 +274,13 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::R
                 Notice::Failed if !stopping => return invalid("Windows app stream stopped"),
                 _ => {}
             }
+        }
+        if linked
+            && !stopping
+            && let Some(waiting) = watch_reply.update(Instant::now())
+        {
+            println!("OW_LINUX_APP_WAIT {waiting}");
+            app_wait(panel, waiting)?;
         }
         if !linked && !stopping && Instant::now() >= link_deadline {
             println!("OW_LINUX_APP_LINK_TIMEOUT");
@@ -293,6 +345,27 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_stalled_request_warns_once_and_can_recover() {
+        let now = Instant::now();
+        let mut watch = ResponseWatch::default();
+        assert_eq!(watch.update(now + Duration::from_secs(1000)), None);
+        watch.pending = Some(now);
+        assert_eq!(watch.update(now + Duration::from_secs(19)), None);
+        assert_eq!(watch.update(now + Duration::from_secs(20)), Some(true));
+        assert_eq!(watch.update(now + Duration::from_secs(40)), None);
+        watch.pending = None;
+        assert_eq!(watch.update(now + Duration::from_secs(41)), Some(false));
+        assert_eq!(watch.update(now + Duration::from_secs(42)), None);
+        for waiting in [true, false] {
+            let mut data = Vec::new();
+            app_wait(&mut data, waiting).unwrap();
+            assert_eq!(data[0], b'S');
+            let event: serde_json::Value = serde_json::from_slice(&data[5..]).unwrap();
+            assert_eq!(event["step"], 4);
+            assert_eq!(event["app_wait"], waiting);
+        }
+    }
     const GREETING: &[u8; 12] = b"WZL3\0\0\x07\0\x01\0\0\0";
 
     #[test]

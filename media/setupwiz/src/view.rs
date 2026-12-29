@@ -362,7 +362,10 @@ impl Setup {
                 self.texture = None;
             }
         }
-        if linked && let Some(app) = self.queued.take() {
+        if linked
+            && !self.app_wait
+            && let Some(app) = self.queued.take()
+        {
             self.request_app(app);
         }
         if !running || self.shutting_down {
@@ -489,6 +492,8 @@ impl Setup {
                     ("Session ended", self.status.as_str())
                 } else if self.shutting_down {
                     ("Shutting down Windows", "If Windows stops responding, discard the temporary session to stay in ShellWiz.")
+                } else if self.app_wait {
+                    ("Waiting for a Windows app", self.status.as_str())
                 } else if about {
                     ("Connected to Windows", "Open an app here. ShellWiz search also offers Notepad and Character Map.")
                 } else if linked {
@@ -545,7 +550,7 @@ impl Setup {
                             continue;
                         }
                         let pending = self.queued == Some(app);
-                        let enabled = !self.shutting_down && (idle || linked || (running && self.preview));
+                        let enabled = !self.shutting_down && !self.app_wait && (idle || linked || (running && self.preview));
                         let label = if pending { "Cancel" } else if idle && self.preparing { "Set up and open" } else if idle || linked { "Open" } else { "Open when ready" };
                         let action = if pending { Icon::Close } else { Icon::Open };
                         let row = Row::new(app.name()).line(desc).icon(icon).chosen(pending);
