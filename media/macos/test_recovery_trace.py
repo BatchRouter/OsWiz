@@ -13,6 +13,26 @@ from macos import recovery_trace as trace
 
 
 class RecoveryTraceTests(unittest.TestCase):
+    def test_root_selection_and_vm_initialization_need_complete_fields(self):
+        data = (b"vm_page_bootstrap: WARNING -- strange page hash\nBSD root: en0\n"
+                b"vm_page_bootstrap: 32313 free pages and 12 wired pages\r\n"
+                b"Still waiting for root device\nBSD root: disk0s2, major 1, minor 27\n"
+                b"cannot mount root, errno = 23\nmounted OS X Base System\n")
+        expected = ["vm_pages", "root_wait", "disk_selected", "root_mount_error", "base_system_mount"]
+        for split in range(len(data) + 1):
+            stream = trace.MarkerStream()
+            self.assertEqual(stream.feed(data[:split]) + stream.feed(data[split:]), expected)
+            self.assertEqual(stream.feed(data), [])
+        self.assertEqual(trace.summarize(io.BytesIO(data))["first_seen_in_order"], expected)
+        self.assertEqual(trace.MarkerStream().feed(
+            b"BSD root: disk1, major 2, minor ?\nBSD root: en0, major 1, minor 3\n"
+            b"vm_page_bootstrap: 1 free pages and 2 wired pages"), [])
+
+    def test_later_wait_outcomes_are_independent(self):
+        data = (b"busy timeout[0], (240s)\nbusy extended ok[1], (240s, 14s)\n"
+                b"busy timeout[0], (240s)\nbusy timeout[1], (240s)\n")
+        self.assertEqual(trace.MarkerStream().feed(data), ["busy_first", "busy_extended_ok", "busy_second"])
+
     def test_stream_every_split_and_duplicate(self):
         for name, marker in trace.MARKERS.items():
             for cut in range(len(marker)+1):

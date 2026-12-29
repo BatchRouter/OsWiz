@@ -208,13 +208,36 @@ Windows capture interval drops from one second to 150 ms while that view
 is open. Actual frame rates also depend on guest load and acknowledgements.
 
 On a Sierra boot DVD, a private 1 MiB serial ring feeds a bounded matcher.
-GuestWiz reads up to 8 KiB per poll and reports each recognized marker
-once. Polls start before display acknowledgements. A full chunk brings the
-next poll forward from one second to 100 ms. Only fixed labels and
-descriptions reach the log and panel.
+GuestWiz normally polls once a second. It drains up to four 8 KiB chunks
+in a turn and schedules another poll in 100 ms if all four were full.
+Polls start before display acknowledgements. The Setup log receives only
+fixed descriptions. The serial log records the first occurrence of each
+label with a separate `OW_LINUX_SIERRA_TIME` observation. Time starts
+immediately before the Sierra VM launch. The observer distinguishes the
+page counts from a page hash warning and a disk root from a network fallback.
 `OW_LINUX_SIERRA_MARKER efi_exit_event` is a loader observation. A Darwin
 banner, mounted Base System and usable Recovery window are separate tests.
 Silence is inconclusive. The generic Intel EFI profile has no Sierra probe.
+
+The paired Sierra preview also records a bounded series of numeric samples
+for up to ten minutes, roughly every five seconds for two minutes and then
+every thirty seconds. All samples use the same monotonic clock.
+
+- `OW_LINUX_PRESSURE` gives current Linux available memory, changes in file
+  refaults, memory stall microseconds and optical reads across the entire
+  outer guest. The longest polling gap and number of full serial reads
+  help identify incomplete coverage. A full read alone cannot prove loss.
+- `OW_LINUX_SIERRA_IO` reports cumulative read operations, bytes, read time
+  in nanoseconds and reported failures for each optical frontend. `loop1`
+  is the boot DVD and `loop2` is the recovery volume. Their underlying
+  file nodes do not count a second time.
+- `OW_LINUX_SIERRA_CPU` gives cumulative Linux scheduling and runnable wait
+  nanoseconds summed over unique Sierra vCPU threads. These counters do
+  not measure time the outer hypervisor kept Linux off a physical core.
+
+Treat `na` and `unavailable` as missing data. Compare changes between
+samples over the same boot phase. A device wait can be followed by a
+successful mount. Do not infer the cause of a delay from one counter.
 
 After both guests start, a stopped preview no longer closes the other
 panel. The manager checks each guest's QMP status on the capture interval.

@@ -694,6 +694,15 @@ impl Machine {
         ))
     }
 
+    pub(super) fn sierra_stats(&mut self) -> io::Result<(u32, Value, Value)> {
+        if self.kind != Kind::Sierra {
+            return invalid("Sierra statistics require the recovery preview");
+        }
+        let disks = self.request(json!({"execute":"query-blockstats"}))?;
+        let cpus = self.request(json!({"execute":"query-cpus-fast"}))?;
+        Ok((self.child.id(), disks, cpus))
+    }
+
     pub fn boot_key(&mut self) -> io::Result<()> {
         if !matches!(self.kind, Kind::Windows | Kind::Deploy) {
             return invalid("only the Windows DVD has a boot key");

@@ -8,6 +8,7 @@ optical previews, temporary Windows installation and prepared app sessions.
 
 | Question | Evidence and next decision |
 | --- | --- |
+| Did Sierra find and mount its startup disk? | [Sierra boot measurements](sierra-first-mount.md) separates VM page initialization, disk selection, filesystem mount and userspace. It also explains the limits of CPU and read measurements. |
 | Can I use Windows while Sierra boots? | [Paired input and Sierra startup](paired-input-and-sierra.md) covers a verified click, keyboard response and boot milestones. The [earlier pointer test](windows-setup-response.md) isolates hover and CPU stability. |
 | Can we retest a new desktop without saving another multi-gigabyte ISO? | [Compact optical preview](../../media/COMPACT-PREVIEW.md) describes the verified layout, the two real guests and the limits of the boot test. |
 | Why do the two previews sometimes stop? | [Nested KVM faults](nested-kvm-fault.md) decodes the failing fetch and compares processor count, acceleration and CPU placement. |

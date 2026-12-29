@@ -8,33 +8,72 @@ const MARKERS: &[(&str, &[u8])] = &[
     ("efi_exit_event", b"OSWIZ_EFI EXIT_BOOT_SERVICES"),
     ("loader_cache_error", b"Error loading kernel cache"),
     ("darwin_16", b"Darwin Kernel Version 16."),
+    ("root_wait", b"Still waiting for root device"),
+    ("root_device_error", b"vfs_mountroot: can't setup bdevvp"),
+    ("root_mount_error", b"cannot mount root, errno = "),
     ("base_system_mount", b"mounted OS X Base System"),
     ("launchd", b"com.apple.xpc.launchd"),
     ("uhci", b"UHCIPCI::attach"),
     ("hid", b"IOHIDEventDriver::attach"),
     ("display_client", b"IOFramebufferUserClient::attach"),
+    ("busy_first", b"busy timeout[0], (240s)"),
+    ("busy_extended_ok", b"busy extended ok[1], (240s,"),
+    ("busy_second", b"busy timeout[1], (240s)"),
     ("dsmos_wait", b"Waiting for DSMOS..."),
     ("dsmos_arrival", b"DSMOS has arrived"),
 ];
 
+// Two XNU messages have variable fields. Validate the entire record before
+// reporting it. A page hash warning and the en0 fallback share the prefixes.
+const OVERLAP: usize = 128;
+const STRUCTURED: &[(&str, &[u8])] = &[
+    ("vm_pages", b"vm_page_bootstrap: "),
+    ("disk_selected", b"BSD root: disk"),
+];
+
+fn number(bytes: &[u8]) -> Option<&[u8]> {
+    let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    (1..=10).contains(&digits).then(|| &bytes[digits..])
+}
+
+fn valid_fields(label: &str, data: &[u8]) -> Option<()> {
+    let mut rest = number(data)?;
+    if label == "vm_pages" {
+        rest = number(rest.strip_prefix(b" free pages and ")?)?.strip_prefix(b" wired pages")?;
+    } else {
+        for _ in 0..2 {
+            if let Some(partition) = rest.strip_prefix(b"s") {
+                rest = number(partition)?;
+            }
+        }
+        rest = number(rest.strip_prefix(b", major ")?)?;
+        rest = number(rest.strip_prefix(b", minor ")?)?;
+    }
+    matches!(rest.first(), Some(b'\r' | b'\n')).then_some(())
+}
+
 #[derive(Default)]
 pub(super) struct Observer {
     tail: Vec<u8>,
-    seen: [bool; MARKERS.len()],
+    seen: [bool; MARKERS.len() + STRUCTURED.len()],
 }
 
 impl Observer {
     pub(super) fn feed(&mut self, data: &[u8]) -> Vec<&'static str> {
         let mut labels = Vec::new();
-        let overlap = MARKERS.iter().map(|(_, m)| m.len()).max().unwrap() - 1;
         for chunk in data.chunks(LIMIT) {
             let mut window = Vec::with_capacity(self.tail.len() + chunk.len());
             window.extend_from_slice(&self.tail);
             window.extend_from_slice(chunk);
             let mut hits = Vec::new();
-            for (i, &(label, marker)) in MARKERS.iter().enumerate() {
+            for (i, &(label, marker)) in MARKERS.iter().chain(STRUCTURED).enumerate() {
                 if !self.seen[i]
-                    && let Some(pos) = window.windows(marker.len()).position(|w| w == marker)
+                    && let Some((pos, _)) =
+                        window.windows(marker.len()).enumerate().find(|(pos, w)| {
+                            *w == marker
+                                && (i < MARKERS.len()
+                                    || valid_fields(label, &window[pos + marker.len()..]).is_some())
+                        })
                 {
                     self.seen[i] = true;
                     hits.push((pos, label));
@@ -44,7 +83,7 @@ impl Observer {
             labels.extend(hits.into_iter().map(|(_, label)| label));
             self.tail.clear();
             self.tail
-                .extend_from_slice(&window[window.len().saturating_sub(overlap)..]);
+                .extend_from_slice(&window[window.len().saturating_sub(OVERLAP)..]);
         }
         labels
     }
@@ -133,7 +172,39 @@ mod tests {
         input.resize(LIMIT * 3, 0xff);
         let mut observer = Observer::default();
         assert_eq!(observer.feed(&input), ["darwin_16"]);
-        assert!(observer.tail.len() < MARKERS.iter().map(|(_, m)| m.len()).max().unwrap());
+        assert!(observer.tail.len() <= OVERLAP);
+    }
+
+    #[test]
+    fn structured_boot_lines_survive_all_splits_and_ignore_similar_warnings() {
+        let input = b"vm_page_bootstrap: WARNING -- strange page hash\nBSD root: en0\n\
+            vm_page_bootstrap: 147810 free pages and 1024 wired pages\r\n\
+            Still waiting for root device\nBSD root: disk12s1s3, major 1, minor 223\n\
+            mounted OS X Base System";
+        for cut in 0..=input.len() {
+            let mut observer = Observer::default();
+            let mut labels = observer.feed(&input[..cut]);
+            labels.extend(observer.feed(&input[cut..]));
+            assert_eq!(
+                labels,
+                [
+                    "vm_pages",
+                    "root_wait",
+                    "disk_selected",
+                    "base_system_mount"
+                ]
+            );
+            assert!(observer.feed(input).is_empty());
+        }
+        assert!(
+            Observer::default()
+                .feed(
+                    b"BSD root: disk4, major 1, minor ?\n\
+            BSD root: disk0, major 4,\nminor 1\n\
+            vm_page_bootstrap: 1 free pages and 2 wired pages"
+                )
+                .is_empty()
+        );
     }
 
     #[test]

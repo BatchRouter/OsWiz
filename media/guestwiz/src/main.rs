@@ -6,6 +6,7 @@ mod frame;
 mod machine;
 mod milestones;
 mod optical;
+mod pressure;
 
 use machine::{Kind, Machine};
 use serde_json::json;
@@ -160,11 +161,19 @@ fn marker_message(label: &str) -> &'static str {
         }
         "loader_cache_error" => "Sierra loader reported a kernel cache error.",
         "darwin_16" => "Sierra reported the Darwin 16 kernel banner.",
+        "vm_pages" => "Sierra initialized virtual memory.",
+        "root_wait" => "Sierra is waiting for its startup volume. It can retry.",
+        "disk_selected" => "Sierra selected a startup disk. Waiting for the filesystem to mount.",
+        "root_device_error" => "Sierra could not prepare the startup disk.",
+        "root_mount_error" => "Sierra reported a failed mount attempt. It can retry.",
         "base_system_mount" => "Sierra reported mounting OS X Base System.",
         "launchd" => "Sierra reported launchd activity.",
         "uhci" => "Sierra reported USB controller initialization.",
         "hid" => "Sierra reported an input driver attaching.",
         "display_client" => "Sierra reported a framebuffer client. A desktop is still unconfirmed.",
+        "busy_first" => "Sierra reported a device wait timeout. Checking for later progress.",
+        "busy_extended_ok" => "Sierra reported that an extended device wait succeeded.",
+        "busy_second" => "Sierra reported a second device wait timeout.",
         "dsmos_wait" => "Sierra reported waiting for DSMOS.",
         "dsmos_arrival" => "Sierra reported DSMOS arrival.",
         _ => "Sierra reported boot activity.",
@@ -208,14 +217,18 @@ fn preview(panel: &mut UnixStream, boot_disc: bool, interactive: bool) -> io::Re
         stage(panel, 2, "Starting Sierra recovery inside OsWiz")?;
         Kind::Sierra
     };
+    let sierra_start = Instant::now();
     let mut mac = Some(Machine::start_with_media(intel, views.as_ref())?);
+    let mut observer = (boot_disc && intel == Kind::Sierra).then(milestones::Observer::default);
+    let mut monitor = observer
+        .as_ref()
+        .map(|_| pressure::Monitor::start(sierra_start));
     stage(panel, 3, "Starting Tiny11 inside OsWiz")?;
     let mut windows = Some(Machine::start_with_media(Kind::Windows, views.as_ref())?);
     let accelerated = windows.as_ref().is_some_and(Machine::accelerated);
     let start = Instant::now();
     let mut capture_at = start;
     let mut intel_at = start;
-    let mut observer = (boot_disc && intel == Kind::Sierra).then(milestones::Observer::default);
     let mut observe_at = start;
     let mut pending_labels = Vec::new();
     let mut input = controls::Decoder::default();
@@ -304,22 +317,33 @@ fn preview(panel: &mut UnixStream, boot_disc: bool, interactive: bool) -> io::Re
             preview_tick(panel, &mut mac, &mut mac_view, intel, false)?;
             intel_at = now + Duration::from_secs(1);
         }
-        // Drain from startup independently of frame acknowledgements. A full
-        // chunk schedules a follow-up after input and both displays get a turn.
+        // Bound each drain so that input and both displays still get a turn.
         if now >= observe_at
             && let (Some(vm), Some(trace)) = (mac.as_mut(), observer.as_mut())
         {
-            match vm.observe_sierra(trace) {
-                Ok((labels, full)) => {
-                    observe_at = now + Duration::from_millis(if full { 100 } else { 1000 });
-                    for label in labels {
-                        println!("OW_LINUX_SIERRA_MARKER {label}");
-                        pending_labels.push(label);
-                    }
-                }
-                Err(_) => {
+            for _ in 0..4 {
+                let Ok((labels, full)) = vm.observe_sierra(trace) else {
                     println!("OW_LINUX_SIERRA_OBSERVATION_UNAVAILABLE");
                     observer = None;
+                    break;
+                };
+                observe_at = now + Duration::from_millis(if full { 100 } else { 1000 });
+                for label in labels {
+                    println!("OW_LINUX_SIERRA_MARKER {label}");
+                    println!(
+                        "OW_LINUX_SIERRA_TIME {label} age_ms={}",
+                        sierra_start.elapsed().as_millis()
+                    );
+                    pending_labels.push(label);
+                }
+                if let Some(stats) = monitor.as_mut()
+                    && stats.poll(vm, full).is_err()
+                {
+                    println!("OW_LINUX_SIERRA_METRICS_UNAVAILABLE");
+                    monitor = None;
+                }
+                if !full {
+                    break;
                 }
             }
         }
