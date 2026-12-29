@@ -2,6 +2,7 @@
 from contextlib import contextmanager, nullcontext, redirect_stderr
 import io
 from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -49,6 +50,25 @@ class CompactPreview(unittest.TestCase):
         self.assertEqual(events, ["lock", "release"])
         write.assert_not_called()
 
+    def test_temp_uses_canonical_name_and_checks_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            self.assertEqual(preview.scratch_root(tmp), path.resolve(strict=True))
+            original = preview.setup_state._check
+            seen = 0
+
+            def swap(folder, **kwargs):
+                nonlocal seen
+                identity = original(folder, **kwargs)
+                if folder.name == path.name:
+                    seen += 1
+                    if seen == 2:
+                        return [-1, -1]
+                return identity
+
+            with patch.object(preview.setup_state, "_check", swap), self.assertRaisesRegex(ValueError, "identity"):
+                preview.scratch_root(tmp)
+
     def test_check_memory_before_launch(self):
         for ram, commit in ((9, 20), (20, 9), (10, 10)):
             def fill(status):
@@ -84,7 +104,7 @@ class CompactPreview(unittest.TestCase):
               patch.object(preview.setup_host, "wait_shell", side_effect=lambda _: events.append("active"))):
             # A CI checkout can exceed the AF_UNIX limit. Keep the synthetic
             # private directory short without opening a socket or touching it.
-            with patch.object(Path, "absolute", return_value=Path(Path.cwd().anchor)):
+            with patch.object(preview, "scratch_root", return_value=Path(Path.cwd().anchor)):
                 preview.run(preview.arguments(self.base + self.pair + ["--check-only"]))
                 process.assert_not_called()
                 memory.assert_not_called()

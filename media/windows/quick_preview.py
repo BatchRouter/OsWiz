@@ -130,6 +130,19 @@ def check_memory():
         raise ValueError("Allow 10 GiB of available RAM and commit capacity for the compact preview")
 
 
+def scratch_root(tmp):
+    # Windows can supply a DOS short name in TEMP. Expand only this newly
+    # created directory. Preserve strict path checks for user-selected media.
+    path = Path(tmp).absolute()
+    for parent in reversed(path.parents):
+        setup_state._check(parent, directory=True, parent=True)
+    identity = setup_state._check(path, directory=True, parent=True)
+    resolved = path.resolve(strict=True)
+    if setup_state._check(resolved, directory=True, parent=True) != identity:
+        raise ValueError("Temporary directory identity changed")
+    return resolved
+
+
 def run(args):
     if sys.platform != "win32":
         raise ValueError("The compact preview uses Windows file locks")
@@ -137,7 +150,7 @@ def run(args):
     if args.boot and not qemu:
         raise ValueError("Select QEMU with WHPX to boot a preview")
     with tempfile.TemporaryDirectory(prefix="owp-") as tmp:
-        folder = Path(tmp).absolute() / "vm"
+        folder = scratch_root(tmp) / "vm"
         setup_state._mkdir(folder)
         if not setup_state._private(folder, True) or len(str(folder / "log.sock").encode()) >= 108:
             raise ValueError("Use a short private local temporary directory")

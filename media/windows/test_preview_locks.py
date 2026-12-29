@@ -13,7 +13,8 @@ class PreviewLocks(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        # A Windows runner can export a DOS short name in TEMP.
+        self.root = Path(temp.name).resolve(strict=True)
         self.folder = self.root / "parent" / "source"
         self.folder.mkdir(parents=True)
         self.path = self.folder / "Input.bin"
