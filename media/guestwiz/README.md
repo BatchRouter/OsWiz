@@ -285,8 +285,17 @@ DVD positions. It never contains a filesystem path.
 | Earlier desktop or earlier recovery layout | `ow-win-vars` | Host supplies two read-only slices |
 
 The console connects to its viewer before verifying the recovery disc.
-Windows boots independently. Look for `OW_LINUX_SIERRA_DVD`, the device
-name, then the progress reports and `OW_LINUX_DVD_VERIFIED`. The latter
+When the prepared Windows VM uses KVM, GuestWiz delays the local Sierra
+console's disk reads and CPU emulation to reduce competing work at boot.
+Look for `OW_LINUX_SIERRA_WAIT`, then `OW_LINUX_SIERRA_START` with
+`linked` when the Windows app channel connects, `ended` if the Windows
+session exits first, or `deadline` after 180 seconds without either
+signal. The last two cases let Sierra start even when Windows fails.
+The wait applies to both local recovery layouts. It does not delay the
+two-installer preview or an external Mac connection.
+
+For the DVD layout look for `OW_LINUX_SIERRA_DVD`, the device name,
+then the progress reports and `OW_LINUX_DVD_VERIFIED`. The latter
 requires the embedded Intel image hash, the pinned recovery partition
 hash and two read-only loop devices. Sierra gets only loop1 and loop2.
 Linux skips a second read of the unused Windows installer and leaves
@@ -313,6 +322,26 @@ text in Notepad and a second attempt opened Character Map. A mouse click
 selected a character, both windows closed and Windows shut down cleanly.
 This result does not establish a reliable launch at first sign-in.
 
+Two boots with staggered starts and two Windows CPUs reached Notepad
+in 120 and 145 seconds. One accepted input and opened Character Map
+beside Sierra. The other stopped replying to input after Sierra started.
+FileWiz and the Windows shutdown control still responded. The log showed
+an unanswered input request and a port close. These observations cannot
+establish that concurrent startup caused the earlier crashes.
+
+The paired single-CPU test used one 1920 × 1080 WHPX window, KVM
+for Windows and TCG for Sierra. Notepad opened in 145 seconds. After
+the recovery console appeared, Notepad accepted text. Character Map
+failed to open once, then opened on retry and responded to a click
+alongside FileWiz. Both app windows closed through their title
+bars. The viewer reported `KWL_LAUNCHER_ENDED` and the Windows VM
+exited with status zero. This does not establish a speed or reliability gain.
+Sierra still showed read-only boot text. A separate packaging test with
+a missing header library search path prevented the viewer from starting.
+The `ended` signal released Sierra independently. Follow the
+[viewer link instructions](../windows/HANDOFF.md#update-the-windows-app-panel-in-the-handoff-cd)
+to include the relative library search path.
+
 After 20 seconds without a complete response to a pending request, the
 panel warns once. Check the following guest log entries together.
 
@@ -337,9 +366,13 @@ stalled before its first disk read. The two-CPU profile reached Notepad,
 accepted keyboard input and shut down on request. The cause of the earlier
 failures is still unknown. The manager now reports a failed child process
 even if ShellWiz remains responsive.
-After a normal shutdown, the renderer can report an interrupted app
-stream when the provider disconnects. Check for the preceding shutdown
-request and `OW_LINUX_GUEST_STOPPED Apps exit status: 0`.
+After a normal shutdown expect `OW_LINUX_APP_SHUTDOWN`, exit status
+zero for the Windows guest and `KWL_LAUNCHER_ENDED`. GuestWiz and
+the viewer use a [local end record](../integration/GUEST-SURFACES.md#ending-a-local-launcher-session)
+to distinguish this from a dropped connection. If a reply never arrived,
+the guest can exit successfully while the viewer reports an error. Check
+both logs. Earlier builds could report an interrupted stream even after
+the last reply arrived and the VM shut down successfully.
 Closing the QEMU window or VMWiz ends the entire desktop, including Sierra.
 
 ### Show selected Mac windows beside Windows apps
@@ -384,7 +417,9 @@ events stay inside the Linux VM.
 | vde | ow-base | Earlier Sierra recovery layout only | Read-only second DVD for Sierra |
 
 All block devices are read-only at the outer boundary. The inner
-Windows app VM has two virtual CPUs and 4 GiB of RAM in either mode.
+Windows app VM has 4 GiB of RAM and normally two virtual CPUs. The
+prepared KVM session paired with local Sierra uses one Windows CPU.
+Look for `OW_LINUX_APP_PAIRED_CPUS 1` in this profile.
 Only the accelerated Windows installer uses four virtual CPUs. GuestWiz validates
 the app protocol on private Unix sockets inside Linux. It accepts a
 fixed launcher greeting, four window slots, bounded image updates,

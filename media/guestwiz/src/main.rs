@@ -9,7 +9,8 @@ use machine::{Kind, Machine};
 use serde_json::json;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::time::{Duration, Instant};
 
 fn invalid<T>(message: &'static str) -> io::Result<T> {
@@ -235,12 +236,52 @@ fn preview(panel: &mut UnixStream, boot_disc: bool) -> io::Result<()> {
     }
 }
 
+// Only the two prepared-guest managers share this socket. Let Windows finish
+// its initial disk and CPU burst before reading the DVD and starting TCG.
+const SIERRA_START: &str = "/run/guestwiz-sierra.start";
+
+fn release_sierra(event: u8) {
+    // The console is optional and may already have reached its deadline.
+    if std::path::Path::new(SIERRA_START).exists() {
+        let _ = UnixDatagram::unbound().and_then(|socket| {
+            socket.set_nonblocking(true)?;
+            socket.send_to(&[event], SIERRA_START)
+        });
+    }
+}
+
+fn wait_for_windows(socket: &UnixDatagram, timeout: Duration) -> io::Result<&'static str> {
+    socket.set_read_timeout(Some(timeout))?;
+    let mut event = [0; 2];
+    match socket.recv(&mut event) {
+        Ok(1) if event[0] == b'R' => Ok("linked"),
+        Ok(1) if event[0] == b'E' => Ok("ended"),
+        Ok(_) => invalid("invalid guest start signal"),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) =>
+        {
+            Ok("deadline")
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn recovery_console(dvd: bool) -> io::Result<()> {
     let second = if dvd {
         machine::check_discs(&[Kind::Apps])?;
         Some(machine::second_dvd()?)
     } else {
         machine::check_discs(&[Kind::Apps, Kind::SierraConsole])?;
+        None
+    };
+    let gate = if std::path::Path::new("/run/guestwiz-kvm.ready").is_file() {
+        let socket = UnixDatagram::bind(SIERRA_START)?;
+        fs::set_permissions(SIERRA_START, fs::Permissions::from_mode(0o600))?;
+        Some(socket)
+    } else {
         None
     };
     let path = "/run/wiz/macos.sock";
@@ -253,6 +294,12 @@ fn recovery_console(dvd: bool) -> io::Result<()> {
     drop(listener);
     fs::remove_file(path)?;
     viewer.set_write_timeout(Some(Duration::from_secs(8)))?;
+    if let Some(socket) = gate {
+        println!("OW_LINUX_SIERRA_WAIT");
+        let reason = wait_for_windows(&socket, Duration::from_secs(180));
+        fs::remove_file(SIERRA_START)?;
+        println!("OW_LINUX_SIERRA_START {}", reason?);
+    }
     let media = if let Some(second) = second {
         // Verify after accepting the viewer so Windows and ShellWiz do not
         // wait on a complete recovery DVD read before they can start.
@@ -329,6 +376,9 @@ fn main() -> io::Result<()> {
         println!("OW_LINUX_PREVIEW_REQUEST");
         preview(&mut panel, boot_disc)
     };
+    if apps && !fresh {
+        release_sierra(b'E');
+    }
     if let Err(e) = &result {
         println!("OW_LINUX_SESSION_ERROR {:?}", e.kind());
         let _ = stage(
@@ -353,6 +403,21 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recovery_waits_for_link_or_exit_with_a_finite_deadline() {
+        let (sender, gate) = UnixDatagram::pair().unwrap();
+        let wait = || wait_for_windows(&gate, Duration::from_millis(20));
+        sender.send(b"R").unwrap();
+        assert_eq!(wait().unwrap(), "linked");
+        sender.send(b"E").unwrap();
+        assert_eq!(wait().unwrap(), "ended");
+        for invalid in [&b"RX"[..], b"?", b""] {
+            sender.send(invalid).unwrap();
+            assert_eq!(wait().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+        assert_eq!(wait().unwrap(), "deadline");
+    }
+
     #[test]
     fn only_a_preview_can_start() {
         for data in [

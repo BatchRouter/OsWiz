@@ -223,6 +223,13 @@ static int receive_frame(int fd) {
     if (have < need) return 0;
     unsigned id = word(frame + 4), w = word(frame + 6), h = word(frame + 8);
     unsigned flags = word(frame + 10), op = flags >> 8;
+    // GuestWiz sends this only after a requested Windows shutdown. A raw
+    // disconnect, truncated frame or missing reply remains a stream error.
+    if (!memcmp(frame, "WZE1", 4)) {
+        if (launcher < 0 || have != HEADER || queued || id || w || h || flags) return -1;
+        puts("KWL_LAUNCHER_ENDED");
+        return 1;
+    }
     if (!memcmp(frame, "WZL1", 4) || !memcmp(frame, "WZL2", 4) || !memcmp(frame, "WZL3", 4)) {
         unsigned resize = frame[3] != '1', about = frame[3] == '3';
         if (mode || id || w != (about ? 7u : 3u) || h != resize || flags) return -1;
@@ -495,7 +502,10 @@ static int run(int fd) {
         if (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) return 1;
         if (fds[2].revents & (POLLERR | POLLHUP | POLLNVAL)) return 1;
         if ((fds[2].revents & POLLIN) && handle_launch(fd)) return 1;
-        if (fds[0].revents && receive_frame(fd)) return 1;
+        if (fds[0].revents) {
+            int result = receive_frame(fd);
+            if (result) return result < 0;
+        }
     }
     return 0;
 }

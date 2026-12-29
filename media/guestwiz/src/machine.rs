@@ -87,7 +87,7 @@ impl Kind {
         }
     }
 
-    fn args(self, ready: bool, boot_disc: bool) -> Vec<String> {
+    fn args(self, ready: bool, boot_disc: bool, local_recovery: bool) -> Vec<String> {
         let kvm = self.use_kvm(ready);
         let cpu = match self {
             Self::Sierra | Self::SierraConsole => "Penryn",
@@ -122,7 +122,7 @@ impl Kind {
             "-cpu",
             if kvm { "host" } else { cpu },
             "-smp",
-            if kvm && self == Self::Deploy {
+            if kvm && (self == Self::Deploy || (self == Self::Apps && local_recovery)) {
                 "1"
             } else if kvm && self == Self::Windows {
                 "4"
@@ -474,8 +474,12 @@ impl Machine {
         let timeout = if kind == Kind::Deploy { 60 } else { 8 };
         control.set_read_timeout(Some(Duration::from_secs(timeout)))?;
         control.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let local_recovery = kind == Kind::Apps && Path::new(super::SIERRA_START).exists();
+        if local_recovery && kvm {
+            println!("OW_LINUX_APP_PAIRED_CPUS 1");
+        }
         let child = Command::new("/opt/guestwiz/loader")
-            .args(kind.args(kvm, views.is_some()))
+            .args(kind.args(kvm, views.is_some(), local_recovery))
             .current_dir(dir)
             .env_clear()
             .env("QEMU_MODULE_DIR", "/opt/guestwiz/lib")
@@ -752,8 +756,16 @@ mod tests {
     #[test]
     fn kvm_is_for_windows_only_and_preserves_device_isolation() {
         for kind in [Kind::Windows, Kind::Apps, Kind::Sierra, Kind::SierraConsole] {
-            let soft = kind.args(false, false);
-            let mut accelerated = kind.args(true, false);
+            let soft = kind.args(false, false, false);
+            let mut accelerated = kind.args(true, false, false);
+            assert_eq!(kind.args(false, false, true), soft);
+            let mut paired = kind.args(true, false, true);
+            if kind == Kind::Apps {
+                let i = paired.iter().position(|v| v == "-smp").unwrap() + 1;
+                assert_eq!(paired[i], "1");
+                paired[i] = "2".into();
+            }
+            assert_eq!(paired, accelerated);
             if matches!(kind, Kind::Sierra | Kind::SierraConsole) {
                 assert_eq!(accelerated, soft);
                 assert!(soft.windows(2).any(|p| p == ["-cpu", "Penryn"]));
@@ -822,7 +834,7 @@ mod tests {
             Kind::Sierra,
             Kind::SierraConsole,
         ] {
-            let args = kind.args(true, true);
+            let args = kind.args(true, true, false);
             let setup = kind == Kind::Deploy;
             assert_eq!(args.windows(2).any(|p| p == ["-bios", SETUP_BIOS]), setup);
             assert_eq!(
@@ -850,8 +862,8 @@ mod tests {
         assert!(!approved("1", "ow-new-dvd2", "ow-new-ticket", "8"));
         assert!(approved("1", "ow-new-usb", "ow-new-usb", "2880"));
         assert!(!approved("1", "ow-new-usb", "ow-new-usb", "2881"));
-        let setup = Kind::Deploy.args(true, true);
-        let apps = Kind::FreshApps.args(true, false);
+        let setup = Kind::Deploy.args(true, true, false);
+        let apps = Kind::FreshApps.args(true, false, false);
         let winpe = if cfg!(feature = "software-setup") {
             "tcg,thread=multi"
         } else {
@@ -910,7 +922,7 @@ mod tests {
         assert!(!approved("1", "ow-win-vars", "ow-win-vars", "4096"));
         assert!(approved("1", "ow-win-vars", "ow-win-vars", "1056"));
         assert!(!approved("1", "ow-win-tools", "ow-win-tools", "134217728"));
-        let args = Kind::Apps.args(false, false);
+        let args = Kind::Apps.args(false, false, false);
         let drives: Vec<_> = args
             .windows(2)
             .filter(|p| p[0] == "-drive")
@@ -944,7 +956,7 @@ mod tests {
             Kind::Apps,
             Kind::FreshApps,
         ] {
-            let args = kind.args(true, true);
+            let args = kind.args(true, true, false);
             let legacy = matches!(kind, Kind::Sierra | Kind::SierraConsole);
             for name in [
                 "ich9-usb-uhci1,id=uhci,addr=1d.0",
@@ -968,7 +980,7 @@ mod tests {
             (Kind::Sierra, vec!["/dev/loop1", "/dev/loop2"]),
             (Kind::SierraConsole, vec!["/dev/loop1", "/dev/loop2"]),
         ] {
-            let args = kind.args(true, true);
+            let args = kind.args(true, true, false);
             assert_eq!(
                 args.iter().any(|a| a == "-no-shutdown"),
                 kind != Kind::SierraConsole
@@ -993,7 +1005,7 @@ mod tests {
     #[test]
     fn guests_receive_only_their_own_optical_drives() {
         for kind in [Kind::Windows, Kind::Sierra, Kind::SierraConsole] {
-            let args = kind.args(false, false);
+            let args = kind.args(false, false, false);
             let option = |s: &str| args[args.iter().position(|v| v == s).unwrap() + 1].as_str();
             assert_eq!(option("-nic"), "none");
             assert_eq!(option("-display"), "none");

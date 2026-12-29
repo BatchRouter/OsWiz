@@ -272,6 +272,28 @@ def check_launch(binary, path, d, decorated):
             assert proc.wait(5) == 1  # provider disconnected
             assert not address.exists()
 
+        end = HEADER.pack(b"WZE1", 0, 0, 0, 0)
+        with viewer(binary, path) as (proc, link):
+            link.sendall(greeting)
+            report(proc, "KWL_LAUNCHER_READY")
+            link.sendall(end[:5])
+            link.sendall(end[5:])
+            report(proc, "KWL_LAUNCHER_ENDED")
+            assert proc.wait(5) == 0 and not address.exists()
+        for invalid in (end, greeting + end[:9], greeting + end[:-1] + b"\1"):
+            with viewer(binary, path) as (proc, link):
+                link.sendall(invalid)
+                link.shutdown(socket.SHUT_WR)
+                assert proc.wait(5) == 1
+                assert b"KWL_SURFACE_ERROR" in proc.stderr.read()
+        with viewer(binary, path) as (proc, link):
+            link.sendall(greeting)
+            report(proc, "KWL_LAUNCHER_READY")
+            launch(1, 1)
+            link.sendall(end)
+            assert proc.wait(5) == 1  # missing reply
+            assert b"KWL_SURFACE_ERROR" in proc.stderr.read()
+
         for bad in (HEADER.pack(b"WZA1", 2, 0, 0, 0x404), HEADER.pack(b"WZA1", 1, 1, 0, 0x404),
                     HEADER.pack(b"WZA1", 1, 8, 8, 0x101), HEADER.pack(b"WZA1", 1, 8, 8, 0x204),
                     HEADER.pack(b"WZA1", 1, 0, 0, 0x304), HEADER.pack(b"WZA1", 1, 961, 8, 0x104)):

@@ -153,8 +153,20 @@ cannot run the WZL2 launcher. The updated desktop still accepts WZL1 CDs.
   click and close events as WZA1. Count always means capacity 4, so
   patch flags are `0x204` and close flags are `0x304`. A successful
   close frees the ID for reuse, even after the last window closes.
-  The channel stays open until disconnect. Shut down Windows through
+  The channel stays open for more launches. Shut down Windows through
   the installed guest controls.
+
+### Ending a local launcher session
+
+Only the GuestWiz supervisor inside Linux sends the local viewer a
+little-endian `<4sHHHH>` end record `(WZE1, 0, 0, 0, 0)`. It first
+checks for a requested shutdown and successful VM exit, then stops the
+relay between requests. The Windows provider cannot forward this record.
+The viewer requires an active WZL launcher, an exact header and no
+pending replies. Success logs `KWL_LAUNCHER_ENDED` and removes the
+launcher socket. Unexpected disconnection, a partial request or response,
+or an end record during an outstanding request still indicates failure.
+Rebuild the viewer and GuestWiz together for clean shutdown reporting.
 
 ### Optional WZL3 About Windows lab
 

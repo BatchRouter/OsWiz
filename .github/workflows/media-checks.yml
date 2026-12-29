@@ -65,6 +65,20 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --bin setupwiz --tests -- -D warnings
           cargo test --locked --bin setupwiz
+      - name: Exercise the ShellWiz window viewer in the guest directory layout
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libx11-dev libxtst6 xvfb xauth
+          cargo build --locked --lib --manifest-path media/setupwiz/Cargo.toml
+          root="$RUNNER_TEMP/desktop/usr/local"
+          mkdir -p "$root/bin" "$root/lib"
+          cp media/setupwiz/target/debug/libwiz_header.so "$root/lib/"
+          cc -std=c11 -Wall -Wextra -Werror -O2 -DOSWIZ_WIZ_HEADER \
+            media/integration/surfaces.c -L"$root/lib" -lwiz_header \
+            '-Wl,-rpath,$ORIGIN/../lib' -lX11 -o "$root/bin/wiz-surfaces"
+          env -u LD_LIBRARY_PATH python3 -B media/integration/check_surfaces.py \
+            "$root/bin/wiz-surfaces" "$(command -v Xvfb)" --wiz-header
   linux:
     if: inputs.profile != 'macos-26'
     runs-on: ubuntu-24.04

@@ -22,6 +22,7 @@ fn request(panel: &mut (impl Read + Write)) -> io::Result<()> {
 
 enum Notice {
     Linked,
+    IdleEof,
     Waiting(Instant, &'static str),
     Phase(&'static str),
     Replied(Option<Launch>),
@@ -144,7 +145,17 @@ fn exchange(
     let mut slots = [Window::default(); 4];
     loop {
         let mut event = [0; 8];
-        linux.read_exact(&mut event)?;
+        // A supervisor shutdown can wake the reader between complete
+        // requests. Never acknowledge a partial request as an idle link.
+        let n = match linux.read(&mut event) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            other => other?,
+        };
+        if n == 0 {
+            let _ = tx.send(Notice::IdleEof);
+            return Ok(());
+        }
+        linux.read_exact(&mut event[n..])?;
         let [id, op, a, b] = words(&event);
         if !(1..=4).contains(&id) {
             return invalid("invalid app slot");
@@ -249,6 +260,25 @@ fn exchange(
     }
 }
 
+// Called only after requested shutdown and a successful child exit. Wake
+// the reader, then wait for it to relinquish the stream at a frame boundary.
+// A stalled or broken relay must never manufacture a successful end.
+fn finish_viewer(mut viewer: UnixStream, rx: &mpsc::Receiver<Notice>) -> io::Result<()> {
+    viewer.shutdown(std::net::Shutdown::Read)?;
+    let until = Instant::now() + Duration::from_secs(1);
+    while let Ok(notice) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        match notice {
+            Notice::IdleEof => {
+                viewer.set_write_timeout(Some(Duration::from_secs(1)))?;
+                return viewer.write_all(b"WZE1\0\0\0\0\0\0\0\0");
+            }
+            Notice::Failed => break,
+            _ => {}
+        }
+    }
+    invalid("Windows viewer did not finish at a frame boundary")
+}
+
 pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::Result<()> {
     request(panel)?;
     stage(panel, 1, "ShellWiz started inside OsWiz")?;
@@ -294,7 +324,9 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::R
     stage(
         panel,
         3,
-        if vm.accelerated() {
+        if !fresh && vm.accelerated() && std::path::Path::new(super::SIERRA_START).exists() {
+            "Booting Windows with KVM first. Sierra recovery will follow."
+        } else if vm.accelerated() {
             "Booting Windows with KVM hardware acceleration inside Linux"
         } else {
             "Booting Windows with software CPU emulation inside Linux"
@@ -302,6 +334,7 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::R
     )?;
     // Bound the diagnostic queue, including during rapid key repeat.
     let (tx, rx) = mpsc::sync_channel(256);
+    let viewer = linux.try_clone()?;
     thread::spawn(move || {
         if let Err(e) = exchange(windows, linux, &tx) {
             println!("OW_LINUX_APP_LINK_ENDED {e}");
@@ -344,9 +377,14 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::R
                 }
                 Notice::Linked => {
                     linked = true;
+                    if !fresh {
+                        super::release_sierra(b'R');
+                    }
                     stage(panel, 4, "Windows is ready in ShellWiz")?;
                 }
-                Notice::Failed if !stopping => return invalid("Windows app stream stopped"),
+                Notice::Failed | Notice::IdleEof if !stopping => {
+                    return invalid("Windows app stream stopped");
+                }
                 _ => {}
             }
         }
@@ -422,12 +460,50 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::R
             Err(e) => return Err(e),
         }
     }
+    if stopping
+        && linked
+        && vm.clean_exit()?
+        && let Err(e) = finish_viewer(viewer, &rx)
+    {
+        println!("OW_LINUX_APP_VIEWER_INTERRUPTED {:?}", e.kind());
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clean_end_requires_the_relay_to_stop_between_requests() {
+        for partial in [false, true] {
+            let (mut win, provider) = UnixStream::pair().unwrap();
+            let (mut desk, viewer) = UnixStream::pair().unwrap();
+            let wake = viewer.try_clone().unwrap();
+            desk.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let (tx, rx) = mpsc::sync_channel(256);
+            let worker = thread::spawn(move || exchange(provider, viewer, &tx));
+            win.write_all(GREETING).unwrap();
+            desk.read_exact(&mut [0; 12]).unwrap();
+            assert!(matches!(rx.recv().unwrap(), Notice::Linked));
+            if partial {
+                desk.write_all(&[1, 0, 4]).unwrap();
+                desk.shutdown(std::net::Shutdown::Write).unwrap();
+                assert_eq!(
+                    worker.join().unwrap().unwrap_err().kind(),
+                    io::ErrorKind::UnexpectedEof
+                );
+                assert!(finish_viewer(wake, &rx).is_err());
+            } else {
+                finish_viewer(wake, &rx).unwrap();
+                worker.join().unwrap().unwrap();
+                let mut end = [0; 12];
+                desk.read_exact(&mut end).unwrap();
+                assert_eq!(&end, b"WZE1\0\0\0\0\0\0\0\0");
+            }
+            assert_eq!(desk.read(&mut [0; 1]).unwrap(), 0);
+        }
+    }
+
     #[test]
     fn a_stalled_request_warns_once_and_can_recover() {
         let now = Instant::now();
@@ -472,10 +548,7 @@ mod tests {
         frame[4] = 2;
         roundtrip(&mut win, &mut desk, [2, 0, 4, 0, 2, 0, 0, 0], &frame);
         desk.shutdown(std::net::Shutdown::Write).unwrap();
-        assert_eq!(
-            worker.join().unwrap().unwrap_err().kind(),
-            io::ErrorKind::UnexpectedEof
-        );
+        worker.join().unwrap().unwrap();
         let mut first = true;
         let mut messages = Vec::new();
         for notice in rx {
