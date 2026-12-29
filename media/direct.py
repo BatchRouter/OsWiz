@@ -213,7 +213,7 @@ def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linu
 
 
 def assemble(base, digest, kernel, ports, target, *, app_overlay=None, linux_guests=None, linux_kvm=None,
-             linux_ata=None, linux_display=None, linux_setup_bios=None):
+             linux_ata=None, linux_display=None, linux_setup_bios=None, playback=None):
     import pycdlib
     from pycdlib.pycdlibexception import PyCdlibException
     if not kernel.startswith(struct.pack("<II", 0x1badb002, 0x10003)) or b"KW_HANDOFF_LINUX" not in kernel:
@@ -227,10 +227,16 @@ def assemble(base, digest, kernel, ports, target, *, app_overlay=None, linux_gue
                                                   "fresh_media", "intel_media")):
             raise ValueError("Use a pinned standalone ShellWiz ISO without guest media")
         script = (ROOT / "media/desktop/session").read_bytes().replace(b"\r\n", b"\n")
+        if playback is not None:
+            if not linux_display or any((app_overlay, linux_guests, linux_kvm, linux_ata, linux_setup_bios)):
+                raise ValueError("Playback requires a standalone VGA desktop")
+            script = playback.session(script)
         guest = payload(original.read(original.section(GUEST)[0], 320 << 20), ports, script,
                         app_overlay=app_overlay, linux_guests=linux_guests, linux_kvm=linux_kvm,
                         linux_ata=linux_ata, linux_display=linux_display, linux_setup_bios=linux_setup_bios,
                         capabilities=meta)
+        if playback is not None:
+            guest = playback.append_to(guest)
         meta["desktop_mode"] = MODE
         if linux_ata is not None:
             meta["guest_media"] = "ahci-v1"

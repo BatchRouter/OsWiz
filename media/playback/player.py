@@ -135,7 +135,7 @@ def run(binary, clip, sha, mode, root, extra=()):
     if mode == "none" and (details["video_decoder"] != ["avcodec"] or
                            details["hw_decoder"] or details["hardware_messages"]):
         raise RuntimeError("The requested software path was not confirmed")
-    if not (decoded and displayed and 28_000 <= elapsed <= 90_000):
+    if not (decoded and displayed and details["eof"] and 28_000 <= elapsed <= 90_000):
         raise RuntimeError("Unexpected frame counts or playback duration")
     return dict(os=platform.system(), arch=platform.machine(), requested=mode, sha256=sha,
                 frames=1800, first_counter_ms=first, elapsed_ms=elapsed,
