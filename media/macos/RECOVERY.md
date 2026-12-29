@@ -40,6 +40,30 @@ private because they can include identifiers.
   reported a memory allocation failure while loading the kernel cache. This
   happened earlier than the normal boot, before graphical startup.
 
+### Input after framebuffer attachment
+
+Two further diskless tests used the same two optical devices, two
+emulated Penryn CPUs and 2 GiB of RAM. These tests captured the inner
+1280 × 800 display directly. The outer OsWiz desktop uses 1920 × 1080.
+
+1. In a 615-second run the cursor spun in the top-left corner. Two
+   absolute movements did not move it. QEMU still reported the PS/2
+   mouse as current, leaving the choice of input device in doubt.
+2. In a 636-second run, at 600 seconds, the harness selected the USB
+   tablet with [mouse_set](https://www.qemu.org/docs/master/system/monitor.html)
+   and checked [query-mice](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html#command-query-mice).
+   QEMU reported the absolute tablet as current before movement and
+   after both requests. The targets were (320, 266) and (960, 533).
+   All pixel changes stayed within the top-left 21 × 22 pixels. The
+   serial log and recovery DVD read counter remained unchanged through
+   the last capture. No Recovery controls appeared.
+
+This rules out a wrong active QEMU mouse as the sole explanation for
+that second run. It does not show that Darwin received HID events.
+For a further input diagnostic, first verify USB controller and HID
+device attachment inside the guest, independently of the QEMU device
+list. Keep the console read-only until input and a usable UI are verified.
+
 The [XNU trace flags](https://github.com/apple-oss-distributions/xnu/blob/xnu-3789.70.16/iokit/IOKit/IOKitDebug.h)
 and [IOService attachment logging](https://github.com/apple-oss-distributions/xnu/blob/xnu-3789.70.16/iokit/Kernel/IOService.cpp)
 explain what the trace records. The [Sierra framebuffer implementation](https://github.com/apple-oss-distributions/IOGraphics/blob/IOGraphics-515.3/IOGraphicsFamily/IOFramebuffer.cpp)
