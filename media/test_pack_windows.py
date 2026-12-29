@@ -12,11 +12,24 @@ from unittest.mock import patch
 from disc import Archive, Disc, Extent
 from macos.intel_media import INTEL
 from macos.test_intel_media import fixture
-from pack_windows import assemble, transfer, native_layout, MAC, WINDOWS
+from pack_windows import assemble, transfer, native_layout, publish, MAC, WINDOWS
 from refresh import BOOT
 
 
 class NativePackingTests(unittest.TestCase):
+    def test_publication_never_replaces_a_file_created_during_assembly(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, out = root / "temporary.iso", root / "destination.iso"
+            source.write_bytes(b"new")
+            out.write_bytes(b"other")
+            with self.assertRaises(FileExistsError):
+                publish(source, out)
+            self.assertEqual(source.read_bytes(), b"new")
+            self.assertEqual(out.read_bytes(), b"other")
+            publish(source, root / "available.iso")
+            self.assertEqual((root / "available.iso").read_bytes(), b"new")
+
     def desktop(self, path, boot_table=True):
         try:
             import pycdlib

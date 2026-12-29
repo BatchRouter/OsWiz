@@ -144,7 +144,7 @@ fn preview(panel: &mut UnixStream, boot_disc: bool) -> io::Result<()> {
     stage(panel, 1, "OsWiz Linux is checking the read-only drives")?;
     let views = if boot_disc {
         panel.set_nonblocking(true)?;
-        let result = optical::Views::open(|percent| {
+        let result = optical::Views::open(optical::Profile::Installers, false, |percent| {
             match panel.read(&mut [0]) {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 Err(e) => return Err(e),
@@ -234,16 +234,41 @@ fn preview(panel: &mut UnixStream, boot_disc: bool) -> io::Result<()> {
     }
 }
 
-fn recovery_console() -> io::Result<()> {
-    machine::check_discs(&[Kind::Apps, Kind::SierraConsole])?;
+fn recovery_console(dvd: bool) -> io::Result<()> {
+    let second = if dvd {
+        machine::check_discs(&[Kind::Apps])?;
+        Some(machine::second_dvd()?)
+    } else {
+        machine::check_discs(&[Kind::Apps, Kind::SierraConsole])?;
+        None
+    };
     let path = "/run/wiz/macos.sock";
     let listener = UnixListener::bind(path)?;
+    if let Some(second) = second {
+        println!("OW_LINUX_SIERRA_DVD sr{}", u8::from(second));
+    }
     println!("OW_LINUX_SIERRA_READY");
     let (mut viewer, _) = listener.accept()?;
     drop(listener);
     fs::remove_file(path)?;
     viewer.set_write_timeout(Some(Duration::from_secs(8)))?;
-    let mut vm = Machine::start(Kind::SierraConsole)?;
+    let media = if let Some(second) = second {
+        // Verify after accepting the viewer so Windows and ShellWiz do not
+        // wait on a complete recovery DVD read before they can start.
+        Some(optical::Views::open(
+            optical::Profile::Recovery,
+            second,
+            |percent| {
+                if percent % 25 == 0 {
+                    println!("OW_LINUX_SIERRA_CHECK {percent}");
+                }
+                Ok(())
+            },
+        )?)
+    } else {
+        None
+    };
+    let mut vm = Machine::start_with_media(Kind::SierraConsole, media.as_ref())?;
     let mut output = frame::Console::default();
     while vm.alive()? {
         if let Some(frame) = vm.capture_raw()? {
@@ -263,7 +288,8 @@ fn main() -> io::Result<()> {
         return invalid("requires the OsWiz handoff desktop");
     }
     let boot_disc = match std::env::args().nth(1).as_deref() {
-        Some("sierra-console") => return recovery_console(),
+        Some("sierra-console") => return recovery_console(false),
+        Some("sierra-dvd") => return recovery_console(true),
         Some("boot-disc") => true,
         None => false,
         _ => return invalid("unexpected GuestWiz profile"),

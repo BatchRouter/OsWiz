@@ -207,6 +207,39 @@ def preview_state(root, build, tools):
     return legacy if previous == tools else state
 
 
+def compatible_previews(root, builds, selected):
+    """Offer only enrolled ready copies of the exact Tiny11 DVD and tools.
+
+    The VM opener rechecks every pin and file identity under the original
+    lock. Listing a disk never changes its enrollment or creates state.
+    """
+    if not selected.intel:
+        return []
+    tools = kit_pin("TOOLS")
+    choices = []
+    for build in builds:
+        if build.iso == selected.iso or build.dvd != selected.dvd:
+            continue
+        state = root / f"Ready-Preview-{build.iso}-{tools}"
+        marker = state / "state.json"
+        try:
+            setup_state._check(state, directory=True)
+            size = marker.lstat().st_size
+            if not 0 < size <= MAX_RECORD:
+                continue
+            setup_state._check(marker, size)
+            with marker.open("rb") as stream:
+                data = json.loads(stream.read(MAX_RECORD + 1), object_pairs_hook=unique)
+            if (isinstance(data, dict) and data.get("version") == 1
+                    and data.get("iso_sha256") == build.iso
+                    and data.get("dvd_sha256") == selected.dvd
+                    and data.get("audit_preview_tools_sha256") == tools):
+                choices.append(build)
+        except (ValueError, OSError):
+            continue
+    return choices
+
+
 def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=False,
                     prepare_warm=False, auto_warm=False, preload=False, handoff=False,
                     intel_recovery=None, linux_apps=False, local_display=False):
@@ -454,6 +487,8 @@ def picker(parent, root, preferred=None, *, standalone=False):
         desktop.pack(side="left")
         previews.append(desktop)
     gpu = handoff = local_screen = None
+    compatible = []
+    source_box = None
     if os.environ.get("OSWIZ_HANDOFF_PREVIEW") == "1":
         handoff = tk.BooleanVar(master=window, value=True)
         boot_preview = ttk.Checkbutton(
@@ -476,6 +511,12 @@ def picker(parent, root, preferred=None, *, standalone=False):
                                      command=lambda: start(preview=True, linux_apps=True, mac=True))
             linked_apps.pack(side="left", padx=(8, 0))
             previews.extend([local_apps, linked_apps])
+            if local_screen is not None:
+                source_row = ttk.Frame(box)
+                source_row.grid(sticky="ew", pady=(6, 0))
+                ttk.Label(source_row, text="Windows disk for local Sierra").pack(side="left")
+                source_box = ttk.Combobox(source_row, state="readonly", width=49)
+                source_box.pack(side="left", padx=(8, 0), fill="x", expand=True)
     if os.environ.get("OSWIZ_FAST_PREVIEW") == "1":
         gpu = tk.BooleanVar(master=window, value=False)
         fast_preview = ttk.Checkbutton(
@@ -550,11 +591,19 @@ def picker(parent, root, preferred=None, *, standalone=False):
                 if handoff is None or not handoff.get() or (gpu and gpu.get()):
                     raise ValueError("Enable KernelWiz handoff to run Windows inside Linux.")
                 recovery = build.iso if build.intel and not mac else None
-                cmd = preview_command(root, build.iso, handoff=True, preload=True, auto_warm=True,
+                choice = source_box.current() if source_box is not None and recovery and compatible else 0
+                if not 0 <= choice <= len(compatible):
+                    raise ValueError("Select a prepared Windows disk for the Sierra preview.")
+                original = compatible[choice - 1] if choice else build
+                cmd = preview_command(root, original.iso, handoff=True, preload=True, auto_warm=True,
+                                      warm=bool(choice),
                                       linux_apps=True, mac=mac, intel_recovery=recovery,
                                       local_display=not mac and local_screen is not None and local_screen.get())
                 mode = ("Include the read-only Sierra console and allow 10 GiB of RAM. " if recovery
                         else "Allow 8 GiB of RAM. ")
+                if choice:
+                    mode += (f"Use the read-only Windows disk from {original.label()} with "
+                             f"Sierra from {build.label()}. Both builds use the same Tiny11 DVD. ")
                 if mac:
                     mode += ("Connect selected windows from a running Mac session. Local Sierra stays off. "
                              "The Mac controls sharing and keeps its changes. ")
@@ -596,6 +645,8 @@ def picker(parent, root, preferred=None, *, standalone=False):
             return
         running = True
         menu.state(["disabled"])
+        if source_box is not None:
+            source_box.state(["disabled"])
         boot.state(["disabled"])
         for item in previews + intel_actions:
             item.state(["disabled"])
@@ -630,9 +681,19 @@ def picker(parent, root, preferred=None, *, standalone=False):
     boot = ttk.Button(buttons, command=start)
     boot.pack(side="left")
     def select(_event=None):
+        nonlocal compatible
         if running:
             return
         build = builds[menu.current()]
+        if source_box is not None:
+            compatible = compatible_previews(root, builds, build)
+            if compatible:
+                source_box.configure(values=["This build only", *(b.label() for b in compatible)])
+                source_box.current(0)
+                source_box.state(["!disabled", "readonly"])
+                source_row.grid()
+            else:
+                source_row.grid_remove()
         mac_buttons.set(False)
         allow.state(["!disabled"])
         for item in previews:

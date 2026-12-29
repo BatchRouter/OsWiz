@@ -22,8 +22,24 @@ publishing. The original image stays in place. The update does not rerun
 Tiny11 Builder or unpack the original Sierra DMG.
 
 **Test in VM** can use the new build after registration. Existing Windows
-disks keep their original enrollment. Use the original build to launch
-its prepared app preview. A new disc digest does not inherit that disk.
+disks keep their original enrollment. A new disc digest does not inherit
+that disk.
+
+## Reuse a prepared Windows disk after an update
+
+Select the new Sierra build in **Test in VM**. In a local display kit,
+**Windows disk for local Sierra** appears when the library contains a
+prepared copy with the same Tiny11 DVD and the current tools. The default
+is **This build only**. Select the original build by name and digest,
+then choose **Run prepared Windows apps inside Linux**. Confirm both
+builds in the prompt. No new preview or saved installation is created.
+
+The launcher verifies the original enrollment and file identities under
+the disk lock. The new disc supplies the desktop and recovery data. See
+[GuestWiz DVD selection](guestwiz/README.md#read-sierra-from-the-dvd-beside-windows-apps)
+for the alternative with an older disc. Other launch modes ignore the
+disk selector. If the Tiny11 payload or tools changed, prepare a separate
+preview for the new build.
 
 ## Test one or both discs without a VM disk
 
@@ -50,8 +66,8 @@ An unreleased handoff image built with [DVD discovery](guestwiz/README.md#read-t
 uses just the combined ISO for **Boot both in Linux**. The launcher prints
 **OsWiz will read both installers from the boot DVD**. SetupWiz then shows
 the percentage verified before the first video frames arrive. Allow time
-for one complete read of both installers. This still requires the OsWiz
-display connection. Older images use host-provided read-only drives.
+for one complete read of both installers. The local display uses QEMU
+VGA. Earlier images use host-provided read-only drives.
 
 ## Preview Windows apps
 

@@ -73,18 +73,38 @@ def optical_views(cd, regions, *, beside_apps=False):
     return args
 
 
-def app_views(state, tools):
+def app_views(state, tools, *, dvd=None):
     """Only for an enrolled preview held under setup_state.session's lock."""
     if not state.resumed or state.disk.stat().st_size != (64 << 30) or state.variables.stat().st_size != 540672:
         raise ValueError("Expected the existing 64 GiB Tiny11 preview and its UEFI variables")
+    if dvd not in (None, 0, 1):
+        raise ValueError("Invalid recovery disc index")
+    variables = "ow-win-vars" if dvd is None else f"ow-vars-dvd{dvd}"
     args = []
     for i, (serial, path) in enumerate((("ow-win-preview", state.disk),
-                                        ("ow-win-tools", tools), ("ow-win-vars", state.variables))):
+                                        ("ow-win-tools", tools), (variables, state.variables))):
         node = {"driver": "raw", "node-name": serial, "read-only": True,
                 "file": {"driver": "file", "filename": str(path.absolute()), "read-only": True}}
         args.extend(["-blockdev", json.dumps(node), "-device",
                      f"virtio-blk-pci,drive={serial},serial={serial},addr=0x{11+i:x}"])
     return args
+
+
+def recovery_disc(cd, local_sierra):
+    """Use a verified combined DVD only when the boot desktop can read it."""
+    if local_sierra is None or cd.meta.get("app_media") != "sierra-dvd-v1":
+        return None
+    source, _, _ = local_sierra
+    if cd.meta.get("guest_media") != "ahci-v1":
+        raise ValueError("Sierra DVD support requires the AHCI desktop")
+    if source.meta.get("guest_media") != "ahci-v1":
+        return None
+    return 0 if source is cd else 1
+
+
+def optical_drive(cd, index):
+    path = str(cd.path.absolute()).replace(",", ",,")
+    return f"media=cdrom,format=raw,if=ide,index={index},readonly=on,file={path}"
 
 
 def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None, local_apps=None,
@@ -128,7 +148,7 @@ def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None, local
            "-display", "sdl" if local_display else "none", "-monitor", "none", "-S", "-device", "VGA",
            "-chardev", "socket,id=log,server=on,wait=off,path=log.sock", "-serial", "chardev:log",
            "-boot", "order=d,strict=on", "-drive",
-           "media=cdrom,format=raw,if=ide,index=2,readonly=on,file=" + str(cd.path.absolute()).replace(",", ",,")]
+           optical_drive(cd, 2)]
     if local_display:
         cmd += ["-name", "OsWiz 1080p"]
     else:
@@ -136,12 +156,16 @@ def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None, local
     if boot_disc or local_pair is not None or local_apps is not None:
         cmd[cmd.index("-m") + 1] = "7680"
         cmd[cmd.index("-smp") + 1] = "6"
+    dvd = recovery_disc(cd, local_sierra)
     if local_apps is not None:
-        cmd += app_views(*local_apps)
+        cmd += app_views(*local_apps, dvd=dvd)
     if local_sierra is not None:
         cmd[cmd.index("-m") + 1] = "9728"
         source, intel, recovery = local_sierra
-        cmd += optical_views(source, (intel, recovery), beside_apps=True)
+        if dvd is None:
+            cmd += optical_views(source, (intel, recovery), beside_apps=True)
+        elif dvd == 1:
+            cmd += ["-drive", optical_drive(source, 3)]
     if local_pair is not None:
         source, windows, intel, recovery = local_pair
         cmd += optical_views(source, (windows, intel, recovery))
@@ -184,6 +208,10 @@ def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_
     cmd, names = command(qemu, cd, mac_apps=mac_apps, installer=installer, local_pair=local_pair,
                          local_apps=local_apps, local_sierra=local_sierra, boot_disc=boot_disc,
                          local_display=local_display)
+    dvd = recovery_disc(cd, local_sierra)
+    if dvd is not None:
+        print("GuestWiz will read Sierra from the " +
+              ("boot DVD." if dvd == 0 else "second read-only DVD."), flush=True)
     if local_display:
         print("Using QEMU's local display. Click for input. Ctrl+Alt+G releases the mouse.", flush=True)
     else:
@@ -212,6 +240,8 @@ def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_
                     raise RuntimeError("KernelWiz handoff failed. " + data[-1200:])
             if local_sierra is not None and "OW_LINUX_SIERRA_READY" not in desktop.transcript().splitlines():
                 raise RuntimeError("The handoff CD has no active Linux Sierra console")
+            if dvd is not None and f"OW_LINUX_SIERRA_DVD sr{dvd}" not in desktop.transcript().splitlines():
+                raise RuntimeError("GuestWiz did not select the expected Sierra DVD")
             if local_apps is not None and mac_apps and "OW_LINUX_MAC_LINK" not in desktop.transcript().splitlines():
                 raise RuntimeError("The handoff CD does not support Mac windows alongside Linux-managed Windows")
             if boot_disc and "OW_LINUX_DVD_READY" not in desktop.transcript().splitlines():

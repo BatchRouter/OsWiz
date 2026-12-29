@@ -146,6 +146,39 @@ class HandoffTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 boot(**flags)
 
+    def test_prepared_windows_shares_the_boot_medium_without_sierra_host_slices(self):
+        state = SimpleNamespace(resumed=True, disk=Mock(), variables=Mock())
+        state.disk.stat.return_value.st_size = 64 << 30
+        state.variables.stat.return_value.st_size = 540672
+        local = (state, Path("tools.iso"))
+        self.cd.meta.update(guest_media="ahci-v1", app_media="sierra-dvd-v1")
+        previous = SimpleNamespace(path=Path("an,older.iso"), meta={"guest_media": "ahci-v1"})
+        for index, source in enumerate((self.cd, previous)):
+            sierra = (source, Mock(), Mock())
+            for vga in (False, True):
+                cmd, ports = direct.command("qemu", self.cd, local_apps=local,
+                                            local_sierra=sierra, local_display=vga)
+                self.assertEqual(ports, [] if vga else ["display"])
+                self.assertEqual(cmd[cmd.index("-m")+1], "9728")
+                self.assertEqual(cmd[cmd.index("-nic")+1], "none")
+                drives = [cmd[i+1] for i, label in enumerate(cmd) if label == "-drive"]
+                self.assertEqual(len(drives), 1+index)
+                self.assertTrue(all("readonly=on" in d for d in drives))
+                self.assertIn(f"index={2+index},", drives[-1])
+                self.assertIn(str(source.path).replace(",", ",,"), drives[-1])
+                nodes = [json.loads(cmd[i+1]) for i, label in enumerate(cmd) if label == "-blockdev"]
+                self.assertEqual([n["node-name"] for n in nodes],
+                                 ["ow-win-preview", "ow-win-tools", f"ow-vars-dvd{index}"])
+                self.assertTrue(all("offset" not in n and n["read-only"] and n["file"]["read-only"]
+                                    for n in nodes))
+                self.assertNotIn("macos.sock", " ".join(cmd))
+        previous.meta.clear()
+        self.assertIsNone(direct.recovery_disc(self.cd, (previous, None, None)))
+        self.assertIsNone(direct.recovery_disc(self.cd, None))
+        self.cd.meta.pop("guest_media")
+        with self.assertRaisesRegex(ValueError, "AHCI"):
+            direct.recovery_disc(self.cd, (self.cd, None, None))
+
     def test_linux_owns_both_guests_with_only_display_connected(self):
         def part(start, length):
             return SimpleNamespace(start=start*2048, length=length*2048)

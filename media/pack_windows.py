@@ -137,6 +137,17 @@ def native_layout(base, meta, dvd, restore, output):
         raise ValueError(f"Unable to build the desktop optical layout. {exc}") from exc
 
 
+def publish(image, output):
+    """Publish a verified file from a temporary directory on the same volume."""
+    if sys.platform == "win32":
+        # Windows rename fails if the destination appeared during assembly.
+        # It also works on local volumes without hard-link support.
+        os.rename(image, output)
+    else:
+        # POSIX rename can overwrite an existing destination.
+        os.link(image, output)
+
+
 def assemble(args):
     out = args.output.absolute()
     if out.exists() or out.is_symlink() or out.suffix.casefold() != ".iso" or not out.parent.is_dir():
@@ -212,7 +223,7 @@ def assemble(args):
             source.unchanged()
         base.unchanged()
         digest = inspect_product(temp_image, meta)
-        os.link(temp_image, out)
+        publish(temp_image, out)
         print(digest, out, flush=True)
         if getattr(args, "vm_library", None):
             from vm_library import record_product

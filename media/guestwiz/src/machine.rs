@@ -1,5 +1,5 @@
 //! Fixed guests. No file names, commands or machine options come from a peer.
-use super::invalid;
+use super::{invalid, optical::Profile};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -57,7 +57,9 @@ impl Kind {
     fn devices(self, boot_disc: bool) -> &'static [(&'static str, &'static str)] {
         match (boot_disc, self) {
             (true, Self::Windows) => &[("loop0", "ow-tiny11")],
-            (true, Self::Sierra) => &[("loop1", "ow-sierra"), ("loop2", "ow-base")],
+            (true, Self::Sierra | Self::SierraConsole) => {
+                &[("loop1", "ow-sierra"), ("loop2", "ow-base")]
+            }
             _ => self.discs(),
         }
     }
@@ -168,9 +170,25 @@ impl Kind {
     }
 }
 
+// The launcher may mark the read-only firmware device to request the
+// companion console. No other device can select a DVD or change its path.
+fn console_dvd(serial: &str) -> Option<bool> {
+    match serial.trim_end() {
+        "ow-vars-dvd0" => Some(false),
+        "ow-vars-dvd1" => Some(true),
+        _ => None,
+    }
+}
+
+pub fn second_dvd() -> io::Result<bool> {
+    console_dvd(&fs::read_to_string("/sys/block/vdc/serial")?)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing Sierra DVD selection"))
+}
+
 fn approved(readonly: &str, serial: &str, expected: &str, sectors: &str) -> bool {
     readonly.trim_end() == "1"
-        && serial.trim_end() == expected
+        && (serial.trim_end() == expected
+            || (expected == "ow-win-vars" && console_dvd(serial).is_some()))
         && sectors
             .trim_end()
             .parse::<u64>()
@@ -237,8 +255,12 @@ impl Machine {
     }
 
     pub fn start_with_media(kind: Kind, views: Option<&super::optical::Views>) -> io::Result<Self> {
-        if views.is_some() && !matches!(kind, Kind::Windows | Kind::Sierra) {
-            return invalid("boot DVD is only for diskless previews");
+        if let Some(media) = views {
+            match (kind, media.profile) {
+                (Kind::Windows | Kind::Sierra, Profile::Installers)
+                | (Kind::SierraConsole, Profile::Recovery) => {}
+                _ => return invalid("DVD projection does not match guest"),
+            }
         }
         let uid = kind.uid();
         let kvm = kind.use_kvm(Path::new("/run/guestwiz-kvm.ready").is_file());
@@ -503,6 +525,20 @@ mod tests {
         }
     }
     #[test]
+    fn console_dvd_marks_only_the_exact_read_only_firmware_device() {
+        for (serial, second) in [("ow-vars-dvd0\n", false), ("ow-vars-dvd1", true)] {
+            assert_eq!(console_dvd(serial), Some(second));
+            assert!(approved("1", serial, "ow-win-vars", "1056"));
+            assert!(!approved("0", serial, "ow-win-vars", "1056"));
+            assert!(!approved("1", serial, "ow-win-vars", "1055"));
+            assert!(!approved("1", serial, "ow-win-preview", "134217728"));
+            assert!(!approved("1", serial, "ow-win-tools", "1056"));
+        }
+        assert_eq!(console_dvd("ow-win-vars"), None);
+        assert!(!approved("1", "ow-vars-dvd2", "ow-win-vars", "1056"));
+    }
+
+    #[test]
     fn preview_never_opens_the_base_for_writes() {
         assert!(approved(
             "1",
@@ -554,9 +590,13 @@ mod tests {
         for (kind, expected) in [
             (Kind::Windows, vec!["/dev/loop0"]),
             (Kind::Sierra, vec!["/dev/loop1", "/dev/loop2"]),
+            (Kind::SierraConsole, vec!["/dev/loop1", "/dev/loop2"]),
         ] {
             let args = kind.args(true, true);
-            assert!(args.iter().any(|a| a == "-no-shutdown"));
+            assert_eq!(
+                args.iter().any(|a| a == "-no-shutdown"),
+                kind != Kind::SierraConsole
+            );
             assert!(args.iter().any(|a| a == "-no-reboot"));
             let mut names = Vec::new();
             for pair in args.windows(2).filter(|p| p[0] == "-blockdev") {

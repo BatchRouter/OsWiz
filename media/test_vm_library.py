@@ -480,6 +480,62 @@ class LibraryTests(unittest.TestCase):
             for flag in ("--on-demand", "--prepare", "--mac-apps"):
                 self.assertNotIn(flag, cmd)
 
+    def test_sierra_picker_requires_explicit_choice_of_matching_ready_disk(self):
+        original = self.register()
+        selected = lib.Build(str(self.path), "7"*64, original.dvd, None, "8"*64)
+        lib.setup_state._write(self.root / (selected.iso+".intel.json"), json.dumps(vars(selected)).encode())
+        builds = [selected, original]
+        tools = "d"*64
+        ready = self.root / f"Ready-Preview-{original.iso}-{tools}"
+        lib.setup_state._mkdir(ready)
+        marker = ready / "state.json"
+        pins = dict(version=1, iso_sha256=original.iso, dvd_sha256=original.dvd,
+                    audit_preview_tools_sha256=tools)
+        def choices():
+            return lib.compatible_previews(self.root, builds, selected)
+        self.assertEqual(choices(), [])
+        lib.setup_state._write(marker, b"{}")
+        for key in pins:
+            marker.write_bytes(json.dumps(pins | {key:"0"*64}).encode())
+            self.assertEqual(choices(), [])
+        marker.write_bytes(json.dumps(pins).encode())
+        self.assertEqual(choices(), [original])
+        self.assertEqual(lib.compatible_previews(self.root, builds, original), [])
+        other = lib.Build(selected.image, selected.iso, "0"*64, None, selected.intel)
+        self.assertEqual(lib.compatible_previews(self.root, builds, other), [])
+        tk, menu, source = Mock(), Mock(), Mock()
+        tk.ttk.Combobox.side_effect = [menu, source]
+        menu.current.return_value = source.current.return_value = 0
+        tk.BooleanVar.side_effect = lambda **kw: Mock(get=Mock(return_value=kw["value"]))
+        with patch.dict(sys.modules, tkinter=tk), patch.object(lib.subprocess, "Popen") as launch, \
+                patch.object(lib, "entries", return_value=builds), \
+                patch.dict(os.environ, OSWIZ_HANDOFF_PREVIEW="1", OSWIZ_LINUX_APPS="1",
+                           OSWIZ_HANDOFF_SHA256="4"*64, OSWIZ_LOCAL_DISPLAY="1"):
+            lib.picker(Mock(), self.root)
+            source.current.assert_called_once_with(0)
+            start = next(b.kwargs["command"] for b in tk.ttk.Button.call_args_list
+                         if b.kwargs.get("text") == "Run prepared Windows apps inside Linux")
+            start()
+            launch.assert_not_called()
+            tk.messagebox.askyesno.assert_not_called()
+            source.current.return_value = 1
+            tk.messagebox.askyesno.side_effect = [False, True]
+            start()
+            launch.assert_not_called()
+            self.assertIn(original.iso[:12], tk.messagebox.askyesno.call_args.args[1])
+            self.assertIn(selected.iso[:12], tk.messagebox.askyesno.call_args.args[1])
+            launch.return_value.poll.return_value = None
+            start()
+            launch.assert_called_once()
+            cmd = launch.call_args.args[0]
+            self.assertEqual(cmd[cmd.index("--state")+1], str(ready))
+            self.assertEqual(cmd[cmd.index("--install-sha256")+1], original.iso)
+            self.assertEqual(cmd[cmd.index("--recovery-sha256")+1], selected.iso)
+            self.assertIn("--local-display", cmd)
+            self.assertNotIn("--prepare", cmd)
+            self.assertFalse(selected.state(self.root).exists())
+            self.assertEqual(json.loads(marker.read_bytes()), pins)
+
     def test_guestwiz_mac_picker_uses_companion_instead_of_local_recovery(self):
         lib.library(self.root, create=True)
         build = lib.Build(str(self.path), self.key, "d"*64, None, "e"*64)

@@ -47,21 +47,36 @@ if [ -x /usr/local/bin/wiz-ports ] && grep -qw 'oswiz.mode=handoff' /proc/cmdlin
         if [ "$(cat /sys/block/vda/serial)" = ow-win-preview ]; then
             local_apps=1
             touch /run/wiz/local-windows.apps
-            if [ -b /dev/vdd ] && [ -b /dev/vde ]; then
-                local_sierra=1
-                mac_apps=1
-            fi
+            case "$(cat /sys/block/vdc/serial)" in
+                ow-vars-dvd0|ow-vars-dvd1)
+                    [ "$mac_apps" = 0 ] && [ -d /opt/guestwiz/ata ] &&
+                        [ ! -e /dev/vdd ] && [ ! -e /dev/vde ] || exit 1
+                    local_sierra=dvd
+                    mac_apps=1
+                    ;;
+                ow-win-vars)
+                    if [ -b /dev/vdd ] && [ -b /dev/vde ]; then
+                        local_sierra=1
+                        mac_apps=1
+                    elif [ -e /dev/vdd ] || [ -e /dev/vde ]; then
+                        exit 1
+                    fi
+                    ;;
+                *) exit 1 ;;
+            esac
         fi
     elif [ -x /usr/local/bin/guestwiz ] && [ -d /opt/guestwiz/ata ] &&
         { [ -c /dev/vport0p1 ] || [ "$vga" = 1 ]; } &&
         [ ! -c /dev/vport0p2 ] && [ ! -c /dev/vport0p3 ] &&
         [ "$mac_apps" = 0 ] && [ ! -e /dev/vda ] && [ ! -e /dev/vdb ] && [ ! -e /dev/vdc ]; then
         # This diskless profile uses only the virtual SATA boot DVD.
+        boot_disc=1
+        local_pair=1
+    fi
+    if [ "$boot_disc" = 1 ] || [ "$local_sierra" = dvd ]; then
         [ "$(uname -r)" = "6.8.0-163-generic" ]
         insmod /opt/guestwiz/ata/libahci.ko
         insmod /opt/guestwiz/ata/ahci.ko
-        boot_disc=1
-        local_pair=1
     fi
 elif [ -x /usr/local/bin/wiz-surfaces ] &&
     { [ ! -x /usr/bin/wiz-companion ] || /usr/local/bin/wiz-console --apps windows; }; then
@@ -176,7 +191,9 @@ if [ "$direct" = 1 ]; then
     if [ -c /dev/vport0p3 ]; then
         /usr/local/bin/wiz-ports surfaces >/dev/console 2>&1 &
     fi
-    if [ "$local_sierra" = 1 ]; then
+    if [ "$local_sierra" = dvd ]; then
+        /usr/local/bin/guestwiz sierra-dvd >/dev/console 2>&1 &
+    elif [ "$local_sierra" = 1 ]; then
         /usr/local/bin/guestwiz sierra-console >/dev/console 2>&1 &
     elif [ "$mac_apps" = 1 ]; then
         /usr/local/bin/wiz-ports macos >/dev/console 2>&1 &

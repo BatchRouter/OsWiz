@@ -108,8 +108,10 @@ Set `OSWIZ_LINUX_APPS=1` and `OSWIZ_HANDOFF_PREVIEW=1` in the kit,
 select the build that owns the preview and choose **Run prepared Windows
 apps inside Linux**. The picker prefers an existing prepared copy keyed
 by the build and tools digests. If the selected build includes Intel
-recovery the picker also requests the Sierra console. The command line
-can select the recovery media separately.
+recovery the picker also requests the Sierra console. The local display
+kit can pair that recovery with a different [prepared disk](../VM-LIBRARY.md#reuse-a-prepared-windows-disk-after-an-update)
+when the embedded Windows DVD and tools match. The command line can
+select the recovery media separately.
 
 ```powershell
 python -B media/vm_library.py --preview-apps $BuildHash --handoff --preload --linux-apps
@@ -128,9 +130,8 @@ Without Sierra it boots the kit's standalone handoff CD.
 Use the [local VGA build](../desktop/README.md#standard-qemu-window) and
 add `--local-display` to either command above. The boot CD needs both
 GuestWiz and the VGA overlay. The Windows preview still needs its separate
-enrolled disk, firmware variables and tools CD. With Sierra recovery,
-the second pair of read-only block devices comes from the verified
-combined disc. Keep both images available if using a separate boot CD.
+enrolled disk, firmware variables and tools CD. Keep both images
+available if using a separate boot CD.
 
 The host runs one QEMU window. The only serial channel carries the Linux
 boot log. The host checks for the local keyboard and mouse, the 1920 × 1080
@@ -142,6 +143,30 @@ approved Mac window feed still needs VMWiz.
 For kits with this support, set `OSWIZ_LOCAL_DISPLAY=1` before opening
 the picker. The local display checkbox applies to **Run prepared Windows
 apps inside Linux** and **Boot both in Linux**. Clear it for older images.
+
+### Read Sierra from the DVD beside Windows apps
+
+A new desktop built with `--linux-guests` and `--linux-ata` advertises
+`app_media=sierra-dvd-v1`. Rebuild GuestWiz before creating the desktop.
+The host verifies the combined disc, including its Windows payload and
+the embedded Intel recovery volume. It passes three read-only Windows
+devices to Linux. The firmware device serial selects one of two fixed
+DVD positions. It never contains a filesystem path.
+
+| Boot arrangement | Firmware serial | Recovery source |
+| --- | --- | --- |
+| Current combined ISO | `ow-vars-dvd0` | Linux reads the boot DVD at `sr0` |
+| Updated desktop and a pinned combined ISO with `guest_media=ahci-v1` | `ow-vars-dvd1` | Linux reads the second DVD at `sr1` |
+| Earlier desktop or earlier recovery layout | `ow-win-vars` | Host supplies two read-only slices |
+
+The console connects to its viewer before verifying the recovery disc.
+Windows boots independently. Look for `OW_LINUX_SIERRA_DVD`, the device
+name, then the progress reports and `OW_LINUX_DVD_VERIFIED`. The latter
+requires the embedded Intel image hash, the pinned recovery partition
+hash and two read-only loop devices. Sierra gets only loop1 and loop2.
+Linux skips a second read of the unused Windows installer and leaves
+loop0 unattached. Verify `OW_LINUX_GUEST_RUNNING SierraConsole` and
+check the actual display. This tests recovery startup only.
 
 ### Check the Windows session
 
@@ -203,11 +228,11 @@ events stay inside the Linux VM.
 | --- | --- | --- | --- |
 | vda | ow-win-preview | Enrolled 64 GiB raw test disk | Temporary QEMU snapshot in RAM |
 | vdb | ow-win-tools | Verified private tools CD | Read-only DVD |
-| vdc | ow-win-vars | Enrolled firmware variables | Copied into the private runtime directory |
-| vdd | ow-sierra | Optional Intel EFI disc | Read-only DVD for Sierra |
-| vde | ow-base | Optional Sierra recovery volume | Read-only second DVD for Sierra |
+| vdc | ow-win-vars or the DVD selector above | Enrolled firmware variables | Copied into the private runtime directory |
+| vdd | ow-sierra | Earlier Intel EFI layout only | Read-only DVD for Sierra |
+| vde | ow-base | Earlier Sierra recovery layout only | Read-only second DVD for Sierra |
 
-All five block devices are read-only at the outer boundary. The inner
+All block devices are read-only at the outer boundary. The inner
 Windows app VM has two virtual CPUs and 4 GiB of RAM in either mode.
 Only the accelerated Windows installer uses four virtual CPUs. GuestWiz validates
 the app protocol on private Unix sockets inside Linux. It accepts a

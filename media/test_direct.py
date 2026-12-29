@@ -152,6 +152,9 @@ class HandoffTest(unittest.TestCase):
             self.assertIn(b"opt/guestwiz/qemu\0", overlay())
             with self.assertRaisesRegex(ValueError, "boot DVD support"):
                 direct.payload(self.source, self.binary, self.session, linux_guests=folder, linux_ata=folder)
+            (folder / "guestwiz").write_bytes(self.binary+b"OW_LINUX_MANAGER_READY OW_LINUX_DVD_READY")
+            with self.assertRaisesRegex(ValueError, "Sierra DVD support"):
+                direct.payload(self.source, self.binary, self.session, linux_guests=folder, linux_ata=folder)
             extra = runtime / "lib" / "unknown.txt"
             extra.write_bytes(b"fixture")
             with self.assertRaisesRegex(ValueError, "Unexpected"):

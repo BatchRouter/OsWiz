@@ -135,6 +135,22 @@ struct Layout {
     manifest: Value,
 }
 
+// A prepared Windows VM already has its system disk. Its companion needs
+// only the two Sierra projections. The Windows DVD remains inaccessible.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Profile {
+    Installers,
+    Recovery,
+}
+
+impl Profile {
+    fn regions(self, layout: &Layout) -> impl Iterator<Item = (u32, Region)> {
+        [(0, layout.win), (1, layout.mac), (2, layout.base)]
+            .into_iter()
+            .skip(usize::from(self == Self::Recovery))
+    }
+}
+
 impl Layout {
     fn read(reader: &mut (impl Read + Seek), len: u64) -> io::Result<Self> {
         let disc = Region { start: 0, len };
@@ -190,13 +206,22 @@ impl Layout {
     fn verify(
         &self,
         reader: &mut (impl Read + Seek),
+        profile: Profile,
         mut progress: impl FnMut(u64) -> io::Result<()>,
     ) -> io::Result<()> {
         let mut block = vec![0; 2 << 20];
         let mut recovery = Sha256::new();
         let mut done = 0;
         let mut last = 0;
+        let total = if profile == Profile::Installers {
+            self.win.len + self.mac.len
+        } else {
+            self.mac.len
+        };
         for (name, part) in [(WINDOWS, self.win), (INTEL, self.mac)] {
+            if profile == Profile::Recovery && name == WINDOWS {
+                continue;
+            }
             reader.seek(SeekFrom::Start(part.start))?;
             let mut section = Sha256::new();
             let mut pos = part.start;
@@ -212,7 +237,7 @@ impl Layout {
                 }
                 pos += length;
                 done += length;
-                let percent = done * 100 / (self.win.len + self.mac.len);
+                let percent = done * 100 / total;
                 if percent > last {
                     progress(percent)?;
                     last = percent;
@@ -257,18 +282,28 @@ fn capacity(name: &str) -> io::Result<u64> {
     }
 }
 
-// Hold the three devices open until both QEMU processes have exited.
+// Hold the selected devices open until their QEMU processes have exited.
 // AUTOCLEAR detaches on last close, including on partial startup failure.
 pub struct Views {
-    _handles: [File; 3],
+    _handles: Vec<File>,
+    pub profile: Profile,
 }
 
 impl Views {
-    pub fn open(progress: impl FnMut(u64) -> io::Result<()>) -> io::Result<Self> {
-        let mut dvd = device("sr0", 11, 0)?;
-        let layout = Layout::read(&mut dvd, capacity("sr0")?)?;
+    pub fn open(
+        profile: Profile,
+        second: bool,
+        progress: impl FnMut(u64) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        let (name, minor) = match (profile, second) {
+            (_, false) => ("sr0", 0),
+            (Profile::Recovery, true) => ("sr1", 1),
+            _ => return invalid("installer preview requires the boot DVD"),
+        };
+        let mut dvd = device(name, 11, minor)?;
+        let layout = Layout::read(&mut dvd, capacity(name)?)?;
         println!("OW_LINUX_DVD_FOUND");
-        layout.verify(&mut dvd, progress)?;
+        layout.verify(&mut dvd, profile, progress)?;
         let attach = |index: u32, region: Region| -> io::Result<File> {
             let name = format!("loop{index}");
             let file = device(&name, 7, index)?;
@@ -291,11 +326,11 @@ impl Views {
             Ok(file)
         };
         let views = Self {
-            _handles: [
-                attach(0, layout.win)?,
-                attach(1, layout.mac)?,
-                attach(2, layout.base)?,
-            ],
+            _handles: profile
+                .regions(&layout)
+                .map(|(index, part)| attach(index, part))
+                .collect::<io::Result<_>>()?,
+            profile,
         };
         println!("OW_LINUX_DVD_VERIFIED");
         Ok(views)
@@ -379,6 +414,11 @@ mod tests {
         }
         let read = |bytes: &[u8]| Layout::read(&mut Cursor::new(bytes), u64::from(size));
         let result = read(&bytes).unwrap();
+        assert_eq!(
+            Profile::Recovery.regions(&result).collect::<Vec<_>>(),
+            [(1, result.mac), (2, result.base)]
+        );
+        assert_eq!(Profile::Installers.regions(&result).count(), 3);
         assert_eq!(result.base.start, 84 * SECTOR);
         assert_eq!(result.win.end(), result.mac.start);
         assert_eq!(result.base.end(), result.mac.end());
@@ -467,14 +507,16 @@ mod tests {
         let mut media = Cursor::new(vec![0; 6144]);
         assert_eq!(
             layout
-                .verify(&mut media, |_| Err(io::ErrorKind::Interrupted.into()))
+                .verify(&mut media, Profile::Installers, |_| Err(
+                    io::ErrorKind::Interrupted.into()
+                ))
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::Interrupted
         );
         let mut progress = Vec::new();
         let error = layout
-            .verify(&mut media, |n| {
+            .verify(&mut media, Profile::Installers, |n| {
                 progress.push(n);
                 Ok(())
             })
@@ -485,7 +527,7 @@ mod tests {
             media.get_mut()[index] = 1;
             assert_eq!(
                 layout
-                    .verify(&mut media, |_| Ok(()))
+                    .verify(&mut media, Profile::Installers, |_| Ok(()))
                     .unwrap_err()
                     .to_string(),
                 "installer digest mismatch"
@@ -494,8 +536,55 @@ mod tests {
         }
         media.get_mut().truncate(6143);
         assert_eq!(
-            layout.verify(&mut media, |_| Ok(())).unwrap_err().kind(),
+            layout
+                .verify(&mut media, Profile::Installers, |_| Ok(()))
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::UnexpectedEof
         );
+    }
+
+    #[test]
+    fn app_console_hashes_only_the_sierra_image_and_its_recovery_partition() {
+        let layout = Layout {
+            win: Region {
+                start: 0,
+                len: 2048,
+            },
+            mac: Region {
+                start: 2048,
+                len: 4096,
+            },
+            base: Region {
+                start: 4096,
+                len: 2048,
+            },
+            manifest: serde_json::json!({"files":{
+                (WINDOWS):{"sha256":"unused"},
+                (INTEL):{"sha256":format!("{:x}",Sha256::digest([0;4096]))}
+            }}),
+        };
+        let mut media = Cursor::new(vec![0; 6144]);
+        let mut progress = Vec::new();
+        let result = layout.verify(&mut media, Profile::Recovery, |n| {
+            progress.push(n);
+            Ok(())
+        });
+        assert_eq!(progress, [100]);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "recovery volume digest mismatch"
+        );
+        for point in [2048, 4096, 6143] {
+            media.get_mut()[point] = 1;
+            assert_eq!(
+                layout
+                    .verify(&mut media, Profile::Recovery, |_| Ok(()))
+                    .unwrap_err()
+                    .to_string(),
+                "installer digest mismatch"
+            );
+            media.get_mut()[point] = 0;
+        }
     }
 }
