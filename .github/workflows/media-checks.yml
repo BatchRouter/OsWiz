@@ -142,6 +142,15 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -O2 media/integration/surfaces.c -lX11 -o "$RUNNER_TEMP/wiz-surfaces"
           python3 -B media/integration/check_surfaces.py "$RUNNER_TEMP/wiz-surfaces" "$(command -v Xvfb)"
           sh media/integration/macwindows/test.sh "$RUNNER_TEMP/mac-viewer"
+      - name: Replay the Mac panel sequence through the Swift publisher and X11 viewer
+        run: |
+          set -euo pipefail
+          umask 077
+          src=media/macos/windows
+          swiftc -swift-version 5 -parse-as-library -O "$src/WindowLink.swift" "$src/Windows.swift" \
+            "$src/PanelSequence.swift" -o "$RUNNER_TEMP/synthetic-panels"
+          python3 -B media/integration/macwindows/check_panels.py "$RUNNER_TEMP/mac-viewer" \
+            "$RUNNER_TEMP/synthetic-panels" "$(command -v Xvfb)"
   windows:
     if: inputs.profile != 'macos-26'
     runs-on: windows-2025

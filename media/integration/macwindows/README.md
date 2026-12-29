@@ -43,6 +43,31 @@ bash media/macos/windows/test.sh --fixture "$lab/windows.wzm"
 sh "$src/test.sh" "$lab/mac-viewer" "$lab/windows.wzm"
 ```
 
+### Compare the two test panels on Linux and macOS
+
+The [live Mac check](../../macos/windows/README.md#opt-in-to-live-capture-of-two-test-panels)
+captures two panels owned by the test. The Linux runner independently
+generates the same color changes and closes with the Swift publisher.
+No captured content moves between hosts. With Swift and Xvfb installed,
+run the following after building the viewer above.
+
+```sh
+provider=media/macos/windows
+swiftc -swift-version 5 -parse-as-library -O "$provider/WindowLink.swift" \
+  "$provider/Windows.swift" "$provider/PanelSequence.swift" -o "$lab/synthetic-panels"
+python3 -B "$src/check_panels.py" "$lab/mac-viewer" "$lab/synthetic-panels" "$(command -v Xvfb)"
+```
+
+The production app relay sends fragmented records to a local C viewer.
+An independent X client checks geometry, class, window identity, map state,
+interior and border pixels before acknowledging each event. Closing one
+panel must preserve the other. The last close must leave the display empty
+while the socket remains open. Look for both `OSWIZ_X11_PANELS=verified`
+and `OSWIZ_LIVE_CAPTURE=verified` in the same run. These checks cover
+the two ends separately. A live connection to ShellWiz still needs testing.
+
+### Other socket and input checks
+
 The socket test reads back X11 pixels and geometry across creation, a partial
 patch with a simultaneous move, an independent move and resize, exposure,
 local hide and remote close. A second private Xvfb run uses XTEST to check
