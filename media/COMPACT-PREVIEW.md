@@ -5,9 +5,9 @@ saving another large ISO. The builder opens one 1920 × 1080 QEMU window.
 KernelWiz hands off to Linux, which runs ShellWiz, SetupWiz and both guest
 processes. This test has no installation disk, shared folder or guest
 network. Both discs stay read-only. Once the displays connect, choose
-**Windows controls** to interact with Windows Setup or **View Intel EFI**
-to enlarge the second display. F12 returns to the pair. Input stays off
-in the overview and Intel view. Older desktop images may only offer viewing.
+**Windows controls** or **Intel EFI controls** to interact with that
+guest. F12 returns to the pair. The overview sends no input. Older
+desktop images may only offer **View Intel EFI** or two passive displays.
 **Setup log** shows recognized Sierra boot messages on updated DVDs. A
 loader message alone does not establish that Recovery started.
 
@@ -16,7 +16,10 @@ loader message alone does not establish that Recovery started.
 Use a Windows kit with WHPX, QEMU with SDL, Python 3.11 or newer,
 pycdlib and a trusted [desktop with DVD discovery](guestwiz/README.md#read-the-installers-from-the-boot-dvd)
 and local VGA. Set `QEMU` to the trusted QEMU executable or have it on
-your path. Allow 10 GiB available RAM and commit capacity. Use short
+your path. For a diskless pair, the launcher checks available RAM and
+commit capacity before starting. It picks a 7.5, 6.5 or 6 GiB outer VM
+with at least 2.5 GiB left at launch. Aim for 10 GiB free, with 8.5 GiB
+as the minimum. The two installers still receive 2 GiB each. Use short
 absolute ASCII paths on a fixed local drive, including a private temporary
 directory. Keep all source files in place. Close other programs writing
 to them. To use the same ISO library as CI, run
@@ -66,8 +69,8 @@ does not authenticate every byte of the prepared disk. Use a trusted lab.
 
 Choose a new **.iso** on a local drive with room for the entire logical
 DVD plus 64 MiB. Choose **Preview and save ISO** before starting. The
-optional Sierra diagnostics checkbox includes the pinned local loader in
-this export. Use it only with the supported Sierra recovery image.
+optional Sierra checkboxes include the selected local loader in this
+export. Use either only with the supported Sierra recovery image.
 
 Wait for both displays, inspect the screens, choose **Stop session** and
 close the QEMU window after returning to ShellWiz. Leave the builder running.
@@ -113,6 +116,29 @@ python -B media/windows/quick_preview.py @base --check-only `
 ```
 
 Replace `--check-only` with `--boot` for the interactive app preview.
+
+## Optional Sierra recovery shell
+
+For the [Sierra Base System](macos/RECOVERY.md#check-the-recovery-shell),
+use a desktop with both controls (GuestWiz profile 178). Build the
+loader with `--features recovery-console`. Keep its `recovery.efi` and
+the checked `OpenHfsPlus.efi` in a separate private folder. Set
+`OSWIZ_SIERRA_CONSOLE_TOOLS` to that absolute folder and
+`OSWIZ_RECOVERY_CONSOLE_SHA256` to the trusted loader SHA-256.
+
+Select **Use the Sierra recovery shell** in the builder or append
+`--sierra-console` to the installer pair check or boot command.
+This option works with a new pair or a combined disc. The builder
+reuses the verified original partitioned volume. It rejects an unrelated
+EFI disc, a mismatched loader, serial diagnostics or prepared-app mode.
+Choose **Preview and save ISO** to keep this boot mode on a new disc.
+**Create ISO** runs the ordinary builder and ignores preview options.
+
+Wait for `sh-3.2#`, choose **Intel EFI controls**, type `sw_vers` and
+press Enter. F12 returns to both screens. Check **Windows controls**
+separately. This shell is a privileged, offline single-user session with
+a read-only root. It provides no graphical macOS desktop or installation
+disk. Keep the DVD private and leave the guest offline.
 
 ## Optional Sierra startup log
 

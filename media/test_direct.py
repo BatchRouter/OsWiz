@@ -172,6 +172,20 @@ class HandoffTest(unittest.TestCase):
                     direct.payload(self.source, self.binary, self.session, linux_guests=folder,
                                    linux_ata=folder if ahci else None, capabilities=capabilities)
                 self.assertEqual(capabilities, {"intel_media": "efi-dvd-v1"} if ahci and marker else {})
+            for ahci, windows, intel, manager_input in (
+                    (True, True, True, True), (False, True, True, True), (True, False, True, True),
+                    (True, True, False, True), (True, True, True, False)):
+                app = b"KWL_PAIRED_CONTROLS_READY" if windows else b""
+                if intel:
+                    app += b" KWL_INTEL_CONTROLS_READY"
+                (folder / "guestwiz").write_bytes(manager + (b" OW_LINUX_INTEL_CONTROLS open" if manager_input else b""))
+                with patch.object(direct, "application_files", return_value=[("usr/local/bin/setupwiz", app, 0o755)]), \
+                        patch.object(direct, "module_overlay"):
+                    output = direct.payload(self.source, self.binary, self.session, linux_guests=folder,
+                                            linux_ata=folder if ahci else None, app_overlay=folder)
+                data = gzip.decompress(output[len(self.source)+(-len(self.archive) % 4):])
+                self.assertEqual(b"etc/kw-preview-controls\0" in data, ahci and windows)
+                self.assertEqual(b"etc/kw-intel-controls\0" in data, ahci and windows and intel and manager_input)
             extra = runtime / "lib" / "unknown.txt"
             extra.write_bytes(b"fixture")
             with self.assertRaisesRegex(ValueError, "Unexpected"):

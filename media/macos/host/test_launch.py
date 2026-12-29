@@ -47,10 +47,11 @@ case ${0##*/} in
         case $1 in
             capabilities) [[ $# == 1 ]] ;;
             inspect)
-                [[ $# == 2 && $2 == "$VM.ipsw" && -s $2 ]] || exit 7
-                if [[ $FAIL == swap ]]; then echo changed > "$2"; fi ;;
+                [[ $# == 2 && $2 == "$IMAGE" && -s $2 ]] || exit 7
+                if [[ $FAIL == swap ]]; then echo changed > "$2"; fi
+                if [[ $FAIL == relink ]]; then mv "$2" "$2.saved"; ln -s "$2.saved" "$2"; fi ;;
             install)
-                [[ $# == 3 && $2 == "$VM.ipsw" && $3 == "$VM" ]] || exit 7
+                [[ $# == 3 && $2 == "$IMAGE" && $3 == "$VM" ]] || exit 7
                 mkdir "$3"
                 [[ $FAIL != partial ]] || exit 4
                 echo ok > "$3/Installed.plist" ;;
@@ -98,6 +99,7 @@ class LaunchTest(unittest.TestCase):
         self.iso.write_bytes(b"fixture")
         self.vm = self.root / "Mac $(touch injected).vm"
         self.cache = Path(str(self.vm) + ".ipsw")
+        self.original = self.root / "Original $(touch injected).IPSW"
         self.log = self.root / "log"
         for name in ("uname", "sw_vers", "xcode-select", "codesign", "stat", "xcrun", "ditto"):
             program = self.root / name
@@ -107,7 +109,8 @@ class LaunchTest(unittest.TestCase):
     def launch(self, *args, answers="", expected="", success=False, fail="", tty=True, sdk="14.4"):
         self.log.write_text("")
         env = dict(PATH=f"{self.root}:/usr/bin:/bin", HOME=str(self.root), TMPDIR=str(self.root),
-                   ISO=str(self.iso), VM=str(self.vm), LOG=str(self.log), SHA=SHA, FAIL=fail, SDK=sdk)
+                   ISO=str(self.iso), VM=str(self.vm), LOG=str(self.log), SHA=SHA, FAIL=fail, SDK=sdk,
+                   IMAGE=str(self.original if args[0] == "setup-ipsw" else self.cache))
         # Source the trusted script so only this test process has the mock PATH.
         argv = ["/bin/bash", "-c", 'source "$1"; shift; launch_main "$@"',
                 "mock-launch", str(LAUNCHER), *args]
@@ -136,6 +139,62 @@ class LaunchTest(unittest.TestCase):
         self.launch("boot", self.vm, "--recovery", expected="capabilities check boot recovery", success=True)
         self.launch("boot", self.vm, "--unexpected")
         self.launch("boot", self.vm, fail="check", expected="capabilities check")
+
+    def test_direct_ipsw_in_place(self):
+        self.original.write_bytes(b"synthetic restore")
+        self.original.chmod(0o400)
+        before = self.original.stat()
+        setup = ("setup-ipsw", self.vm, self.original, SHA.upper())
+        self.launch(*setup, answers="\n", expected="capabilities inspect")
+        self.assertFalse(self.vm.exists())
+        self.assertFalse(self.cache.exists())
+        self.launch(*setup, answers="INSTALL\nBOOT\n",
+                    expected="capabilities inspect install check boot", success=True)
+        self.launch(*setup)
+        self.assertFalse(self.cache.exists())
+        self.assertEqual(self.original.read_bytes(), b"synthetic restore")
+        self.assertEqual(before.st_ino, self.original.stat().st_ino)
+        self.assertEqual(before.st_mtime_ns, self.original.stat().st_mtime_ns)
+
+    def test_direct_ipsw_with_guest_tools(self):
+        self.original.write_bytes(b"synthetic restore")
+        self.cache.write_bytes(b"unrelated cache")
+        setup = ("setup-ipsw", self.vm, self.original, SHA, "--guest-tools")
+        self.launch(*setup, fail="archive", expected="capabilities")
+        self.launch(*setup, answers="INSTALL\nBOOT\n",
+                    expected="capabilities inspect install check boot tools", success=True)
+        self.assertEqual(self.cache.read_bytes(), b"unrelated cache")
+        self.launch("boot", self.vm, expected="capabilities check boot", success=True)
+
+    def test_direct_ipsw_preflight(self):
+        setup = ("setup-ipsw", self.vm, self.original)
+        self.launch(*setup, SHA)
+        self.original.write_bytes(b"synthetic restore")
+        self.launch(*setup)
+        self.launch(*setup, SHA, "--recovery")
+        self.launch(*setup, SHA, tty=False)
+        self.launch(*setup, "bad")
+        self.launch(*setup, "0" * 64, expected="capabilities")
+        self.launch(*setup, SHA, fail="capabilities", expected="capabilities")
+        self.launch(*setup, SHA, fail="inspect", expected="capabilities inspect")
+        self.launch("setup-ipsw", self.vm, self.iso, SHA)
+        self.launch("setup-ipsw", self.vm, self.original.name, SHA)
+        self.launch("setup-ipsw", self.original, self.original, SHA)
+        self.cache.symlink_to(self.original)
+        self.launch("setup-ipsw", self.vm, self.cache, SHA)
+        self.vm.symlink_to(self.original)
+        self.launch(*setup, SHA)
+        self.assertEqual(self.original.read_bytes(), b"synthetic restore")
+
+    def test_direct_ipsw_recheck_after_inspection(self):
+        setup = ("setup-ipsw", self.vm, self.original, SHA)
+        for failure in ("swap", "relink"):
+            self.original.write_bytes(b"synthetic restore")
+            self.launch(*setup, answers="INSTALL\nBOOT\n", fail=failure, expected="capabilities inspect")
+            self.assertFalse(self.vm.exists())
+            self.assertFalse(self.cache.exists())
+        self.assertTrue(self.original.is_symlink())
+        self.assertEqual(self.original.read_bytes(), b"synthetic restore")
 
     def test_guest_tools(self):
         self.vm.mkdir()

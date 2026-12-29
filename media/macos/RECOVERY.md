@@ -1,11 +1,29 @@
 # Boot the Intel Sierra restore environment
 
 This is a diskless experiment for an older x86-64 image. It boots Apple's
-original loader and Darwin kernel and reaches restore startup. A long
+original loader and Darwin kernel. The optional console build reaches
+an interactive single-user shell on the read-only Base System. A long
 diagnostic reached a spinning cursor over the verbose log. There is no
 confirmed graphical Recovery session, usable Mac desktop, persistent
 installation or Mac app handoff.
 For the separate Apple silicon IPSW path see [Mac host](README.md).
+
+## Check the recovery shell
+
+Build the Rust loader below with `--features recovery-console` alone.
+This selects `boot.efi -v -s debug=0x100` and keeps the local console.
+Use the [installer pair instructions](../COMPACT-PREVIEW.md#optional-sierra-recovery-shell).
+The serial diagnostics build redirects console traffic and is mutually
+exclusive with this mode. Neither feature changes the original Apple
+partition or the default loader.
+
+In the diskless test, the standalone and paired Sierra guests each
+answered `sw_vers` with Mac OS X 10.12.6, build 16G29. In the paired
+session the operator switched to Windows Setup, opened and dismissed
+its quit prompt, then returned to the same Sierra shell and ran
+`echo oswiz`. Both guests stopped cleanly. The screen response verified
+keyboard delivery beyond the firmware handoff. The single-user session
+does not test WindowServer, graphics acceleration or an installed system.
 
 ## Observe boot milestones on Windows
 
@@ -122,8 +140,8 @@ emulated Penryn CPUs and 2 GiB of RAM. These tests captured the inner
 The third test confirms limited pointer movement in a standalone,
 diskless VM. It does not establish keyboard input or a functioning
 Recovery UI. GuestWiz now uses the same emulated devices for the Sierra
-profiles. The ShellWiz console stays read-only. It does not forward
-host USB devices or capture tablet traffic. To reproduce the hardware
+profiles. The paired controls send virtual input only to the selected
+guest. No host USB devices are passed through. To reproduce the hardware
 configuration with QEMU, add these arguments to the Sierra guest only.
 
 ```text

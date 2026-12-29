@@ -9,6 +9,7 @@ mod milestones;
 mod optical;
 mod pressure;
 
+use controls::{Action, Mode, Target};
 use machine::{Kind, Machine};
 use serde_json::json;
 use std::fs;
@@ -41,11 +42,11 @@ fn stage(stream: &mut impl Write, step: i32, message: &str) -> io::Result<()> {
 }
 
 const PREVIEW: &[u8] = b"{\"mode\":\"preview\"}\n";
-fn authorize(stream: &mut (impl Read + Write), interactive: bool) -> io::Result<()> {
-    stream.write_all(if interactive {
-        b"OWS1\x92"
-    } else {
-        b"OWS1\x82"
+fn authorize(stream: &mut (impl Read + Write), mode: Mode) -> io::Result<()> {
+    stream.write_all(match mode {
+        Mode::View => b"OWS1\x82",
+        Mode::Windows => b"OWS1\x92",
+        Mode::Both => b"OWS1\xb2",
     })?;
     let mut request = [0; PREVIEW.len()];
     stream.read_exact(&mut request)?;
@@ -158,7 +159,7 @@ fn stopped(panel: &mut impl Write, kind: Kind) -> io::Result<()> {
 fn marker_message(label: &str) -> &'static str {
     match label {
         "efi_exit_event" => {
-            "Sierra loader reported ExitBootServices. Open View Intel EFI for later on-screen boot messages."
+            "Sierra loader reported ExitBootServices. Check the Intel EFI screen for later boot messages."
         }
         "loader_cache_error" => "Sierra loader reported a kernel cache error.",
         "darwin_16" => "Sierra reported the Darwin 16 kernel banner.",
@@ -184,8 +185,7 @@ fn marker_message(label: &str) -> &'static str {
     }
 }
 
-fn preview(panel: &mut UnixStream, boot_disc: bool, interactive: bool) -> io::Result<()> {
-    use controls::Event;
+fn preview(panel: &mut UnixStream, boot_disc: bool, mode: Mode) -> io::Result<()> {
     stage(panel, 1, "OsWiz Linux is checking the read-only drives")?;
     let views = if boot_disc {
         panel.set_nonblocking(true)?;
@@ -222,7 +222,11 @@ fn preview(panel: &mut UnixStream, boot_disc: bool, interactive: bool) -> io::Re
         Kind::Sierra
     };
     let sierra_start = Instant::now();
-    let mut mac = Some(Machine::start_with_media(intel, views.as_ref())?);
+    let mut mac = Some(Machine::start_paired(
+        intel,
+        views.as_ref(),
+        mode == Mode::Both,
+    )?);
     let mut observer = (boot_disc && intel == Kind::Sierra).then(milestones::Observer::default);
     let mut monitor = observer
         .as_ref()
@@ -235,8 +239,7 @@ fn preview(panel: &mut UnixStream, boot_disc: bool, interactive: bool) -> io::Re
     let mut intel_at = start;
     let mut observe_at = start;
     let mut pending_labels = Vec::new();
-    let mut input = controls::Decoder::default();
-    let mut engaged = false;
+    let mut input = controls::Router::default();
     let mut manual = false;
     let mut key_at = start + Duration::from_secs(1);
     let mut ready = false;
@@ -248,40 +251,36 @@ fn preview(panel: &mut UnixStream, boot_disc: bool, interactive: bool) -> io::Re
             Ok(0) => return Ok(()),
             Ok(n) => {
                 for &byte in &data[..n] {
-                    if !interactive && !matches!(byte, b'X' | b'F' | b'a') {
-                        return invalid("unexpected read-only control");
-                    }
-                    let Some(event) = input.push(byte)? else {
-                        continue;
-                    };
-                    match event {
-                        Event::Stop => return Ok(()),
-                        Event::WindowsAck => win_view.ack()?,
-                        Event::IntelAck => mac_view.ack()?,
-                        // Input already in flight when Windows stopped cannot
-                        // be redirected to the remaining guest.
-                        _ if windows.is_none() => continue,
-                        Event::Engage if !engaged && win_view.seen => {
-                            engaged = true;
+                    let action = input.push(byte, mode, |target| match target {
+                        Target::Windows => windows.as_ref().map(|_| win_view.seen),
+                        Target::Intel => mac.as_ref().map(|_| mac_view.seen),
+                    })?;
+                    match action {
+                        None => {}
+                        Some(Action::Stop) => return Ok(()),
+                        Some(Action::Ack(Target::Windows)) => win_view.ack()?,
+                        Some(Action::Ack(Target::Intel)) => mac_view.ack()?,
+                        Some(Action::Open(Target::Windows)) => {
                             manual = true;
                             capture_at = Instant::now();
-                            println!("OW_LINUX_WINDOWS_CONTROLS open");
                         }
-                        Event::Release if engaged => {
-                            engaged = false;
-                            println!("OW_LINUX_WINDOWS_CONTROLS closed");
-                        }
-                        Event::Motion(..) | Event::Button(..) | Event::Key(..) if engaged => {
-                            if let Some(vm) = windows.as_mut()
-                                && let Err(error) = vm.preview_input(event)
-                            {
-                                println!("OW_LINUX_PREVIEW_LOST Windows {:?}", error.kind());
-                                drop(windows.take());
-                                engaged = false;
-                                stopped(panel, Kind::Windows)?;
+                        Some(Action::Open(Target::Intel)) => intel_at = Instant::now(),
+                        Some(Action::Input(target, event)) => {
+                            let (guest, kind) = match target {
+                                Target::Windows => (&mut windows, Kind::Windows),
+                                Target::Intel => (&mut mac, intel),
+                            };
+                            if let Some(vm) = guest.as_mut() {
+                                if let Err(error) = vm.preview_input(target, event) {
+                                    println!("OW_LINUX_PREVIEW_LOST {kind:?} {:?}", error.kind());
+                                    drop(guest.take());
+                                    input.close(target);
+                                    stopped(panel, kind)?;
+                                } else if target == Target::Intel {
+                                    input.accepted(event);
+                                }
                             }
                         }
-                        _ => return invalid("input outside the Windows controls view"),
                     }
                 }
             }
@@ -314,12 +313,27 @@ fn preview(panel: &mut UnixStream, boot_disc: bool, interactive: bool) -> io::Re
                 key_at = now + Duration::from_secs(1);
             }
             preview_tick(panel, &mut windows, &mut win_view, Kind::Windows, key)?;
-            engaged &= windows.is_some();
-            capture_at = now + Duration::from_millis(if engaged { 150 } else { 1000 });
+            if windows.is_none() {
+                input.close(Target::Windows);
+            }
+            capture_at = now
+                + Duration::from_millis(if input.focused(Target::Windows) {
+                    150
+                } else {
+                    1000
+                });
         }
         if now >= intel_at {
             preview_tick(panel, &mut mac, &mut mac_view, intel, false)?;
-            intel_at = now + Duration::from_secs(1);
+            if mac.is_none() {
+                input.close(Target::Intel);
+            }
+            intel_at = now
+                + Duration::from_millis(if input.focused(Target::Intel) {
+                    150
+                } else {
+                    1000
+                });
         }
         // Bound each drain so that input and both displays still get a turn.
         if now >= observe_at
@@ -509,10 +523,14 @@ fn main() -> io::Result<()> {
     let result = if let Some(surfaces) = surfaces {
         apps::run(&mut panel, surfaces, fresh)
     } else {
-        let interactive = boot_disc && std::path::Path::new("/etc/kw-preview-controls").is_file();
-        authorize(&mut panel, interactive)?;
+        let mode = Mode::select(
+            boot_disc,
+            std::path::Path::new("/etc/kw-preview-controls").is_file(),
+            std::path::Path::new("/etc/kw-intel-controls").is_file(),
+        );
+        authorize(&mut panel, mode)?;
         println!("OW_LINUX_PREVIEW_REQUEST");
-        preview(&mut panel, boot_disc, interactive)
+        preview(&mut panel, boot_disc, mode)
     };
     if apps && !fresh {
         release_sierra(b'E');
@@ -558,7 +576,11 @@ mod tests {
 
     #[test]
     fn only_a_preview_can_start() {
-        for interactive in [true, false] {
+        for (mode, expected) in [
+            (Mode::View, b"OWS1\x82"),
+            (Mode::Windows, b"OWS1\x92"),
+            (Mode::Both, b"OWS1\xb2"),
+        ] {
             for data in [
                 PREVIEW,
                 b"{\"mode\":\"resume\"}\n",
@@ -568,17 +590,10 @@ mod tests {
                 let (mut client, mut server) = UnixStream::pair().unwrap();
                 client.write_all(data).unwrap();
                 client.shutdown(std::net::Shutdown::Write).unwrap();
-                assert_eq!(authorize(&mut server, interactive).is_ok(), data == PREVIEW);
+                assert_eq!(authorize(&mut server, mode).is_ok(), data == PREVIEW);
                 let mut hello = [0; 5];
                 client.read_exact(&mut hello).unwrap();
-                assert_eq!(
-                    &hello,
-                    if interactive {
-                        b"OWS1\x92"
-                    } else {
-                        b"OWS1\x82"
-                    }
-                );
+                assert_eq!(&hello, expected);
             }
         }
     }

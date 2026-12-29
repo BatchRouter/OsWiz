@@ -189,9 +189,24 @@ controls** to send `C` and return with F12 or the toolbar to send `Z`.
 Between these events only the Windows guest receives physical key taps
 (`K` plus HID usage and modifiers), motion, clicks and scroll
 (`M/L/R/U/D` plus little-endian 16-bit X and Y in 0–32767).
-The Intel EFI view can expand in either profile and never accepts input.
+The Intel EFI view can expand in either of those profiles and remains read-only.
+
+The opt-in diskless profile `0xb2` (178) adds **Intel EFI controls** beside
+**Windows controls**. This exact profile uses the second display for Intel
+EFI and disables the Apple restore feed. Wait for the displays to connect,
+then click the controls button for one guest. Only the expanded guest
+receives keys, pointer motion, clicks and scrolling. Press **F12** or click
+**Back to setup** before choosing the other guest. Losing focus or a guest
+connection also releases control. Ctrl+Alt+Delete and F12 never reach either
+guest in this mode.
+
+Windows retains the `C` and unprefixed input format. The Intel EFI button
+sends `I`, then each individual input packet has a lowercase `i` before
+`K`, `M`, `L`, `R`, `U` or `D`. The unprefixed `Z` releases either guest.
+Video acknowledgments stay independent of the selected guest.
+
 In the Linux-managed optical preview a negative stage packet can also
-carry `"stopped":"windows"` or `"stopped":"sierra"`. Only profiles 130 and 146
+carry `"stopped":"windows"` or `"stopped":"sierra"`. Only profiles 130, 146 and 178
 use this field. SetupWiz marks that panel **Stopped**, removes its last
 frame and keeps the other panel connected. Select **Stop session** to
 close the remaining guest. A stage notice cannot request a guest action.

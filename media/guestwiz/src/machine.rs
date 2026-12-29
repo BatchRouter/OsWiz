@@ -490,6 +490,25 @@ fn projection_matches(kind: Kind, view: Option<(Profile, bool)>) -> bool {
     }
 }
 
+fn intel_hid(kind: Kind, boot_disc: bool, enabled: bool) -> io::Result<&'static [&'static str]> {
+    if !enabled {
+        return Ok(&[]);
+    }
+    match (boot_disc, kind) {
+        // Sierra already has its own legacy UHCI keyboard and tablet.
+        (true, Kind::Sierra) => Ok(&[]),
+        (true, Kind::IntelEfi) => Ok(&[
+            "-device",
+            "qemu-xhci,id=usb",
+            "-device",
+            "usb-kbd,bus=usb.0",
+            "-device",
+            "usb-tablet,bus=usb.0",
+        ]),
+        _ => invalid("Intel controls require a paired boot DVD"),
+    }
+}
+
 impl Machine {
     pub fn accelerated(&self) -> bool {
         self.kvm
@@ -500,6 +519,15 @@ impl Machine {
     }
 
     pub fn start_with_media(kind: Kind, views: Option<&super::optical::Views>) -> io::Result<Self> {
+        Self::start_paired(kind, views, false)
+    }
+
+    pub fn start_paired(
+        kind: Kind,
+        views: Option<&super::optical::Views>,
+        intel_controls: bool,
+    ) -> io::Result<Self> {
+        let hid = intel_hid(kind, views.is_some(), intel_controls)?;
         if !projection_matches(kind, views.map(|m| (m.profile, m.generic_efi))) {
             return invalid("DVD projection does not match guest");
         }
@@ -569,6 +597,7 @@ impl Machine {
         }
         let child = Command::new("/opt/guestwiz/loader")
             .args(kind.args(kvm, views.is_some(), local_recovery))
+            .args(hid)
             .current_dir(dir)
             .env_clear()
             .env("QEMU_MODULE_DIR", "/opt/guestwiz/lib")
@@ -665,9 +694,17 @@ impl Machine {
         invalid("too many asynchronous QMP events")
     }
 
-    pub fn preview_input(&mut self, event: super::controls::Event) -> io::Result<()> {
-        if self.kind != Kind::Windows {
-            return invalid("input requires the Windows preview");
+    pub fn preview_input(
+        &mut self,
+        target: super::controls::Target,
+        event: super::controls::Event,
+    ) -> io::Result<()> {
+        use super::controls::Target;
+        if !matches!(
+            (target, self.kind),
+            (Target::Windows, Kind::Windows) | (Target::Intel, Kind::IntelEfi | Kind::Sierra)
+        ) {
+            return invalid("input target does not match preview");
         }
         let (input, release) = super::controls::qmp(event)?;
         self.request(input)?;
@@ -1123,6 +1160,40 @@ mod tests {
                 .any(|a| a.contains("/dev/vdc") || a.contains("hostfwd"))
         );
         assert_ne!(Kind::Apps.uid(), Kind::Sierra.uid());
+    }
+
+    #[test]
+    fn only_a_paired_interactive_generic_disc_adds_xhci() {
+        for kind in [
+            Kind::Windows,
+            Kind::Apps,
+            Kind::FreshApps,
+            Kind::Deploy,
+            Kind::SierraConsole,
+            Kind::IntelConsole,
+        ] {
+            assert!(intel_hid(kind, true, true).is_err());
+        }
+        for kind in [Kind::Sierra, Kind::IntelEfi] {
+            assert!(intel_hid(kind, false, true).is_err());
+            assert!(intel_hid(kind, true, false).unwrap().is_empty());
+        }
+        assert!(intel_hid(Kind::Sierra, true, true).unwrap().is_empty());
+        let devices = intel_hid(Kind::IntelEfi, true, true).unwrap();
+        assert_eq!(devices.len(), 6);
+        for name in [
+            "qemu-xhci,id=usb",
+            "usb-kbd,bus=usb.0",
+            "usb-tablet,bus=usb.0",
+        ] {
+            assert!(
+                devices
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .any(|p| p == &["-device", name])
+            );
+        }
     }
 
     #[test]

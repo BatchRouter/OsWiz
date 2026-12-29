@@ -7,11 +7,13 @@ usage() {
     cat <<'EOF'
 Usage on Apple silicon, using absolute paths:
   bash launch.sh setup NEW_BUNDLE PRIVATE_ISO IPSW_SHA256 [--guest-tools]
+  bash launch.sh setup-ipsw NEW_BUNDLE ORIGINAL.ipsw IPSW_SHA256 [--guest-tools]
   bash launch.sh resume NEW_BUNDLE IPSW_SHA256 [--guest-tools]
   bash launch.sh boot EXISTING_BUNDLE [--recovery | --guest-tools | --app-windows | --app-buttons]
 Window mode needs a private output pipe on fd 4. Buttons also needs an input pipe on fd 5.
 Guest tools attaches a temporary read-only share only on the requested boot.
 Setup caches NEW_BUNDLE.ipsw. Resume rechecks that file before provisioning.
+Setup-ipsw reads the original IPSW in place without creating a cache.
 Existing bundles are never overwritten. Only boot can start an existing VM.
 EOF
 }
@@ -29,28 +31,28 @@ confirm() {
     fi
 }
 
-verify_cache() {
+verify_image() {
     local file=$1 expected=$2 hash
-    [[ -f $file && -s $file && -O $file && ! -L $file ]] || stop 'Expected a private, regular IPSW.'
-    echo 'Checking the cached IPSW against the trusted SHA-256…'
+    [[ ! -L $file && -f $file && -s $file && -O $file && -r $file ]] || stop 'Expected a readable, regular IPSW you own.'
+    echo 'Checking the IPSW against the trusted SHA-256…'
     hash=$(shasum -a 256 < "$file")
-    [[ ${hash%% *} == "$expected" ]] || stop 'Cached IPSW digest mismatch. Kept the file untouched.'
+    [[ ${hash%% *} == "$expected" ]] || stop 'IPSW digest mismatch. Kept the file untouched.'
 }
 
 launch_main() (
-    local src action vm cache iso digest boot_mode parent version mode host tools
+    local src action vm image iso digest boot_mode parent version mode host tools
     src=$(cd -P -- "$(dirname -- "$BASH_SOURCE")" && pwd)
     action=${1:-}
     boot_mode=
     case "$action" in
         -h|--help) usage; exit 0 ;;
-        setup)
+        setup|setup-ipsw)
             if [[ $# == 5 && $5 == --guest-tools ]]; then
                 boot_mode=$5
             elif [[ $# != 4 ]]; then
                 usage >&2; exit 2
             fi
-            iso=$3; digest=$4 ;;
+            digest=$4 ;;
         resume)
             if [[ $# == 4 && $4 == --guest-tools ]]; then
                 boot_mode=$4
@@ -68,7 +70,14 @@ launch_main() (
         *) usage >&2; exit 2 ;;
     esac
     vm=$2
-    cache="$vm.ipsw"
+    image="$vm.ipsw"
+    if [[ $action == setup-ipsw ]]; then
+        image=$3
+        [[ $image == /*.[iI][pP][sS][wW] && $image != *[[:cntrl:]]* ]] ||
+            stop 'Supply an absolute path to the original .ipsw file.'
+    elif [[ $action == setup ]]; then
+        iso=$3
+    fi
     [[ $vm == /* && $vm != */ && $vm != */. && $vm != */.. && $vm != *[[:cntrl:]]* ]] ||
         stop 'Supply an absolute bundle path with no trailing slash.'
     [[ $(uname -s) == Darwin && $(uname -m) == arm64 && $EUID != 0 ]] ||
@@ -91,13 +100,13 @@ launch_main() (
         mode=$(stat -f '%Lp' "$parent")
         [[ $mode =~ ^[0-7]{3,4}$ ]] && (( (8#$mode & 0022) == 0 )) ||
             stop 'Use a directory without group or public write access.'
-        [[ ! -L $cache ]] || stop 'Refusing linked restore media.'
+        [[ ! -L $image ]] || stop 'Refusing linked restore media.'
         if [[ $action == setup ]]; then
-            [[ ! -e $cache ]] || stop 'Restore cache exists. Use resume to verify it or choose a new bundle path.'
+            [[ ! -e $image ]] || stop 'Restore cache exists. Use resume to verify it or choose a new bundle path.'
             [[ $iso == /* && -f $iso && -s $iso && ! -L $iso && $iso != *[[:cntrl:]]* ]] ||
                 stop 'Supply an absolute path to a regular local ISO.'
         else
-            [[ -f $cache && -s $cache && -O $cache ]] || stop 'Expected a completed private IPSW import.'
+            [[ -f $image && -s $image && -O $image && -r $image ]] || stop 'Expected a readable, regular IPSW you own.'
         fi
     fi
 
@@ -126,21 +135,21 @@ launch_main() (
     if [[ $action == setup ]]; then
         xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 \
             "$src/Import.swift" -o "$scratch/bin/oswiz-import"
-        "$scratch/bin/oswiz-import" "$iso" "$cache" --sha256 "$digest"
-    elif [[ $action == resume ]]; then
-        verify_cache "$cache" "$digest"
+        "$scratch/bin/oswiz-import" "$iso" "$image" --sha256 "$digest"
+    elif [[ $action != boot ]]; then
+        verify_image "$image" "$digest"
     fi
 
     if [[ $action != boot ]]; then
-        "$host" inspect "$cache"
+        "$host" inspect "$image"
         printf 'Install macOS into a new 128 GiB sparse VM at %s\n' "$vm"
         echo 'Review the applicable Apple license and confirm you have enough local free space.'
         confirm INSTALL
         [[ ! -e $vm && ! -L $vm ]] || stop 'The bundle path changed.'
         # A terminal prompt can stay open indefinitely. Recheck the bytes
         # after confirmation, immediately before passing them to Apple.
-        verify_cache "$cache" "$digest"
-        "$host" install "$cache" "$vm"
+        verify_image "$image" "$digest"
+        "$host" install "$image" "$vm"
     fi
 
     "$host" check "$vm"

@@ -154,7 +154,7 @@ class CompactApps(unittest.TestCase):
                 return True
 
             win = SimpleNamespace(kernel32=SimpleNamespace(GlobalMemoryStatusEx=fill))
-            with patch.object(preview.ctypes, "windll", win, create=True):
+            with patch.object(direct.ctypes, "windll", win, create=True):
                 if min(ram, commit) < 12:
                     with self.assertRaisesRegex(ValueError, "12 GiB"):
                         preview.check_memory(apps=True)

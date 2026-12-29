@@ -6,7 +6,10 @@ window choose **Test Intel ISO**. Both actions are offline, view only and
 diskless. Close the outer VM window to stop the session.
 
 The [Sierra recovery test](RECOVERY.md) reached the Windows 11 language
-picker alongside real Intel restore startup logs. The earlier Rust
+picker alongside real Intel restore startup logs. For a live single-user
+shell and keyboard control in both guests, use the separate
+[compact preview](../COMPACT-PREVIEW.md#optional-sierra-recovery-shell).
+The earlier Rust
 **Synthetic media** fixture remains available to exercise firmware and
 live video without an Apple image. Both appear under the Intel EFI label.
 A generic Intel EFI ISO may stop at firmware or require hardware we do not

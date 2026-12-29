@@ -198,14 +198,24 @@ and a private QMP connection. Software emulation uses two CPUs.
 [Accelerated Windows](#accelerate-windows-inside-linux) uses one CPU
 for both boot DVD pairings and four with the earlier virtio views. The Windows DVD
 receives a short series of F9 boot keys. Both guests have no installation
-disk or network interface. Both `OWS1` profiles require the exact preview
+disk or network interface. All `OWS1` profiles require the exact preview
 request and allow one unacknowledged frame per display. Profile 130 accepts
-only frame acknowledgements and stop. A boot DVD with an updated SetupWiz
-overlay advertises profile 146. Choose **Windows controls** to take over
-the Windows DVD, or **View Intel EFI** to inspect the other display. F12
-returns to the pair. Taking control ends the automatic boot keys. The
-Windows capture interval drops from one second to 150 ms while that view
-is open. Actual frame rates also depend on guest load and acknowledgements.
+only frame acknowledgements and stop. A boot DVD with `/etc/kw-preview-controls`
+advertises profile 146 for Windows controls. Adding `/etc/kw-intel-controls`
+enables profile 178 for both installers. The separate prepared Windows
+apps console remains view-only for Intel EFI.
+
+Choose one guest to control. F12 returns to the pair. Windows uses `C`
+to take control and stops receiving automatic boot keys on takeover.
+Intel EFI uses `I` and requires an `i` prefix on every key, motion, click
+or wheel packet. Both use `Z` to release focus. GuestWiz sends input
+only to the selected live guest after its first display acknowledgement.
+The active capture interval drops from one second to 150 ms. Actual frame
+rates depend on guest load and acknowledgements. Sierra uses the existing
+UHCI keyboard and tablet. Generic EFI uses an emulated xHCI controller
+with a keyboard and tablet in profile 178. The first accepted Intel key
+and pointer event produce `OW_LINUX_INTEL_KEY` and `OW_LINUX_INTEL_POINTER`
+without recording the inputs.
 
 GuestWiz keeps the last complete screen per guest. It compares the next
 dump in 128 KiB chunks, then replaces changed content in place. A resize,

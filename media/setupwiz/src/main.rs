@@ -74,12 +74,23 @@ struct Setup {
     check_profile: bool,
     mac_feed: bool,
     intel_preview: bool,
+    intel_controls: bool,
     intel_expanded: bool,
     stopped_disc: Option<Disc>,
     mac_texture: Option<TextureHandle>,
 }
 
 impl Setup {
+    fn console_profile(flags: u8) -> Self {
+        Self {
+            intel_preview: matches!(flags, 130 | 146 | 178),
+            intel_controls: flags == 178,
+            can_control: flags & 16 != 0,
+            mac_feed: flags != 178 && flags & 32 != 0,
+            ..Default::default()
+        }
+    }
+
     fn record(&mut self, line: &str) {
         let t = self.start.map_or(0, |time| time.elapsed().as_secs());
         self.log
@@ -197,6 +208,9 @@ impl Setup {
                     self.mac = Some(meta);
                 }
                 Event::AppleFrame(frame) => {
+                    if self.intel_controls && self.stopped_disc == Some(Disc::Sierra) {
+                        continue;
+                    }
                     if self.intel_preview || self.mac.as_ref().is_some_and(|m| m.restoring) {
                         if self.intel_preview && self.mac_texture.is_none() {
                             eprintln!("KWL_SETUP_INTEL_VIDEO");
@@ -223,6 +237,9 @@ impl Setup {
                     }
                 }
                 Event::Frame(frame) => {
+                    if self.intel_controls && self.stopped_disc == Some(Disc::Windows) {
+                        continue;
+                    }
                     if self.last_frame.is_none() {
                         eprintln!("KWL_SETUP_VIDEO");
                     }
@@ -238,6 +255,9 @@ impl Setup {
                 Event::PreviewStopped(disc) => {
                     if !self.intel_preview {
                         continue;
+                    }
+                    if self.intel_controls {
+                        self.leave_console();
                     }
                     self.stopped_disc = Some(disc);
                     self.error = true;
@@ -259,6 +279,9 @@ impl Setup {
                 }
                 Event::Stage(step, message, install) => {
                     if step < 0 {
+                        if self.intel_controls {
+                            self.leave_console();
+                        }
                         self.error = true;
                     } else {
                         self.number = step;
@@ -273,6 +296,9 @@ impl Setup {
                     self.status = message;
                 }
                 Event::End(success) => {
+                    if self.intel_controls {
+                        self.leave_console();
+                    }
                     self.controlling = false;
                     self.intel_expanded = false;
                     self.shutting_down = false;
@@ -321,8 +347,11 @@ fn main() -> eframe::Result {
         None => (None, 0),
     };
     eprintln!("KWL_SETUP_START flags={flags}");
-    if flags == 146 {
+    if matches!(flags, 146 | 178) {
         eprintln!("KWL_PAIRED_CONTROLS_READY");
+    }
+    if flags == 178 {
+        eprintln!("KWL_INTEL_CONTROLS_READY");
     }
     let on_demand = matches!(flags, 156 | 157);
     let preview = on_demand || flags == 159;
@@ -379,7 +408,6 @@ fn main() -> eframe::Result {
                 on_demand,
                 preparing: flags == 156 || fresh,
                 wake,
-                intel_preview: matches!(flags, 130 | 146),
                 linked,
                 disk: flags & (8 | 64) != 0,
                 name: if flags & 64 != 0 {
@@ -392,8 +420,6 @@ fn main() -> eframe::Result {
                 zone: if flags & 64 != 0 { 1 } else { 0 },
                 persistent: flags & 4 != 0,
                 resume: flags & 8 != 0,
-                can_control: flags & 16 != 0,
-                mac_feed: flags & 32 != 0,
                 check_profile: flags & 64 != 0,
                 step: if flags & 8 != 0 {
                     Step::Review
@@ -402,7 +428,7 @@ fn main() -> eframe::Result {
                 },
                 allow_disk: flags & 1 != 0,
                 auto: flags & 2 != 0,
-                ..Default::default()
+                ..Setup::console_profile(flags)
             }))
         }),
     )

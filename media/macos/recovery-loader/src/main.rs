@@ -27,11 +27,17 @@ mod clock;
 mod display;
 
 const VOLUME_BYTES: u64 = 2_009_862_144;
-#[cfg(not(feature = "serial-diagnostics"))]
+#[cfg(not(any(feature = "serial-diagnostics", feature = "recovery-console")))]
 const ARGUMENTS: &[u8] = b"boot.efi -v debug=0x100\0";
 // Opt in only on the private Sierra fixture. Keep the graphical console verbose.
-#[cfg(feature = "serial-diagnostics")]
+#[cfg(all(feature = "serial-diagnostics", not(feature = "recovery-console")))]
 const ARGUMENTS: &[u8] = b"boot.efi -v debug=0x108 serial=1\0";
+// Sierra's single-user prompt is on the emulated display only when the
+// console has not been redirected to the serial diagnostics ring.
+#[cfg(feature = "recovery-console")]
+const ARGUMENTS: &[u8] = b"boot.efi -v -s debug=0x100\0";
+#[cfg(all(feature = "serial-diagnostics", feature = "recovery-console"))]
+compile_error!("choose either the display console or serial diagnostics");
 // LoadImage does not take ownership of load options. Retain them even
 // if StartImage fails before unloading the child.
 static OPTIONS: [u16; ARGUMENTS.len()] = {

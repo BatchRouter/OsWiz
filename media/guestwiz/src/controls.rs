@@ -1,4 +1,4 @@
-//! Fixed-size Windows preview controls. The caller owns focus and VM state.
+//! Fixed-size diskless preview controls. Each input packet identifies its guest.
 use super::invalid;
 use serde_json::{Value, json};
 use std::io;
@@ -13,6 +13,152 @@ pub(super) enum Event {
     Motion(u16, u16),
     Button(u8, u16, u16),
     Key(u8, u8),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Mode {
+    View,
+    Windows,
+    Both,
+}
+
+impl Mode {
+    pub(super) fn select(boot_disc: bool, windows: bool, intel: bool) -> Self {
+        match (boot_disc && windows, intel) {
+            (false, _) => Self::View,
+            (true, false) => Self::Windows,
+            (true, true) => Self::Both,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Target {
+    Windows,
+    Intel,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Action {
+    Stop,
+    Ack(Target),
+    Open(Target),
+    Input(Target, Event),
+}
+
+#[derive(Default)]
+pub(super) struct Router {
+    decoder: Decoder,
+    prefix: bool,
+    focus: Option<Target>,
+    key_seen: bool,
+    pointer_seen: bool,
+}
+
+impl Drop for Router {
+    fn drop(&mut self) {
+        if let Some(target) = self.focus {
+            self.close(target);
+        }
+    }
+}
+
+impl Router {
+    pub(super) fn focused(&self, target: Target) -> bool {
+        self.focus == Some(target)
+    }
+
+    pub(super) fn close(&mut self, target: Target) {
+        if self.focused(target) {
+            self.focus = None;
+            match target {
+                Target::Windows => println!("OW_LINUX_WINDOWS_CONTROLS closed"),
+                Target::Intel => println!("OW_LINUX_INTEL_CONTROLS closed"),
+            }
+        }
+    }
+
+    pub(super) fn accepted(&mut self, event: Event) {
+        match event {
+            Event::Key(..) if !self.key_seen => {
+                self.key_seen = true;
+                println!("OW_LINUX_INTEL_KEY");
+            }
+            Event::Motion(..) | Event::Button(..) if !self.pointer_seen => {
+                self.pointer_seen = true;
+                println!("OW_LINUX_INTEL_POINTER");
+            }
+            _ => {}
+        }
+    }
+
+    // Only an acknowledged, live display can receive input. A partial packet
+    // retains its original destination even if a guest stops between reads.
+    pub(super) fn push(
+        &mut self,
+        byte: u8,
+        mode: Mode,
+        ready: impl Fn(Target) -> Option<bool>,
+    ) -> io::Result<Option<Action>> {
+        use Target::{Intel, Windows};
+        if mode == Mode::View && !matches!(byte, b'X' | b'F' | b'a') {
+            return invalid("unexpected read-only control");
+        }
+        let open_intel =
+            self.decoder.used == 0 && !self.prefix && byte == b'I' && mode == Mode::Both;
+        if self.decoder.used == 0 && !self.prefix && byte == b'i' && mode == Mode::Both {
+            self.prefix = true;
+            return Ok(None);
+        }
+        if self.prefix
+            && self.decoder.used == 0
+            && !matches!(byte, b'K' | b'M' | b'L' | b'R' | b'U' | b'D')
+        {
+            return invalid("expected Intel preview input");
+        }
+        let event = if open_intel {
+            Event::Engage
+        } else if let Some(event) = self.decoder.push(byte)? {
+            event
+        } else {
+            return Ok(None);
+        };
+        let target = if std::mem::take(&mut self.prefix) || open_intel {
+            Intel
+        } else {
+            Windows
+        };
+        let ready = ready(target);
+        Ok(match event {
+            Event::Stop => Some(Action::Stop),
+            Event::WindowsAck => Some(Action::Ack(Windows)),
+            Event::IntelAck => Some(Action::Ack(Intel)),
+            Event::Release => {
+                if let Some(focus) = self.focus {
+                    self.close(focus);
+                } else if mode == Mode::Windows && ready.is_some() {
+                    return invalid("input outside the Windows controls view");
+                }
+                None
+            }
+            _ if ready.is_none() => None,
+            _ if ready == Some(false) && mode == Mode::Both => None,
+            _ if ready == Some(false) => return invalid("input before first frame"),
+            Event::Engage if self.focus.is_none() => {
+                self.focus = Some(target);
+                match target {
+                    Windows => println!("OW_LINUX_WINDOWS_CONTROLS open"),
+                    Intel => println!("OW_LINUX_INTEL_CONTROLS open"),
+                }
+                Some(Action::Open(target))
+            }
+            Event::Motion(..) | Event::Button(..) | Event::Key(..) if self.focused(target) => {
+                Some(Action::Input(target, event))
+            }
+            _ if mode == Mode::Both => None,
+            _ => return invalid("input outside the Windows controls view"),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -172,6 +318,141 @@ pub(super) fn qmp(event: Event) -> io::Result<(Value, Option<Value>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profiles_require_both_markers_and_the_boot_disc() {
+        for disc in [true, false] {
+            for windows in [true, false] {
+                for intel in [true, false] {
+                    let mode = Mode::select(disc, windows, intel);
+                    assert_eq!(mode == Mode::Both, disc && windows && intel);
+                    assert_eq!(mode == Mode::Windows, disc && windows && !intel);
+                    assert_eq!(mode == Mode::View, !disc || !windows);
+                }
+            }
+        }
+        for mode in [Mode::View, Mode::Windows] {
+            for tag in *b"Ii" {
+                assert!(Router::default().push(tag, mode, |_| Some(true)).is_err());
+            }
+        }
+        assert!(
+            Router::default()
+                .push(b'C', Mode::View, |_| Some(true))
+                .is_err()
+        );
+        assert!(
+            Router::default()
+                .push(b'C', Mode::Windows, |_| Some(false))
+                .is_err()
+        );
+    }
+
+    fn route(router: &mut Router, bytes: &[u8], stopped: Option<Target>) -> Vec<Action> {
+        bytes
+            .iter()
+            .filter_map(|&byte| {
+                router
+                    .push(byte, Mode::Both, |tag| {
+                        (Some(tag) != stopped).then_some(true)
+                    })
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_intel_packet_requires_both_focus_and_a_prefix() {
+        use Target::{Intel, Windows};
+        let mut router = Router::default();
+        assert_eq!(
+            router.push(b'I', Mode::Both, |_| Some(false)).unwrap(),
+            None
+        );
+        assert!(route(&mut router, b"iK\x04\0K\x04\0", None).is_empty());
+        assert_eq!(route(&mut router, b"Ii", None), [Action::Open(Intel)]);
+        assert_eq!(
+            route(&mut router, b"K\x04\0K\x05\0CFaiMIZ", None),
+            [
+                Action::Input(Intel, Event::Key(4, 0)),
+                Action::Ack(Windows),
+                Action::Ack(Intel)
+            ]
+        );
+        assert_eq!(
+            route(&mut router, b"iXZ", None),
+            [Action::Input(Intel, Event::Motion(0x5a49, 0x5869))]
+        );
+        assert!(!router.focused(Intel));
+        assert_eq!(
+            route(&mut router, b"iK\x04\0CIiK\x05\0K\x06\0ZX", None),
+            [
+                Action::Open(Windows),
+                Action::Input(Windows, Event::Key(6, 0)),
+                Action::Stop
+            ]
+        );
+    }
+
+    #[test]
+    fn stopped_guest_never_retargets_partial_or_late_input() {
+        use Target::{Intel, Windows};
+        for (lost, survivor, start, tail) in [
+            (
+                Intel,
+                Windows,
+                b"IiK".as_slice(),
+                b"\x04\0ZCiK\x05\0K\x06\0".as_slice(),
+            ),
+            (Windows, Intel, b"CK", b"\x04\0ZIK\x05\0iK\x06\0"),
+        ] {
+            let mut router = Router::default();
+            assert_eq!(route(&mut router, start, None), [Action::Open(lost)]);
+            router.close(lost);
+            assert_eq!(
+                route(&mut router, tail, Some(lost)),
+                [
+                    Action::Open(survivor),
+                    Action::Input(survivor, Event::Key(6, 0))
+                ]
+            );
+            assert_eq!(
+                route(&mut router, b"Fa", Some(lost)),
+                [Action::Ack(Windows), Action::Ack(Intel)]
+            );
+        }
+    }
+
+    #[test]
+    fn intel_rejects_control_tags_and_reserved_keys_after_prefix() {
+        for packet in [
+            b"iI".as_slice(),
+            b"ii",
+            b"iZ",
+            b"iC",
+            b"iF",
+            b"ia",
+            b"iX",
+            b"iK\x45\0",
+            b"iK\x4c\x06",
+        ] {
+            let mut router = Router::default();
+            route(&mut router, b"I", None);
+            assert!(
+                packet
+                    .iter()
+                    .any(|&b| router.push(b, Mode::Both, |_| Some(true)).is_err())
+            );
+        }
+        for tag in *b"LRUD" {
+            let mut router = Router::default();
+            let clicks = route(&mut router, &[b'I', b'i', tag, 0, 0, 255, 127], None);
+            assert_eq!(
+                clicks[1],
+                Action::Input(Target::Intel, Event::Button(tag, 0, 32767))
+            );
+        }
+    }
 
     #[test]
     fn fragmented_and_coalesced_packets_preserve_payload_tags() {

@@ -36,11 +36,13 @@ FILES = {
 MIN_SPACE = 11 << 30
 
 
-def configuration():
-    path = os.environ.get("OSWIZ_SIERRA_TOOLS", "")
-    pin = os.environ.get("OSWIZ_RECOVERY_SHA256", "")
+def configuration(*, console=False):
+    path = os.environ.get("OSWIZ_SIERRA_CONSOLE_TOOLS" if console else "OSWIZ_SIERRA_TOOLS", "")
+    pin = os.environ.get("OSWIZ_RECOVERY_CONSOLE_SHA256" if console else "OSWIZ_RECOVERY_SHA256", "")
     if (not path or not Path(path).is_absolute() or not Path(path).is_dir()
             or not re.fullmatch(r"[a-fA-F0-9]{64}", pin)):
+        if console:
+            raise ValueError("Sierra recovery shell needs a configured console loader and digest.")
         raise ValueError("Sierra tools missing. Use a configured local kit or supply an Intel ISO.")
     return Path(path), pin.lower()
 

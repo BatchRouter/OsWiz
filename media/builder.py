@@ -118,8 +118,8 @@ def command(args):
     return cmd
 
 
-def diagnostic_tools():
-    tools, _ = sierra.configuration()
+def diagnostic_tools(*, console=False):
+    tools, _ = sierra.configuration(console=console)
     if not all((tools / name).is_file() for name in ("recovery.efi", "OpenHfsPlus.efi")):
         raise ValueError("Sierra diagnostics need the local recovery loader and HFS driver")
 
@@ -205,10 +205,12 @@ def choose_prepared(parent, builds):
     return selected
 
 
-def preview_command(args, *, save=False, diagnostics=False, prepared_apps=None):
+def preview_command(args, *, save=False, diagnostics=False, prepared_apps=None, console=False):
     """Boot the compact DVD. Only the explicit save action may export it."""
     if os.name != "nt":
         raise ValueError("The compact VM preview requires Windows and WHPX")
+    if console and (diagnostics or prepared_apps is not None):
+        raise ValueError("Use the Sierra recovery shell with the installer pair and turn off serial diagnostics.")
     result = [sys.executable, "-B", "-u", str(HERE / "windows" / "quick_preview.py"),
               "--boot", "--base-iso", str(args.base_iso.absolute()),
               "--base-sha256", digest(args.base_sha256)]
@@ -229,6 +231,9 @@ def preview_command(args, *, save=False, diagnostics=False, prepared_apps=None):
     if diagnostics:
         diagnostic_tools()
         result.append("--sierra-diagnostics")
+    if console:
+        diagnostic_tools(console=True)
+        result.append("--sierra-console")
     tiny = validate_tiny11(args, args.windows)
     if args.refresh:
         if not args.source or tiny or args.windows or args.macos or getattr(args, "intel_iso", None):
@@ -322,6 +327,7 @@ def window(args):
     preferred = None
     actions = []
     diagnostics = tk.BooleanVar(value=False)
+    console = tk.BooleanVar(value=False)
     library = getattr(args, "vm_library", None)
     if library:
         def choose():
@@ -362,13 +368,15 @@ def window(args):
                     args.intel_iso, args.intel_sha256 = args.macos, args.macos_sha256
                     args.macos = args.macos_sha256 = None
             args.stock, args.require_all = stock.get(), require.get()
-            argv = preview_command(args, save=save, diagnostics=diagnostics.get()) if preview else command(args)
+            argv = preview_command(args, save=save, diagnostics=diagnostics.get(),
+                                   console=console.get()) if preview else command(args)
             if apps:
                 # Check the form before opening a source or offering any lab disk.
                 selected = choose_prepared(root, prepared_builds(args))
                 if selected is None:
                     return
-                argv = preview_command(args, diagnostics=diagnostics.get(), prepared_apps=selected)
+                argv = preview_command(args, diagnostics=diagnostics.get(), prepared_apps=selected,
+                                       console=console.get())
             proc = subprocess.Popen(argv)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             messagebox.showerror("Check your media", str(error))
@@ -426,9 +434,20 @@ def window(args):
             pass
         else:
             diagnostic = ttk.Checkbutton(panel, text="Use the local Sierra diagnostic loader for previews "
-                                         "(included in the saved preview ISO)", variable=diagnostics)
+                                         "(included in the saved preview ISO)", variable=diagnostics,
+                                         command=lambda: console.set(False) if diagnostics.get() else None)
             diagnostic.grid(row=20, column=0, columnspan=3, sticky="w", pady=(8, 0))
             actions.append(diagnostic)
+        try:
+            diagnostic_tools(console=True)
+        except (ValueError, OSError):
+            pass
+        else:
+            shell = ttk.Checkbutton(panel, text="Use the Sierra recovery shell for installer previews "
+                                    "and saved preview ISOs", variable=console,
+                                    command=lambda: diagnostics.set(False) if console.get() else None)
+            shell.grid(row=22, column=0, columnspan=3, sticky="w", pady=(8, 0))
+            actions.append(shell)
         if prepared_enabled(library):
             apps = ttk.Button(panel, text="Preview Windows apps…", command=lambda: start(True, apps=True))
             apps.grid(row=21, column=2, sticky="e", pady=(8, 0))

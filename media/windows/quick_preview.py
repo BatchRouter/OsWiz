@@ -1,7 +1,6 @@
 """Preview Tiny11 and Intel EFI in OsWiz and optionally save the exact verified DVD."""
 import argparse
 from contextlib import ExitStack, contextmanager
-import ctypes
 import hashlib
 import os
 from pathlib import Path
@@ -12,6 +11,7 @@ import tempfile
 import time
 
 import direct_desktop
+from direct_desktop import check_memory
 import preview_drive
 from preview_locks import locked_file
 import setup_host
@@ -40,8 +40,11 @@ def arguments(argv=None):
     parser.add_argument("--prepared-apps", metavar="BUILD_SHA256",
                         help="Use an existing offline lab disk with automatic temporary Administrator sign-in")
     parser.add_argument("--app-kit", type=Path, help="Trusted local kit with firmware and the pinned tools CD")
-    parser.add_argument("--sierra-diagnostics", action="store_true",
+    loader = parser.add_mutually_exclusive_group()
+    loader.add_argument("--sierra-diagnostics", action="store_true",
                         help="Rebuild the temporary Sierra boot disc using a pinned local diagnostic loader")
+    loader.add_argument("--sierra-console", action="store_true",
+                        help="Boot the read-only Sierra recovery shell with a pinned console loader")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--check-only", action="store_true", help="Verify without starting a VM")
     action.add_argument("--boot", action="store_true", help="Open the selected 1080p preview")
@@ -49,6 +52,8 @@ def arguments(argv=None):
     if args.save_after_preview and not args.boot:
         parser.error("--save-after-preview requires --boot")
     if args.prepared_apps is not None:
+        if args.sierra_console:
+            parser.error("--sierra-console is only available in the diskless installer pair")
         if not (args.prepared_apps and args.vm_library and args.app_kit) or args.save_after_preview:
             parser.error("--prepared-apps requires --vm-library and --app-kit, and cannot export an ISO")
     elif args.app_kit or (args.vm_library and not args.save_after_preview):
@@ -63,15 +68,20 @@ def arguments(argv=None):
 
 
 @contextmanager
-def diagnostic_disc(source, volume, folder, lock):
+def diagnostic_disc(source, volume, folder, lock, *, console=False):
     """Reauthor the OsWiz EFI disc. Only the exact checked GPT comes from the source."""
     from macos import sierra
 
     if volume is None or volume.length != recovery_iso.DISC_SIZE or volume.flags:
         raise ValueError("Sierra diagnostics need the verified Sierra recovery volume")
-    tools, trusted = sierra.configuration()
+    tools, trusted = sierra.configuration(console=console)
     fat = recovery_iso.trusted_boot_image(lock(tools / "recovery.efi"), trusted,
                                           lock(tools / "OpenHfsPlus.efi"))
+    # A pinned loader can still be the wrong build for this preview. The
+    # console build uses the local keyboard and never redirects to COM1.
+    prompt = "boot.efi -v -s debug=0x100\0".encode("utf-16le")
+    if (prompt in fat) != console:
+        raise ValueError("Select the matching recovery-console loader and --sierra-console together")
     path, offset = source
     offset += volume.start
     literal = folder / "sierra-layout.bin"
@@ -151,13 +161,15 @@ def prepare(args, folder):
         recovery = recovery_iso.volume(intel, meta["files"][intel_media.INTEL]["bytes"])
         intel.seek(0)
         region = None
-        if args.sierra_diagnostics:
+        if args.sierra_diagnostics or args.sierra_console:
             name = intel_media.INTEL
             intel, region, sources[name], sha = stack.enter_context(
-                diagnostic_disc(sources[name], recovery, folder, lock))
+                diagnostic_disc(sources[name], recovery, folder, lock, console=args.sierra_console))
             meta["macos"] = {"profile": "intel-efi", "bytes": intel.size, "sha256": sha}
             meta["files"][name] = {"bytes": intel.size, "sha256": sha}
             report("Temporary Sierra boot disc rebuilt with the pinned local loader")
+            if args.sierra_console:
+                report("Diskless Sierra single-user shell. Choose Intel EFI controls and press F12 to return.")
         if recovery is None and base.meta.get("intel_media") != "efi-dvd-v1":
             raise ValueError("Generic Intel EFI needs a desktop with EFI DVD support")
         report("Source media verified")
@@ -186,19 +198,6 @@ def prepare(args, folder):
         print("Private preview SHA-256", sha, flush=True)
         yield view, path
         view.unchanged()
-
-
-def check_memory(*, apps=False):
-    # 7.5 GiB for the installer pair, 9.5 for apps plus Intel, and host headroom.
-    required = 12 if apps else 10
-    status = (ctypes.c_ulonglong * 8)()
-    status[0] = ctypes.sizeof(status)
-    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-        raise OSError("Cannot check available memory")
-    if min(status[2], status[4]) < required << 30:
-        raise ValueError(f"Allow {required} GiB of available RAM and commit capacity for the compact preview. "
-                         f"Available RAM {status[2] / (1 << 30):.2f} GiB, commit {status[4] / (1 << 30):.2f} GiB. "
-                         "Close another preview or free memory before retrying.")
 
 
 def scratch_root(tmp):

@@ -27,11 +27,14 @@ fn card() -> Frame {
         .inner_margin(20)
 }
 fn button(ui: &mut Ui, label: &str, primary: bool) -> bool {
+    action_button(ui, label, primary).clicked()
+}
+fn action_button(ui: &mut Ui, label: &str, primary: bool) -> Response {
     let b = Button::new(text(label, 14., if primary { WHITE } else { INK }).strong())
         .fill(if primary { BLUE } else { WHITE })
         .corner_radius(8)
         .stroke(Stroke::new(1_f32, if primary { BLUE } else { BORDER }));
-    ui.add_sized([145., 40.], b).clicked()
+    ui.add_sized([145., 40.], b)
 }
 fn field(ui: &mut Ui, label: &str, i: &mut usize, values: &[(&str, &str)]) {
     ui.label(text(label, 13., SUB).strong());
@@ -602,7 +605,9 @@ impl Setup {
                 "Previewing OsWiz"
             },
             if self.intel_preview {
-                if self.can_control {
+                if self.intel_controls {
+                    "Choose a guest to control. Both discs are read-only. Press F12 to return to this screen."
+                } else if self.can_control {
                     "Try Windows Setup or enlarge the Intel EFI display. Both discs are read-only. F12 brings you back."
                 } else {
                     "Both discs are read-only. Watch each screen to check whether the installer starts."
@@ -819,7 +824,24 @@ impl Setup {
                 return;
             }
             let connected = self.runner.as_ref().is_some_and(|r| r.input.is_some());
-            if self.can_control
+            if self.intel_controls {
+                for (disc, label) in [
+                    (Disc::Windows, "Windows controls"),
+                    (Disc::Sierra, "Intel EFI controls"),
+                ] {
+                    if self.console_ready(disc)
+                        && ui
+                            .push_id(label, |ui| {
+                                action_button(ui, label, disc == Disc::Windows)
+                                    .clicked_by(PointerButton::Primary)
+                            })
+                            .inner
+                        && ui.input(|i| i.focused)
+                    {
+                        self.open_console(disc);
+                    }
+                }
+            } else if self.can_control
                 && show_controls
                 && connected
                 && (!self.intel_preview || self.number >= 4 || self.stopped_disc.is_some())
@@ -829,6 +851,7 @@ impl Setup {
                 self.send_console(b"C");
             }
             if self.intel_preview
+                && !self.intel_controls
                 && connected
                 && self.mac_texture.is_some()
                 && button(ui, "View Intel EFI", false)

@@ -102,7 +102,7 @@ def setup_bios(archive, path):
     archive.add("opt/guestwiz/share/bios-256k.bin", data, mode=stat.S_IFREG | 0o444)
 
 
-def linux_overlay(archive, folder, *, boot_disc=False, bios=None):
+def linux_overlay(archive, folder, *, boot_disc=False, bios=None, intel_controls=False):
     """Include just the local supervisor, pinned firmware and private QEMU dependencies."""
     import uefi
     for sub in ("opt", "opt/guestwiz", "opt/guestwiz/lib", "opt/guestwiz/share"):
@@ -120,6 +120,8 @@ def linux_overlay(archive, folder, *, boot_disc=False, bios=None):
     if boot_disc and b"OW_LINUX_FRESH_READY" not in data:
         raise ValueError("Rebuild GuestWiz with RAM deployment support before adding AHCI")
     generic_efi = boot_disc and b"OW_LINUX_GENERIC_EFI" in data
+    if boot_disc and intel_controls and b"OW_LINUX_INTEL_CONTROLS open" in data:
+        archive.add("etc/kw-intel-controls", b"v1\n", mode=stat.S_IFREG | 0o444)
     if bios is not None:
         if b"OW_LINUX_SETUP_BIOS" not in data:
             raise ValueError("Rebuild GuestWiz with SeaBIOS setup support")
@@ -185,6 +187,7 @@ def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linu
         if hashlib.sha256(source[16:16+n]).hexdigest() != KVM_KERNEL:
             raise ValueError("The VGA console requires the pinned Linux 6.8.0-163 kernel")
         display_overlay(overlay, linux_display)
+    intel_controls = False
     if app_overlay is not None:
         for path, data, mode in application_files(app_overlay):
             overlay.add(path, data, mode=mode)
@@ -193,9 +196,10 @@ def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linu
             if (linux_ata is not None and path == "usr/local/bin/setupwiz"
                     and b"KWL_PAIRED_CONTROLS_READY" in data):
                 overlay.add("etc/kw-preview-controls", b"v1\n", mode=stat.S_IFREG | 0o444)
+                intel_controls = b"KWL_INTEL_CONTROLS_READY" in data
     if linux_guests is not None:
         generic_efi = linux_overlay(overlay, linux_guests, boot_disc=linux_ata is not None,
-                                    bios=linux_setup_bios)
+                                    bios=linux_setup_bios, intel_controls=intel_controls)
         if linux_kvm is not None:
             kvm_overlay(overlay, linux_kvm, source[16:16+n])
         if linux_ata is not None:

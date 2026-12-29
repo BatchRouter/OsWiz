@@ -207,6 +207,32 @@ class BuilderTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Sierra tools"):
                 builder.preview_command(args, diagnostics=True)
 
+    def test_recovery_shell_requires_its_own_kit_and_installer_pair(self):
+        args = self.compact_inputs()
+        for name in ("recovery.efi", "OpenHfsPlus.efi"):
+            (args.output.parent / name).touch()
+        for pin in ("", "bad", "1"*63):
+            with patch.dict(os.environ, OSWIZ_SIERRA_CONSOLE_TOOLS=str(args.output.parent),
+                            OSWIZ_RECOVERY_CONSOLE_SHA256=pin):
+                with self.assertRaisesRegex(ValueError, "console loader"):
+                    builder.preview_command(args, console=True)
+        with patch.dict(os.environ, OSWIZ_SIERRA_CONSOLE_TOOLS=str(args.output.parent),
+                        OSWIZ_RECOVERY_CONSOLE_SHA256="1"*64):
+            for other in ({"diagnostics": True}, {"prepared_apps": "2"*64}):
+                with self.assertRaisesRegex(ValueError, "installer pair"):
+                    builder.preview_command(args, console=True, **other)
+            for refresh in (False, True):
+                if refresh:
+                    args.refresh, args.source, args.source_sha256 = True, args.tiny11_iso, "d"*64
+                    args.intel_iso = args.intel_sha256 = args.tiny11_iso = args.tiny11_report = None
+                for save in (False, True):
+                    argv = builder.preview_command(args, console=True, save=save)
+                    self.assertIn("--sierra-console", argv)
+                    self.assertNotIn("--sierra-diagnostics", argv)
+                    self.assertEqual("--source" in argv, refresh)
+                    self.assertEqual("--save-after-preview" in argv, save)
+                    self.assertNotIn("--sierra-console", builder.preview_command(args, save=save))
+
     def test_builder_preview_buttons_and_early_close(self):
         args = self.compact_inputs()
         args.macos, args.macos_sha256 = args.intel_iso, args.intel_sha256

@@ -6,6 +6,37 @@ desktop through the [Linux viewer](../README.md#open-the-linux-window).
 The Mac's native window works independently of that network path. This
 tool creates its own bundle, separate from Apple's sample app.
 
+## Launch directly from a local IPSW
+
+On an Apple silicon Mac running macOS 14 or later, sign in to a regular
+graphical session and open a native arm64 terminal. Select Xcode 15 or
+matching command line tools. Review the [terms for the release](https://www.apple.com/legal/sla/).
+Use a trusted checkout, a readable local `.ipsw` file you own and an
+independently recorded SHA-256 for that file. Choose a new bundle path
+in a private directory you own with space for a growing 128 GiB sparse disk.
+
+```sh
+# From the checkout root on the Mac
+launcher="$PWD/media/macos/host/launch.sh"
+vm="/absolute/path/to/private/OsWiz.vm"
+image="/absolute/path/to/Original.ipsw"
+bash "$launcher" setup-ipsw "$vm" "$image" "${MAC_SHA:?Set the original IPSW SHA-256}"
+```
+
+The launcher reads the original in place, without copying, renaming or
+overwriting it. A read-only file works. Use the actual file path because
+the launcher rejects a symbolic link. Keep it unchanged and available
+until the restore finishes. Append `--guest-tools` to prepare the optional
+[read-only tools share](#transfer-guest-tools-offline) for first boot.
+
+The launcher checks virtualization, verifies the digest and asks Apple's
+framework to inspect the image. Type **INSTALL** to recheck the digest
+and install. After the bundle passes validation, type **BOOT** to open
+Setup Assistant. Press Return at either prompt to stop. If you stopped
+before installation, repeat the same command. After installation, run
+`bash "$launcher" boot "$vm"` without the image. Preserve a partial
+installation for diagnosis and choose a new bundle path for another attempt.
+
 ## Launch from a combined OsWiz ISO
 
 On an Apple silicon Mac running macOS 14 or later, sign in to a regular
@@ -465,9 +496,11 @@ valid OS image or starts a VM.
 
 The launcher tests use an unprivileged account and a private pseudo-terminal
 to exercise actual Bash prompts, cached-media hashing, cancellation, failure
-handling and existing-bundle reuse. They substitute mock platform commands,
-compilation, signing, archiving, importer and VM operations. The eleven cases passed under
-Ubuntu 24.04 WSL2. A real Mac launcher run remains unverified.
+handling and existing-bundle reuse. The direct IPSW checks cover a read-only
+original, an unrelated cache, optional tools and replacement of the image
+after inspection. The tests substitute mock platform commands, compilation,
+signing, archiving, importer and VM operations. All 15 cases passed under
+WSL2. A real Mac launcher run remains unverified.
 
 On Linux without Swift the script still runs the launcher tests and checks
 the entitlement and unsupported-host guard unless `REQUIRE_SWIFT=1` is set.

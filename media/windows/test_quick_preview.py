@@ -64,6 +64,28 @@ class CompactPreview(unittest.TestCase):
                                               "--sierra-diagnostics"]).sierra_diagnostics)
 
     @unittest.skipUnless(importlib.util.find_spec("pycdlib"), "optional local builder")
+    def test_console_requires_explicit_diskless_selection(self):
+        opts = self.base + self.source + ["--check-only", "--sierra-console"]
+        args = preview.arguments(opts)
+        self.assertTrue(args.sierra_console)
+        self.assertFalse(args.sierra_diagnostics)
+        for extra in (["--sierra-diagnostics"],
+                      ["--prepared-apps", "d" * 64, "--app-kit", "kit", "--vm-library", "library"]):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                preview.arguments(opts + extra)
+
+    def test_console_loader_and_mode_must_agree(self):
+        recovery = preview.recovery_iso
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        volume = Extent(0, recovery.DISC_SIZE)
+        for console, args in ((True, "boot.efi -v debug=0x108 serial=1\0"),
+                              (False, "boot.efi -v -s debug=0x100\0")):
+            with (patch.object(sierra, "configuration", return_value=(folder, "a" * 64)),
+                  patch.object(recovery, "trusted_boot_image", return_value=args.encode("utf-16le")),
+                  self.assertRaisesRegex(ValueError, "matching recovery-console"),
+                  preview.diagnostic_disc(None, volume, folder, lambda p: p, console=console)):
+                self.fail("Cannot start the wrong recovery loader")
+
     def test_diagnostics_reuse_only_the_verified_gpt_with_a_new_catalog(self):
         recovery = preview.recovery_iso
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -149,19 +171,22 @@ class CompactPreview(unittest.TestCase):
                 preview.scratch_root(tmp)
 
     def test_check_memory_before_launch(self):
-        for ram, commit in ((9, 20), (20, 9), (10, 10)):
+        for ram, commit, expected in ((8703, 12000, None), (12000, 8703, None),
+                                      (8704, 12000, 6144), (12000, 9215, 6144),
+                                      (9216, 12000, 6656), (12000, 10239, 6656),
+                                      (10240, 10240, 7680), (20000, 20000, 7680)):
             def fill(status):
-                status._obj[2] = ram << 30
-                status._obj[4] = commit << 30
+                status._obj[2] = ram << 20
+                status._obj[4] = commit << 20
                 return True
 
             win = SimpleNamespace(kernel32=SimpleNamespace(GlobalMemoryStatusEx=fill))
-            with patch.object(preview.ctypes, "windll", win, create=True):
-                if min(ram, commit) < 10:
-                    with self.assertRaisesRegex(ValueError, "10 GiB"):
+            with patch.object(direct.ctypes, "windll", win, create=True):
+                if expected is None:
+                    with self.assertRaisesRegex(ValueError, "8.5 GiB"):
                         preview.check_memory()
                 else:
-                    preview.check_memory()
+                    self.assertEqual(preview.check_memory(), expected)
 
     def test_check_only_never_opens_a_machine_and_boot_holds_inputs(self):
         events = []
@@ -240,8 +265,9 @@ class CompactPreview(unittest.TestCase):
         folder = Path.cwd()
         log = Mock()
         log.makefile.return_value = nullcontext(io.BytesIO())
-        with (patch.object(direct, "command", return_value=(["qemu"], [])),
-              patch.object(direct.whpx, "process", return_value=nullcontext((session, Mock()))),
+        with (patch.object(direct, "command", return_value=(["qemu", "-m", "7680"], [])),
+              patch.object(direct, "check_memory", return_value=6144),
+              patch.object(direct.whpx, "process", return_value=nullcontext((session, Mock()))) as spawn,
               patch.object(direct.setup_host, "cable", return_value=nullcontext(log)),
               patch.object(direct, "Desktop"), patch.object(direct.threading, "Thread"),
               patch.object(preview.preview_drive, "check_drive", side_effect=ValueError("drive")),
@@ -250,3 +276,4 @@ class CompactPreview(unittest.TestCase):
                                 local_display=True, preview_drive=folder / "preview.vmdk"):
                 self.fail("unexpected resume")
         session.request.assert_not_called()
+        self.assertEqual(spawn.call_args.args[0], ["qemu", "-m", "6144"])

@@ -1,5 +1,6 @@
 """Boot the pinned handoff CD under WHPX and connect its private virtio ports."""
 from contextlib import contextmanager, ExitStack, suppress
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,23 @@ import time
 import whpx
 import fast_desktop
 import setup_host
+
+
+def check_memory(*, apps=False):
+    """Keep 2.5 GiB free on the host. Each diskless installer uses 2 GiB."""
+    status = (ctypes.c_ulonglong * 8)()
+    status[0] = ctypes.sizeof(status)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        raise OSError("Cannot check available memory")
+    available = min(status[2], status[4]) >> 20
+    sizes = (9728,) if apps else (7680, 6656, 6144)
+    for mib in sizes:
+        if available >= mib + 2560:
+            return mib
+    required = (sizes[-1] + 2560) / 1024
+    raise ValueError(f"Allow {required:g} GiB of available RAM and commit capacity for the compact preview. "
+                     f"Available RAM {status[2] / (1 << 30):.2f} GiB, commit {status[4] / (1 << 30):.2f} GiB. "
+                     "Close another preview or free memory before retrying.")
 
 
 class Desktop(fast_desktop.Desktop):
@@ -267,6 +285,11 @@ def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_
     cmd, names = command(qemu, cd, mac_apps=mac_apps, installer=installer, local_pair=local_pair,
                          local_apps=local_apps, local_sierra=local_sierra, boot_disc=boot_disc,
                          local_display=local_display, fresh=fresh, preview_drive=preview_drive)
+    if boot_disc and local_display:
+        # Recheck just before launch for both compact layouts and saved DVDs.
+        mib = check_memory()
+        cmd[cmd.index("-m") + 1] = str(mib)
+        print(f"Diskless installer VM memory {mib} MiB.", flush=True)
     dvd = recovery_disc(cd, local_sierra)
     if dvd is not None:
         title = "Intel EFI media" if local_sierra[2] is None else "Sierra"
