@@ -16,8 +16,8 @@ echo OW_X11_INIT
 mkdir -p /dev/shm
 mount -t tmpfs -o mode=1777 tmpfs /dev/shm
 mkdir -m 1777 /tmp/.X11-unix
-mkdir -m 700 /run/test
-chown 65534:65534 /run/test
+mkdir -m 700 /run/test /run/wiz
+chown 65534:65534 /run/test /run/wiz
 /modules.sh
 for i in $(seq 1 200); do
     if [ -c /dev/vport0p1 ]; then break; fi

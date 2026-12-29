@@ -5,7 +5,8 @@ export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 unset LD_LIBRARY_PATH LD_PRELOAD
 [[ ${GITHUB_ACTIONS:-} == true && ${ImageOS:-} == ubuntu24 &&
    ${RUNNER_ARCH:-} == X64 && ${RUNNER_TEMP:-} == /* &&
-   $# == 1 && $1 == "$RUNNER_TEMP/guest" && ! -e $1 && ! -L $1 ]] ||
+   ( $# == 1 || ( $# == 2 && $2 == --video ) ) &&
+   $1 == "$RUNNER_TEMP/guest" && ! -e $1 && ! -L $1 ]] ||
     { echo "Expected ubuntu-24.04 x64 Actions and a new RUNNER_TEMP/guest" >&2; exit 1; }
 src=$(cd -- "$(dirname -- "$0")" && pwd -P)
 umask 077
@@ -29,16 +30,28 @@ done
 for applet in sh insmod mount; do test -x "$root/bin/$applet"; done
 
 flags=(-std=c11 -O2 -Wall -Wextra -Werror)
-gcc "${flags[@]}" "$src/../viewer.c" -o "$root/bin/mac-viewer" -lX11
-gcc "${flags[@]}" "$src/observe.c" -o "$root/bin/observe" -lX11 -lXtst
+programs=("$root/bin/mac-viewer" "$root/bin/relay")
+if [[ ${2:-} == --video ]]; then
+    flags+=(-DOW_VIDEO_MAC)
+    media=$src/../../..
+    mkdir -p "$root/lib"
+    install -m 755 "$media/setupwiz/target/debug/libwiz_header.so" "$root/lib/"
+    gcc "${flags[@]}" "$media/playback/surface.c" -o "$root/bin/mac-viewer" \
+        -L"$root/lib" '-Wl,-rpath,$ORIGIN/../lib' -lwiz_header -lX11
+else
+    gcc "${flags[@]}" "$src/../viewer.c" -o "$root/bin/mac-viewer" -lX11
+    gcc "${flags[@]}" "$src/observe.c" -o "$root/bin/observe" -lX11 -lXtst
+    programs+=("$root/bin/observe")
+fi
 gcc "${flags[@]}" "$src/relay.c" -o "$root/bin/relay" -lX11
 install -m 755 /usr/bin/{Xvfb,xkbcomp} "$root/usr/bin/"
 cp -a /usr/share/X11/xkb "$root/usr/share/X11/"
 mkdir -p "$root/var/lib/xkb"
 chmod 1777 "$root/var/lib/xkb"
-ldd "$root"/bin/{mac-viewer,observe,relay} "$root"/usr/bin/* > libraries
+ldd "${programs[@]}" "$root"/usr/bin/* > libraries
 awk '/=> not found/ {exit 1} $2 == "=>" {print $3} $1 ~ /^\// && NF == 2 {print $1}' libraries |
     sort -u | while read -r lib; do
+        [[ $lib != "$root/bin/../lib/libwiz_header.so" && $lib != "$root/lib/libwiz_header.so" ]] || continue
         [[ $lib == /lib*/* || $lib == /usr/lib*/* ]]
         install -D -m 755 "$lib" "$root$lib"
     done

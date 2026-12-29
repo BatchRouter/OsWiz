@@ -191,6 +191,98 @@ private final class Mailbox: @unchecked Sendable {
     }
 }
 
+// A separate one-slot mailbox keeps the viewer's pacing and pipe writes
+// off both the FIFO reader and the AppKit thread. Never send a window grab.
+private final class VideoStream: @unchecked Sendable {
+    private let pending = Mailbox()
+    private let ready = DispatchSemaphore(value: 0)
+    private let finished = DispatchSemaphore(value: 0)
+    private let w = 960, h = 540
+    // Written by the stream worker and read only after finished.wait().
+    private var sent = 0
+
+    func offer(_ frame: Frame) {
+        if pending.offer(frame) { ready.signal() }
+    }
+
+    func end() -> Int {
+        // One final wakeup with no new frame denotes EOF, after any pending
+        // frame. Don't leave the reader waiting forever for a disconnected peer.
+        ready.signal()
+        guard finished.wait(timeout: .now() + .seconds(10)) == .success else {
+            fail("stream completion timeout")
+        }
+        return sent
+    }
+
+    private func control() -> String {
+        var command = Data(count: 4)
+        readPayload(STDIN_FILENO, into: &command)
+        return String(decoding: command, as: UTF8.self)
+    }
+
+    private func header(end: Bool) -> Data {
+        var bytes = Data((end ? "WZVE" : "WZV1").utf8)
+        func append<T: FixedWidthInteger>(_ value: T) {
+            withUnsafeBytes(of: value.littleEndian) { bytes.append(contentsOf: $0) }
+        }
+        append(UInt32(sent + 1))
+        append(UInt16(end ? 0 : w))
+        append(UInt16(end ? 0 : h))
+        return bytes
+    }
+
+    private func downsample(_ frame: Frame, into pixels: inout Data) {
+        // Exact 2:1 point sampling preserves the 48-pixel marker checked by
+        // link.py. Use only BGR from the sample, never the unused RV32 byte.
+        frame.bytes.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
+            pixels.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) in
+                for y in 0..<h {
+                    for x in 0..<w {
+                        let offset = 2 * y * strideBytes + 8 * x
+                        let bgr = src.loadUnaligned(fromByteOffset: offset, as: UInt32.self) & 0x00ff_ffff
+                        dst.storeBytes(of: bgr, toByteOffset: (y * w + x) * 4, as: UInt32.self)
+                    }
+                }
+            }
+        }
+    }
+
+    func run() {
+        defer { finished.signal() }
+        let output = FileHandle.standardOutput
+        do {
+            try output.write(contentsOf: Data("WVR1".utf8))
+            guard control() == "PLAY" else { fail("expected PLAY") }
+            var pixels = Data(count: w * h * 4)
+            var next = DispatchTime.now()
+            while true {
+                ready.wait()
+                let now = DispatchTime.now().uptimeNanoseconds
+                if next.uptimeNanoseconds > now {
+                    Thread.sleep(forTimeInterval: Double(next.uptimeNanoseconds - now) / 1e9)
+                }
+                guard let frame = pending.take() else {
+                    guard sent > 0 else { fail("empty video stream") }
+                    try output.write(contentsOf: header(end: true))
+                    return
+                }
+                guard sent < 10_000 else { fail("video stream too long") }
+                next = .now() + .milliseconds(80)
+                downsample(frame, into: &pixels)
+                try output.write(contentsOf: header(end: false))
+                try output.write(contentsOf: pixels)
+                sent += 1
+                switch control() {
+                case "NEXT": continue
+                case "STOP": return
+                default: fail("expected NEXT or STOP")
+                }
+            }
+        } catch { fail("stream output failed") }
+    }
+}
+
 @MainActor
 private final class VideoView: NSView {
     private let rgb = CGColorSpaceCreateDeviceRGB()
@@ -240,8 +332,16 @@ private final class DisplaySample: NSObject, NSApplicationDelegate {
 
     static func main() {
         let delegate = DisplaySample()
-        guard CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--sample" else {
-            fail("usage: reader --sample /absolute/path/to/frames")
+        let args = CommandLine.arguments
+        guard (args.count == 3 || (args.count == 4 && args[3] == "--stream-stdio")),
+              args[1] == "--sample" else {
+            fail("usage: reader --sample /absolute/path/to/frames [--stream-stdio]")
+        }
+        if args.count == 4 {
+            guard isatty(STDOUT_FILENO) == 0, isatty(STDIN_FILENO) == 0 else {
+                fail("streaming requires redirected standard input and output")
+            }
+            signal(SIGPIPE, SIG_IGN)
         }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
@@ -266,6 +366,8 @@ private final class DisplaySample: NSObject, NSApplicationDelegate {
 
         let mailbox = Mailbox()
         let path = CommandLine.arguments[2]
+        let stream = CommandLine.arguments.count == 4 ? VideoStream() : nil
+        if let stream { DispatchQueue.global(qos: .utility).async { stream.run() } }
         DispatchQueue.global(qos: .userInitiated).async {
             let fd = openSample(path)
             guard let header = line(fd),
@@ -275,7 +377,9 @@ private final class DisplaySample: NSObject, NSApplicationDelegate {
             let converter = header.hasPrefix("I420 ") ? PlanarConverter() : nil
             var samples = Samples()
             while let bytes = readFrame(fd, converter: converter) {
-                if mailbox.offer(samples.record(bytes)) {
+                let frame = samples.record(bytes)
+                stream?.offer(frame)
+                if mailbox.offer(frame) {
                     DispatchQueue.main.async {
                         if let frame = mailbox.take() { view.present(frame) }
                     }
@@ -286,26 +390,30 @@ private final class DisplaySample: NSObject, NSApplicationDelegate {
             }
             close(fd)
             let totals = samples
+            let transmitted = stream?.end()
             // Same producer and serial main queue guarantee the last draw
             // request runs before EOF is reported.
-            DispatchQueue.main.async { self.finish(view, totals) }
+            DispatchQueue.main.async { self.finish(view, totals, transmitted: transmitted) }
         }
     }
 
-    private func finish(_ view: VideoView, _ samples: Samples) -> Never {
+    private func finish(_ view: VideoView, _ samples: Samples, transmitted: Int?) -> Never {
         guard samples.received > 0 else { fail("empty video") }
         guard let first = view.firstDraw, view.drawn > 0 else { fail("no AppKit draw") }
-        let report: [String: Int] = [
+        var report: [String: Int] = [
             "received": samples.received, "drawn": view.drawn, "valid_markers": samples.valid,
             "distinct_positions": samples.positions.count, "drawn_positions": view.positions.count,
             "sequence_matches": samples.exact, "first_draw_ms": Int((first - start) / 1_000_000),
             "elapsed_ms": Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000),
             "width": Int(view.bounds.width), "height": Int(view.bounds.height)
         ]
+        if let transmitted { report["transmitted"] = transmitted }
         guard let json = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]) else {
             fail("cannot encode playback measurements")
         }
-        print("OSWIZ_APPKIT_VIDEO " + String(decoding: json, as: UTF8.self))
+        let line = "OSWIZ_APPKIT_VIDEO " + String(decoding: json, as: UTF8.self)
+        if transmitted != nil { FileHandle.standardError.write(Data((line + "\n").utf8)) }
+        else { print(line) }
         exit(0)
     }
 }

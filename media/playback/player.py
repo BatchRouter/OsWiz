@@ -1,5 +1,6 @@
 """Run the VLC desktop application with the same verified silent H.264 sample."""
 import argparse
+from concurrent.futures import Future
 from contextlib import contextmanager
 import hashlib
 import json
@@ -10,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 
@@ -56,36 +58,104 @@ def extract(log):
     return modules
 
 
+def check_display(data):
+    if not data.startswith("OSWIZ_APPKIT_VIDEO "):
+        raise RuntimeError("The AppKit process did not confirm any video")
+    counters = json.loads(data.split(" ", 1)[1])
+    if not isinstance(counters, dict) or not all(type(v) is int and v >= 0 for v in counters.values()):
+        raise ValueError("Invalid AppKit result")
+    print("OSWIZ_APPKIT_VIDEO", json.dumps(counters, sort_keys=True), flush=True)
+    if not (0 < counters["drawn"] <= counters["received"] == counters["valid_markers"]
+            and counters["drawn_positions"] > 1):
+        raise RuntimeError("Unverified or stationary video frames")
+    return counters
+
+
 @contextmanager
-def display(reader, root, chroma):
+def stream_display(command, root, bundle):
+    from video_vm import forward
+
+    # Only the receiver worker reads the binary stream. Keep diagnostics off
+    # that pipe, including during boot when the main thread waits for PLAY.
+    ready, result = threading.Event(), Future()
+    with tempfile.TemporaryFile(dir=root) as diagnostics, subprocess.Popen(
+            [*command, "--stream-stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=diagnostics, bufsize=0) as proc:
+        def relay():
+            try:
+                result.set_result(forward(bundle, proc, ready))
+            except BaseException as exc:
+                result.set_exception(exc)
+
+        boot = time.monotonic()
+        worker = threading.Thread(target=relay, name="video-vm", daemon=True)
+        worker.start()
+        try:
+            deadline = boot + 110
+            while not ready.wait(.1):
+                if result.done():
+                    result.result()
+                    raise RuntimeError("Receiver ended before PLAY")
+                if proc.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError("AppKit or VM failed to reach PLAY")
+            # AppKit's own startup clock includes this wait. VLC's clock
+            # starts later, after the remote viewer has requested playback.
+            ready_ms = round((time.monotonic() - boot) * 1000)
+            yield result
+            # VLC has exited. Allow the last NEXT, WZVE and receiver teardown.
+            stats = result.result(timeout=30)
+            if proc.wait(timeout=5):
+                raise RuntimeError("AppKit stream reader failed")
+            diagnostics.seek(0)
+            reports = [line for line in diagnostics if line.startswith(b"OSWIZ_APPKIT_VIDEO ")]
+            if len(reports) != 1:
+                raise RuntimeError("Expected one AppKit stream receipt")
+            counters = check_display(reports[0].decode("ascii"))
+            if not (isinstance(stats, dict) and set(stats) == {"frames", "positions"}
+                    and all(type(value) is int for value in stats.values())
+                    and 1 < stats["positions"] <= stats["frames"] == counters.get("transmitted")
+                    and stats["frames"] <= counters["received"]):
+                raise RuntimeError("Missing VM movement or mismatched frame counts")
+            print("OSWIZ_VIDEO_VM", json.dumps(dict(stats, ready_ms=ready_ms), sort_keys=True), flush=True)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=5)
+            worker.join(timeout=20)
+            if worker.is_alive():
+                raise RuntimeError("VM receiver did not stop in time")
+
+
+@contextmanager
+def display(reader, root, chroma, stream_vm=None):
     if reader is None:
-        yield []
+        yield [], None
         return
     if sys.platform != "darwin":
         raise ValueError("The AppKit output needs macOS")
     fifo = root / "frames"
     os.mkfifo(fifo, 0o600)
-    with subprocess.Popen([str(reader), "--sample", str(fifo)], stdin=subprocess.DEVNULL,
+    command = [str(reader), "--sample", str(fifo)]
+    flags = ["--intf=dummy", "--vout=yuv", "--yuv-chroma=" + chroma, "--yuv-file=" + str(fifo)]
+    if stream_vm is not None:
+        with stream_display(command, root, stream_vm) as worker:
+            yield flags, worker
+        return
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, text=True) as proc:
         try:
-            yield ["--intf=dummy", "--vout=yuv", "--yuv-chroma=" + chroma, "--yuv-file=" + str(fifo)]
+            yield flags, None
             data, _ = proc.communicate(timeout=10)
-            if proc.returncode or not data.startswith("OSWIZ_APPKIT_VIDEO "):
+            if proc.returncode:
                 raise RuntimeError("The AppKit process did not confirm any video")
-            counters = json.loads(data.split(" ", 1)[1])
-            if not all(type(v) is int and v >= 0 for v in counters.values()):
-                raise ValueError("Invalid AppKit result")
-            print("OSWIZ_APPKIT_VIDEO", json.dumps(counters, sort_keys=True), flush=True)
-            if not (0 < counters["drawn"] <= counters["received"] == counters["valid_markers"]
-                    and counters["drawn_positions"] > 1):
-                raise RuntimeError("Unverified or stationary video frames")
+            check_display(data)
         finally:
             if proc.poll() is None:
                 proc.kill()
             proc.wait()
 
 
-def run(binary, clip, sha, mode, root, extra=()):
+def run(binary, clip, sha, mode, root, extra=(), worker=None):
     if not re.fullmatch("[a-f0-9]{64}", sha) or fingerprint(clip) != sha:
         raise ValueError("Wrong video digest")
     result, log, console = (root / f for f in ("stats", "player.log", "console.log"))
@@ -109,6 +179,8 @@ def run(binary, clip, sha, mode, root, extra=()):
                               stdout=sink, stderr=sink, env=env) as vlc:
             try:
                 while vlc.poll() is None:
+                    if worker is not None and worker.done():
+                        worker.result()  # Propagate receiver failures immediately.
                     elapsed = time.monotonic() - start
                     if elapsed >= 110:
                         print("VLC_TIMEOUT", flush=True)
@@ -150,11 +222,19 @@ def main():
     parser.add_argument("--mode", choices=["any", "none"], default="any")
     parser.add_argument("--appkit", type=Path)
     parser.add_argument("--chroma", choices=["I420", "RV32"], default="RV32")
+    parser.add_argument("--stream-vm", type=Path, metavar="DIR",
+                        help="Also stream AppKit frames to a Linux VM using DIR/vmlinuz and DIR/initrd.gz")
     args = parser.parse_args()
+    if args.stream_vm is not None:
+        if sys.platform != "darwin" or not args.appkit:
+            parser.error("--stream-vm requires macOS and --appkit")
+        if not all((args.stream_vm / f).is_file() for f in ("vmlinuz", "initrd.gz")):
+            parser.error("--stream-vm requires a directory containing vmlinuz and initrd.gz")
+        args.stream_vm = args.stream_vm.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="owvlc-") as tmp, install_probe():
-        with display(args.appkit, Path(tmp).resolve(), args.chroma) as extra:
+        with display(args.appkit, Path(tmp).resolve(), args.chroma, args.stream_vm) as (extra, worker):
             report = run(args.vlc.resolve(strict=True), args.video.resolve(strict=True),
-                         args.sha256, args.mode, Path(tmp), extra)
+                         args.sha256, args.mode, Path(tmp), extra, worker)
         if args.appkit and (report["vout_display"] != ["yuv"] or not report["eof"]):
             raise RuntimeError("Missing complete playback through the raw output")
         print("OSWIZ_VLC", json.dumps(report, sort_keys=True))

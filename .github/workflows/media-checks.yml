@@ -86,11 +86,12 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libx11-dev libxtst6 xvfb xauth
+          sudo apt-get install -y --no-install-recommends libx11-dev libxtst6 xvfb xauth python3-xlib
           cargo build --locked --lib --manifest-path media/setupwiz/Cargo.toml
           root="$RUNNER_TEMP/desktop/usr/local"
           mkdir -p "$root/bin" "$root/lib"
           cp media/setupwiz/target/debug/libwiz_header.so "$root/lib/"
+          /usr/bin/python3 -B media/playback/test_surface.py "$root/lib/libwiz_header.so"
           cc -std=c11 -Wall -Wextra -Werror -O2 -DOSWIZ_WIZ_HEADER \
             media/integration/surfaces.c -L"$root/lib" -lwiz_header \
             '-Wl,-rpath,$ORIGIN/../lib' -lX11 -o "$root/bin/wiz-surfaces"
@@ -218,6 +219,7 @@ jobs:
 
   mac-video:
     if: inputs.profile == 'mac-video'
+    needs: x11-guest
     runs-on: macos-15
     timeout-minutes: 8
     permissions:
@@ -233,16 +235,28 @@ jobs:
           run-id: ${{ inputs.sample_run }}
           name: generated-pattern
           path: ${{ runner.temp }}
-      - name: Play VLC with a measured AppKit video output
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: oswiz-x11-probe
+          path: ${{ runner.temp }}/guest
+      - name: Play VLC in AppKit and verify moving pixels in Linux
         env:
           CLIP_SHA256: ${{ inputs.sample_sha }}
           VLC_MODE: none
+          KERNEL_SHA: ${{ needs.x11-guest.outputs.kernel }}
+          INITRD_SHA: ${{ needs.x11-guest.outputs.initrd }}
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: |
           set -euo pipefail
+          (cd "$RUNNER_TEMP/guest"
+           echo "$KERNEL_SHA  vmlinuz" | shasum -a 256 -c -
+           echo "$INITRD_SHA  initrd.gz" | shasum -a 256 -c -)
+          command -v qemu-system-x86_64 || brew install --force-bottle qemu
           xcrun swiftc -swift-version 5 -parse-as-library -O -framework AppKit -framework CoreGraphics -framework Accelerate \
             media/playback/Display.swift -o "$RUNNER_TEMP/reader"
           xcrun swift -e 'import Metal; print("OSWIZ_METAL_AVAILABLE", MTLCreateSystemDefaultDevice() != nil)'
-          bash media/playback/mac.sh --appkit "$RUNNER_TEMP/reader" --chroma I420
+          bash media/playback/mac.sh --appkit "$RUNNER_TEMP/reader" --chroma I420 --stream-vm "$RUNNER_TEMP/guest"
 
   linux-player:
     if: inputs.profile == 'linux-player'
@@ -279,7 +293,7 @@ jobs:
           retention-days: 1
 
   x11-guest:
-    if: inputs.profile == 'mac-link'
+    if: inputs.profile == 'mac-link' || inputs.profile == 'mac-video'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     outputs:
@@ -289,16 +303,23 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Boot the Linux viewer and require the exact XTest return packet
+      - name: Build the diskless X11 receiver for the selected experiment
         id: guest
+        env:
+          PROFILE: ${{ inputs.profile }}
         run: |
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get install -y --no-install-recommends gcc libc6-dev libx11-dev libxtst-dev xvfb \
             x11-xkb-utils xkb-data busybox-static kmod zstd cpio gzip qemu-system-x86 seabios
           lab=media/integration/macwindows/live
-          bash "$lab/build.sh" "$RUNNER_TEMP/guest"
-          python3 -B "$lab/verify.py" "$RUNNER_TEMP/guest" --synthetic
+          if [[ $PROFILE == mac-video ]]; then
+            cargo build --locked --lib --manifest-path media/setupwiz/Cargo.toml
+            bash "$lab/build.sh" "$RUNNER_TEMP/guest" --video
+          else
+            bash "$lab/build.sh" "$RUNNER_TEMP/guest"
+            python3 -B "$lab/verify.py" "$RUNNER_TEMP/guest" --synthetic
+          fi
           cd "$RUNNER_TEMP/guest"
           echo "kernel=$(sha256sum vmlinuz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "initrd=$(sha256sum initrd.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -313,6 +334,7 @@ jobs:
           retention-days: 1
 
   mac-linux:
+    if: inputs.profile == 'mac-link'
     needs: x11-guest
     runs-on: macos-15
     timeout-minutes: 10
