@@ -534,8 +534,8 @@ def picker(parent, root, preferred=None, *, standalone=False):
                 mode = ("Include the read-only Sierra console and allow 10 GiB of RAM. " if build.intel
                         else "Allow 8 GiB of RAM. ")
                 if not messagebox.askyesno("Run Windows inside Linux",
-                        "Boot the existing offline Tiny11 preview inside OsWiz? GuestWiz uses software CPU "
-                        "emulation. " + mode + "Expect a long startup. Windows signs in automatically as "
+                        "Boot the existing offline Tiny11 preview inside OsWiz? " + mode +
+                        "Without KVM acceleration startup can take over 20 minutes. Windows signs in automatically as "
                         "Administrator. All session changes are temporary. Use test data only.",
                         parent=window, default="no"):
                     return

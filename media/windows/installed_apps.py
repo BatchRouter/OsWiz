@@ -406,7 +406,7 @@ def run(args, *, preview=False, button_link=None, demand=None, recovery=None):
                         boot_cd = sierra[0]
                 state = session.enter_context(lock())
                 print("GuestWiz is starting the Windows preview inside Linux. "
-                      "Software emulation can take many minutes. Close VMWiz to discard the session.", flush=True)
+                      "Check Session log for CPU acceleration. Close VMWiz to discard the session.", flush=True)
                 cd.unchanged()
                 with direct_desktop.process(qemu, boot_cd, folder, serial, local_apps=(state, tools),
                                             local_sierra=sierra) as (desktop, _):

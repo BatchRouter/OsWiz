@@ -30,7 +30,8 @@ views into the same combined image.
 
 The manager checks the device types, read-only flags, serials and size
 bounds before changing access in devtmpfs. Each child has its own
-unprivileged uid, RAM-only firmware variables, software CPU emulation,
+unprivileged uid, RAM-only firmware variables, two software CPUs or
+four [accelerated Windows CPUs](#accelerate-windows-inside-linux),
 2 GiB of guest memory and a private QMP connection. The Windows DVD
 receives a short series of F9 boot keys. Both guests have no installation
 disk or network interface. The protocol is the existing SetupWiz
@@ -47,7 +48,7 @@ Private media, QEMU runtime files and captured screens stay outside Git.
 
 ## Run an existing Windows preview in Linux
 
-This is a slow boot experiment. Start with a trusted handoff desktop,
+Start with a trusted handoff desktop,
 the matching private guest tools, and an existing offline Tiny11 **preview**
 disk enrolled by the [VM library](../VM-LIBRARY.md). A saved personal VM
 cannot substitute for the preview. Windows signs in automatically as
@@ -98,7 +99,7 @@ does not launch a second VM or handle application events in this mode.
 | vde | ow-base | Optional Sierra recovery volume | Read-only second DVD for Sierra |
 
 All five block devices are read-only at the outer boundary. The inner
-Windows VM has two emulated CPUs and 4 GiB of RAM. GuestWiz validates
+Windows VM has two emulated CPUs or four KVM CPUs and 4 GiB of RAM. GuestWiz validates
 the app protocol on private Unix sockets inside Linux. It accepts a
 fixed launcher greeting, four window slots, bounded image updates,
 input to eligible windows and close or resize requests. A read-only
@@ -108,9 +109,46 @@ and patches otherwise, preserving the local position of the window.
 No guest has a network adapter or a shared host directory.
 
 This profile needs a prior deployment. A standalone physical installation,
-fast nested CPU execution, Windows GPU acceleration and a usable Mac
-desktop remain open. The app channel and each guest boot must be
-verified separately.
+Windows GPU acceleration and a usable Mac desktop remain open.
+
+## Accelerate Windows inside Linux
+
+The optional KVM build works with both profiles. KernelWiz hands off to
+the Linux desktop. The outer hypervisor must expose hardware virtualization
+to that Linux kernel. In the tested AMD configuration, the standard Windows
+QEMU 11.2.0 build with WHPX exposed SVM. See the [WHPX partition setup](https://github.com/qemu/qemu/blob/88504569ca0b866453260fbc01f7990bbbf40b47/target/i386/whpx/whpx-all.c#L3281-L3293).
+Intel VMX support in the guest startup script still needs a hardware test.
+
+1. Follow [Build a private desktop](#build-a-private-desktop) through
+   staging the runtime. Obtain Ubuntu's amd64
+   `linux-modules-6.8.0-163-generic_6.8.0-163.163_amd64.deb` from a
+   trusted archive. Set `UBUNTU_MODULES_DEB` to its absolute path.
+2. Run `bash media/guestwiz/stage-kvm.sh "$UBUNTU_MODULES_DEB" "$BUILD/modules"`
+   on the Linux build machine. It checks the package digest and extracts
+   five modules to a new directory without installing them.
+3. Add `--linux-kvm "$BUILD/modules"` alongside `--linux-guests "$BUILD"`
+   when running `media/direct.py`. The authoring tool checks the kernel and
+   every decompressed module against pinned SHA-256 values. Use the new
+   desktop digest in the private launch kit.
+
+On boot, `OW_LINUX_KVM_READY` means the matching driver loaded. Only the
+Windows guest user gets access to the KVM device. Further nesting is off.
+If the modules cannot load, expect `OW_LINUX_KVM_UNAVAILABLE` and software
+emulation. Builds without the modules also default to software emulation.
+GuestWiz requires QEMU's `query-kvm` to confirm that KVM is present and
+enabled before reporting `accel=kvm` for `Apps` or `Windows`. A failed
+KVM launch ends the test. The app panel shows the accelerator in **Session
+log**. Sierra continues to use the emulated Penryn CPU.
+
+In one offline test with a prepared Tiny11 disk and Sierra, the Linux
+display connected at 29 seconds and the first Notepad frame arrived at
+132 seconds from launcher start. A previous software-emulated trial took
+1,222 seconds to show Notepad. Two editors accepted different text and
+Character Map appeared alongside FileWiz. Windows exited with status zero
+after an ACPI request. The surface viewer logged an interrupted stream
+after guest exit. Check the guest exit record separately. These are sample
+times for this machine and measure startup only. The desktop still uses
+software rendering. Sierra displayed recovery boot text only.
 
 ## Build a private desktop
 

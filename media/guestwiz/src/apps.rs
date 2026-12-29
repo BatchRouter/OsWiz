@@ -180,7 +180,11 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener) -> io::Result<()> {
     stage(
         panel,
         3,
-        "Booting Windows with software CPU emulation inside Linux",
+        if vm.accelerated() {
+            "Booting Windows with KVM hardware acceleration inside Linux"
+        } else {
+            "Booting Windows with software CPU emulation inside Linux"
+        },
     )?;
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {

@@ -1,5 +1,7 @@
 """Exercise the handoff initramfs overlay with synthetic bytes only."""
 import gzip
+import hashlib
+import io
 from pathlib import Path
 import struct
 import tempfile
@@ -41,6 +43,35 @@ class HandoffTest(unittest.TestCase):
             self.assertEqual(initrd[pos:pos+len(body)], body)
             pos = (pos + len(body) + 3) & ~3
         self.assertEqual(pos, size)
+
+    def test_kvm_requires_the_matching_kernel_and_only_pinned_modules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "requires --linux-guests"):
+                direct.payload(self.source, self.binary, self.session, linux_kvm=folder)
+            def overlay():
+                out = io.BytesIO()
+                direct.kvm_overlay(direct.Archive(out), folder, self.image)
+                return out.getvalue()
+            with self.assertRaisesRegex(ValueError, "kernel"):
+                overlay()
+            pins = {k: hashlib.sha256(k.encode()).hexdigest() for k in direct.KVM_MODULES}
+            with patch.object(direct, "KVM_KERNEL", hashlib.sha256(self.image).hexdigest()), \
+                    patch.object(direct, "KVM_MODULES", pins):
+                for name in pins:
+                    with self.assertRaisesRegex(ValueError, "five KVM module"):
+                        overlay()
+                    (folder / name).write_bytes(name.encode())
+                for name in pins:
+                    self.assertIn(b"opt/guestwiz/kvm/" + name.encode() + b"\0", overlay())
+                extra = folder / "extra.ko"
+                extra.write_bytes(b"unexpected")
+                with self.assertRaisesRegex(ValueError, "five KVM module"):
+                    overlay()
+                extra.unlink()
+                (folder / "ccp.ko").write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "module digest"):
+                    overlay()
 
     def test_guest_overlay_is_bounded_and_excludes_unexpected_files(self):
         with tempfile.TemporaryDirectory() as tmp, patch("uefi.firmware", return_value=b"fixture"):

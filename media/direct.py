@@ -21,6 +21,35 @@ GUEST = "boot/guest.bin"
 CONFIG = "boot/grub/grub.cfg"
 MODE = "kernelwiz-handoff-v1"
 
+# Ubuntu linux-modules-6.8.0-163-generic, 6.8.0-163.163 amd64. These are
+# the decompressed, signed modules for the exact Linux image below.
+KVM_KERNEL = "fd1bce36d1f445baf7e5c93bf05c0eb33ae48889dddc099401f7c7f3a90ceb65"
+KVM_MODULES = {
+    "irqbypass.ko": "279d3e3b0ce5b3375669e200696e1e10bfc36cbdb4ba7f12fe6d6c72c36c3bd1",
+    "kvm.ko": "9c76003c5dbdd8a741e448c75907d41c633734d56c3f595c4eabb6e30926ffd3",
+    "ccp.ko": "a5e3b29852020fea42324c72702f5a20d7a184a140290a5c56874c8634589e25",
+    "kvm-amd.ko": "72995c86db5402ead444dee480f2d6c0cf5ac6bda9ecd15dbcb8c0d48662496e",
+    "kvm-intel.ko": "751bea34349cf1ff16287e92e0263ec252a2cdcecc598b5c7f691670c464f8cb",
+}
+
+
+def kvm_overlay(archive, folder, kernel):
+    if hashlib.sha256(kernel).hexdigest() != KVM_KERNEL:
+        raise ValueError("GuestWiz KVM requires the pinned Linux 6.8.0-163 kernel")
+    if not stat.S_ISDIR(folder.lstat().st_mode) or set(p.name for p in folder.iterdir()) != KVM_MODULES.keys():
+        raise ValueError("Expected the five KVM module files only")
+    archive.directory("opt/guestwiz/kvm")
+    for name, digest in KVM_MODULES.items():
+        path = folder / name
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or not 1 <= info.st_size <= 4 << 20:
+            raise ValueError("Expected a bounded, regular KVM module")
+        with path.open("rb") as stream:
+            data = stream.read((4 << 20) + 1)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError("Unexpected KVM module digest for " + name)
+        archive.add("opt/guestwiz/kvm/" + name, data)
+
 
 def static_relay(data):
     """Require a bounded x86-64 executable without a dynamic loader."""
@@ -95,7 +124,9 @@ def linux_overlay(archive, folder):
         raise ValueError("Incomplete QEMU runtime")
 
 
-def payload(source, ports, session, *, app_overlay=None, linux_guests=None):
+def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linux_kvm=None):
+    if linux_kvm is not None and linux_guests is None:
+        raise ValueError("KVM requires --linux-guests")
     if len(source) < 16 or len(source) > 320 << 20 or source[:8] != b"OSWIZL2\x04":
         raise ValueError("Expected the standalone nested Linux desktop payload")
     n, r = struct.unpack_from("<II", source, 8)
@@ -116,6 +147,8 @@ def payload(source, ports, session, *, app_overlay=None, linux_guests=None):
             overlay.add(path, data, mode=mode)
     if linux_guests is not None:
         linux_overlay(overlay, linux_guests)
+        if linux_kvm is not None:
+            kvm_overlay(overlay, linux_kvm, source[16:16+n])
     overlay.add("TRAILER!!!", mode=0)
     extra = target.getvalue()
     if app_overlay is not None or linux_guests is not None:
@@ -126,7 +159,7 @@ def payload(source, ports, session, *, app_overlay=None, linux_guests=None):
     return source[:7] + struct.pack("<BII", 8, n, r + len(extra)) + source[16:] + extra
 
 
-def assemble(base, digest, kernel, ports, target, *, app_overlay=None, linux_guests=None):
+def assemble(base, digest, kernel, ports, target, *, app_overlay=None, linux_guests=None, linux_kvm=None):
     import pycdlib
     from pycdlib.pycdlibexception import PyCdlibException
     if not kernel.startswith(struct.pack("<II", 0x1badb002, 0x10003)) or b"KW_HANDOFF_LINUX" not in kernel:
@@ -140,7 +173,7 @@ def assemble(base, digest, kernel, ports, target, *, app_overlay=None, linux_gue
             raise ValueError("Use a pinned standalone ShellWiz ISO without guest media")
         script = (ROOT / "media/desktop/session").read_bytes().replace(b"\r\n", b"\n")
         guest = payload(original.read(original.section(GUEST)[0], 320 << 20), ports, script,
-                        app_overlay=app_overlay, linux_guests=linux_guests)
+                        app_overlay=app_overlay, linux_guests=linux_guests, linux_kvm=linux_kvm)
         meta["desktop_mode"] = MODE
         files = {KERNEL: kernel, GUEST: guest}
         for name, data in files.items():
@@ -191,6 +224,9 @@ if __name__ == "__main__":
                         help="Include trusted local builds of setupwiz, wiz-surfaces and libwiz_header.so")
     parser.add_argument("--linux-guests", type=Path, metavar="BUILD_DIR",
                         help="Include the private GuestWiz supervisor and local QEMU runtime")
+    parser.add_argument("--linux-kvm", type=Path, metavar="MODULE_DIR",
+                        help="Include pinned modules to accelerate the Linux-managed Windows guest")
     args = parser.parse_args()
     print(assemble(args.base, args.sha256.lower(), args.kernelwiz.read_bytes(), args.ports.read_bytes(),
-                   args.output, app_overlay=args.app_overlay, linux_guests=args.linux_guests))
+                   args.output, app_overlay=args.app_overlay, linux_guests=args.linux_guests,
+                   linux_kvm=args.linux_kvm))

@@ -99,6 +99,31 @@ if [ "$direct" = 1 ]; then
     if [ -c /dev/vport0p2 ]; then
         /usr/local/bin/wiz-ports windows >/dev/console 2>&1 &
     elif [ "$local_pair" = 1 ]; then
+        # A local, opt-in build can accelerate Windows. The recovery loader
+        # needs the fixed emulated Intel model. Keep /dev/kvm private.
+        modules=/opt/guestwiz/kvm
+        if [ -d "$modules" ]; then
+            load_kvm() {
+                [ "$(uname -r)" = "6.8.0-163-generic" ] || return 1
+                insmod "$modules/irqbypass.ko" || return 1
+                insmod "$modules/kvm.ko" || return 1
+                if grep -qw svm /proc/cpuinfo; then
+                    insmod "$modules/ccp.ko" || return 1
+                    insmod "$modules/kvm-amd.ko" nested=0 || return 1
+                elif grep -qw vmx /proc/cpuinfo; then
+                    insmod "$modules/kvm-intel.ko" nested=0 || return 1
+                else
+                    return 1
+                fi
+                [ -c /dev/kvm ]
+            }
+            if load_kvm; then
+                touch /run/guestwiz-kvm.ready
+                echo OW_LINUX_KVM_READY
+            else
+                echo OW_LINUX_KVM_UNAVAILABLE
+            fi
+        fi
         /usr/local/bin/guestwiz >/dev/console 2>&1 &
         manager=$!
     fi

@@ -19,8 +19,9 @@ Linux** to let the Linux desktop run both read-only guests. This needs the
 Sierra recovery profile, a handoff image built with GuestWiz, and about
 8 GiB of available RAM. Leave the KernelWiz handoff option enabled.
 Choose **Stop session** to stop both guests and return to ShellWiz.
-This lab uses software CPU emulation inside the VM. For individual
-Windows app windows use the hardware-accelerated preview below.
+Windows can use [optional KVM acceleration](guestwiz/README.md#accelerate-windows-inside-linux).
+Sierra uses software CPU emulation. For individual application windows
+choose one of the prepared Windows previews below.
 
 ## Preview Windows apps
 
@@ -207,7 +208,9 @@ with an existing offline preview. The launcher checks its enrollment
 and holds the lock while Linux uses a RAM snapshot. Add `--warm` for
 an existing prepared copy and `--intel-recovery` with a compatible
 combined disc digest to start Sierra inside the same Linux VM.
-The Windows app test on the host remains the faster option here.
+On a KVM-enabled build check **Session log** for the selected Windows
+accelerator. If KVM is unavailable, software emulation may take over
+20 minutes. The separate host-managed preview is also available.
 
 The launcher currently depends on the Windows host, WHPX and the kit.
 Booting the ISO alone on a laptop does not provide orchestration for the

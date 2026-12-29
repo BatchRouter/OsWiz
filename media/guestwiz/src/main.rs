@@ -111,7 +111,11 @@ fn preview(panel: &mut UnixStream) -> io::Result<()> {
             stage(
                 panel,
                 4,
-                "Both displays connected. Linux manages both guests in this read-only test.",
+                if windows.accelerated() {
+                    "Both displays connected. Windows uses KVM. Sierra uses software emulation."
+                } else {
+                    "Both displays connected. Linux manages both guests in this read-only test."
+                },
             )?;
             println!("OW_LINUX_DUAL_VIDEO");
             ready = true;

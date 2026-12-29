@@ -50,7 +50,12 @@ impl Kind {
         }
     }
 
-    fn args(self) -> Vec<String> {
+    fn use_kvm(self, ready: bool) -> bool {
+        ready && matches!(self, Self::Apps | Self::Windows)
+    }
+
+    fn args(self, ready: bool) -> Vec<String> {
+        let kvm = self.use_kvm(ready);
         let cpu = match self {
             Self::Sierra | Self::SierraConsole => "Penryn",
             Self::Windows => "max",
@@ -79,11 +84,11 @@ impl Kind {
             "-machine",
             "q35",
             "-accel",
-            "tcg,thread=multi",
+            if kvm { "kvm" } else { "tcg,thread=multi" },
             "-cpu",
-            cpu,
+            if kvm { "host" } else { cpu },
             "-smp",
-            "2",
+            if kvm { "4" } else { "2" },
             "-m",
             if self == Self::Apps { "4096" } else { "2048" },
             "-device",
@@ -185,6 +190,7 @@ pub struct Machine {
     qmp: BufReader<UnixStream>,
     kind: Kind,
     last: Vec<u8>,
+    kvm: bool,
 }
 
 // Other drives, including the tools DVD, are intentionally excluded.
@@ -195,8 +201,23 @@ fn preview_io(stats: &Value) -> Option<(u64, u64)> {
 }
 
 impl Machine {
+    pub fn accelerated(&self) -> bool {
+        self.kvm
+    }
+
     pub fn start(kind: Kind) -> io::Result<Self> {
         let uid = kind.uid();
+        let kvm = kind.use_kvm(Path::new("/run/guestwiz-kvm.ready").is_file());
+        if kvm {
+            if !fs::symlink_metadata("/dev/kvm")?
+                .file_type()
+                .is_char_device()
+            {
+                return invalid("missing KVM character device");
+            }
+            fs::set_permissions("/dev/kvm", fs::Permissions::from_mode(0o600))?;
+            chown("/dev/kvm", Some(uid), Some(uid))?;
+        }
         let dir = Path::new(kind.home());
         fs::DirBuilder::new().mode(0o700).create(dir)?;
         let vars = dir.join("vars.fd");
@@ -225,7 +246,7 @@ impl Machine {
         control.set_read_timeout(Some(Duration::from_secs(8)))?;
         control.set_write_timeout(Some(Duration::from_secs(2)))?;
         let child = Command::new("/opt/guestwiz/loader")
-            .args(kind.args())
+            .args(kind.args(kvm))
             .current_dir(dir)
             .env_clear()
             .env("QEMU_MODULE_DIR", "/opt/guestwiz/lib")
@@ -241,6 +262,7 @@ impl Machine {
             qmp: BufReader::new(control),
             kind,
             last: Vec::new(),
+            kvm,
         };
         if vm.read()?.get("QMP").is_none() {
             return invalid("missing QMP greeting");
@@ -250,8 +272,17 @@ impl Machine {
         if status["running"] != true {
             return invalid("guest is not running");
         }
+        let accel = if kvm {
+            let support = vm.request(json!({"execute":"query-kvm"}))?;
+            if support["enabled"] != true || support["present"] != true {
+                return invalid("Windows KVM acceleration was not confirmed");
+            }
+            "kvm"
+        } else {
+            "tcg"
+        };
         println!(
-            "OW_LINUX_GUEST_RUNNING {kind:?} pid={} accel=tcg uid={uid}",
+            "OW_LINUX_GUEST_RUNNING {kind:?} pid={} accel={accel} uid={uid}",
             vm.child.id()
         );
         Ok(vm)
@@ -355,6 +386,25 @@ impl Drop for Machine {
 mod tests {
     use super::*;
     #[test]
+    fn kvm_is_for_windows_only_and_preserves_device_isolation() {
+        for kind in [Kind::Windows, Kind::Apps, Kind::Sierra, Kind::SierraConsole] {
+            let soft = kind.args(false);
+            let mut accelerated = kind.args(true);
+            if matches!(kind, Kind::Sierra | Kind::SierraConsole) {
+                assert_eq!(accelerated, soft);
+                assert!(soft.windows(2).any(|p| p == ["-cpu", "Penryn"]));
+                continue;
+            }
+            for (key, value) in [("-accel", "kvm"), ("-cpu", "host"), ("-smp", "4")] {
+                let i = accelerated.iter().position(|v| v == key).unwrap() + 1;
+                assert_eq!(accelerated[i], value);
+                accelerated[i] = soft[i].clone();
+            }
+            assert_eq!(accelerated, soft);
+        }
+    }
+
+    #[test]
     fn preview_counters_are_only_for_the_temporary_system_disk() {
         let dvd = json!({"device":"tools","stats":{"rd_bytes":4096,"wr_bytes":0}});
         let os = json!({"device":"test","stats":{"rd_bytes":7968,"wr_bytes":1024}});
@@ -406,7 +456,7 @@ mod tests {
         assert!(!approved("1", "ow-win-vars", "ow-win-vars", "4096"));
         assert!(approved("1", "ow-win-vars", "ow-win-vars", "1056"));
         assert!(!approved("1", "ow-win-tools", "ow-win-tools", "134217728"));
-        let args = Kind::Apps.args();
+        let args = Kind::Apps.args(false);
         let drives: Vec<_> = args
             .windows(2)
             .filter(|p| p[0] == "-drive")
@@ -433,7 +483,7 @@ mod tests {
     #[test]
     fn guests_receive_only_their_own_optical_drives() {
         for kind in [Kind::Windows, Kind::Sierra, Kind::SierraConsole] {
-            let args = kind.args();
+            let args = kind.args(false);
             let option = |s: &str| args[args.iter().position(|v| v == s).unwrap() + 1].as_str();
             assert_eq!(option("-nic"), "none");
             assert_eq!(option("-display"), "none");

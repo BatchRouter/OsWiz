@@ -305,7 +305,7 @@ def linux_preview(args, qemu, cd, folder, windows, intel, recovery):
             if any(boot.meta["files"][key] != cd.meta["files"][key]
                    for key in ("boot/kernel.bin", "boot/grub/grub.cfg")):
                 raise ValueError("The boot CD must use the same KernelWiz and GRUB configuration")
-        print("GuestWiz runs both read-only previews inside Linux. The guest CPUs use software emulation.",
+        print("GuestWiz runs both read-only previews inside Linux. Sierra uses software emulation.",
               flush=True)
         with direct_desktop.process(qemu, boot, folder, folder / "desktop.log", installer=True,
                                     local_pair=(cd, windows, intel, recovery)) as (desktop, _):
