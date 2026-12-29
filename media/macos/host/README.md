@@ -249,6 +249,35 @@ guest filesystem integrity or the availability of Screen Sharing.
 framework start prints the NAT adapter's MAC address. Wait for the guest
 login screen or Setup Assistant before interacting with the OS.
 
+### Give an installed app more CPU or memory for one boot
+
+Use the built `oswiz-mac` executable directly. The temporary `launch.sh`
+wrapper still uses the saved resources. For example, on a Mac with enough
+headroom and a bundle saved with at most six CPUs and 8 GiB, run
+
+```sh
+"$tool" boot "$vm" --cpus 6 --memory-gib 8
+```
+
+Each flag is optional and accepts a positive whole number. Omitted values
+come from the bundle. You can combine the flags with one boot mode. The
+host prints the effective allocation to stderr and keeps the saved settings
+and machine identity unchanged. The next ordinary boot uses the original
+allocation. Applications and documents still persist on the writable disk.
+
+The host rejects reductions and requests outside Apple's configuration
+limits. For CPU increases, OsWiz leaves at least two active processors
+or a quarter of them, whichever is greater. Memory increases leave at least
+4 GiB or a quarter of physical RAM, whichever is greater. They also require
+the current estimate of free plus inactive pages to cover the guest plus
+2 GiB. If the estimate is unavailable or too low, close other apps or omit
+the memory override. Inactive pages may still be in use. These checks
+cannot guarantee performance or prevent later memory pressure.
+
+For VLC, compare the same local video in the native VM window with and
+without overrides. Check dropped frames and CPU load before introducing
+the remote viewer. More CPUs or memory cannot guarantee hardware decoding.
+
 ### Trace the guest display during boot
 
 ```sh

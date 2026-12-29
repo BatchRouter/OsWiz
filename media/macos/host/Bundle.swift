@@ -1,5 +1,23 @@
 import Foundation
+import Darwin
 import Virtualization
+
+// Inactive pages are potentially reclaimable, not guaranteed free. The
+// policy also leaves a margin and never counts speculative pages twice.
+private func estimatedAvailableMemory() -> UInt64? {
+    let host = mach_host_self()
+    defer { mach_port_deallocate(mach_task_self_, host) }
+    var stats = vm_statistics64_data_t()
+    let capacity = MemoryLayout.size(ofValue: stats) / MemoryLayout<integer_t>.stride
+    var count = mach_msg_type_number_t(capacity)
+    let result = withUnsafeMutablePointer(to: &stats) { pointer in
+        pointer.withMemoryRebound(to: integer_t.self, capacity: capacity) {
+            host_statistics64(host, HOST_VM_INFO64, $0, &count)
+        }
+    }
+    guard result == KERN_SUCCESS, count >= 3 else { return nil }
+    return (UInt64(stats.free_count) + UInt64(stats.inactive_count)) * UInt64(getpagesize())
+}
 
 extension Identity {
     init(_ requirements: VZMacOSConfigurationRequirements) throws {
@@ -21,10 +39,20 @@ extension Identity {
 extension GuestBundle {
     enum Purpose { case install, check, boot }
 
-    func configuration(_ identity: Identity, for purpose: Purpose) throws -> VZVirtualMachineConfiguration {
+    func configuration(_ identity: Identity, for purpose: Purpose,
+                       resources: BootResources = BootResources()) throws -> VZVirtualMachineConfiguration {
         let limits = VZVirtualMachineConfiguration.self
-        try identity.checkResources(cpus: limits.minimumAllowedCPUCount...limits.maximumAllowedCPUCount,
-                                    memory: limits.minimumAllowedMemorySize...limits.maximumAllowedMemorySize)
+        let cpus = limits.minimumAllowedCPUCount...limits.maximumAllowedCPUCount
+        let memory = limits.minimumAllowedMemorySize...limits.maximumAllowedMemorySize
+        try identity.checkResources(cpus: cpus, memory: memory)
+        var effective = identity
+        if resources.requested {
+            guard purpose == .boot else { throw HostError("Resource overrides require boot.") }
+            let host = ProcessInfo.processInfo
+            effective = try resources.resolve(identity, activeCPUs: host.activeProcessorCount,
+                                              physical: host.physicalMemory, available: estimatedAvailableMemory())
+            try effective.checkResources(cpus: cpus, memory: memory)
+        }
         guard let model = VZMacHardwareModel(dataRepresentation: identity.hardware), model.isSupported,
               let id = VZMacMachineIdentifier(dataRepresentation: identity.machine),
               let address = VZMACAddress(string: identity.address) else {
@@ -53,8 +81,8 @@ extension GuestBundle {
         let config = VZVirtualMachineConfiguration()
         config.platform = platform
         config.bootLoader = VZMacOSBootLoader()
-        config.cpuCount = identity.cpus
-        config.memorySize = identity.memory
+        config.cpuCount = effective.cpus
+        config.memorySize = effective.memory
         config.storageDevices = [VZVirtioBlockDeviceConfiguration(attachment: attachment)]
         config.graphicsDevices = [graphics]
         config.keyboards = [VZUSBKeyboardConfiguration()]

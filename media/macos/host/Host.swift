@@ -71,8 +71,8 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
             // allocate unrelated handles at those numbers.
             let relay: AppRelay?
             switch command {
-            case .boot(_, .appWindows): relay = try AppRelay(mode: .view)
-            case .boot(_, .appButtons): relay = try AppRelay(mode: .buttons)
+            case .boot(_, .appWindows, _): relay = try AppRelay(mode: .view)
+            case .boot(_, .appButtons, _): relay = try AppRelay(mode: .buttons)
             default: relay = nil
             }
             if case .capabilities = command {
@@ -106,8 +106,8 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
         case .capabilities, .check: exit(1) // Handled before starting AppKit.
         case .inspect(let source): load(source, destination: nil)
         case .install(let source, let destination): load(source, destination: destination)
-        case .boot(let destination, let mode):
-            do { try boot(destination, mode: mode) } catch { fail(error) }
+        case .boot(let destination, let mode, let resources):
+            do { try boot(destination, mode: mode, resources: resources) } catch { fail(error) }
         }
     }
 
@@ -167,11 +167,15 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
         }
     }
 
-    private func boot(_ destination: URL, mode: BootMode) throws {
+    private func boot(_ destination: URL, mode: BootMode, resources: BootResources) throws {
         let store = try GuestBundle(destination, create: false)
         bundle = store
         let identity = try store.load()
-        let config = try store.configuration(identity, for: .boot)
+        let config = try store.configuration(identity, for: .boot, resources: resources)
+        if resources.requested {
+            let text = "This boot only: \(config.cpuCount) CPUs, \(config.memorySize) bytes RAM.\n"
+            try? FileHandle.standardError.write(contentsOf: Data(text.utf8))
+        }
         if relay != nil {
             config.socketDevices = [VZVirtioSocketDeviceConfiguration()]
             try config.validate()

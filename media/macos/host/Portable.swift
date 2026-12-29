@@ -84,12 +84,49 @@ enum BootMode: String {
     case appButtons = "--app-buttons"
 }
 
+// Never encode these launch-only settings in Installed.plist.
+struct BootResources {
+    static let gib: UInt64 = 1 << 30
+    var cpus: Int?
+    var memory: UInt64?
+    var requested: Bool { cpus != nil || memory != nil }
+
+    func resolve(_ saved: Identity, activeCPUs: Int, physical: UInt64,
+                 available: @autoclosure () -> UInt64?) throws -> Identity {
+        let count = cpus ?? saved.cpus
+        let bytes = memory ?? saved.memory
+        guard count >= saved.cpus, bytes >= saved.memory else {
+            throw HostError("Cannot reduce saved resources (\(saved.cpus) CPUs, \(saved.memory) bytes).")
+        }
+        if count > saved.cpus {
+            let active = max(0, activeCPUs)
+            let quarter = active / 4 + (active.isMultiple(of: 4) ? 0 : 1)
+            let limit = max(0, active - max(2, quarter))
+            guard count <= limit else {
+                throw HostError("CPU increase would leave too little for the Mac. Limit: \(limit) CPUs.")
+            }
+        }
+        if bytes > saved.memory {
+            guard let estimate = available() else {
+                throw HostError("Cannot estimate available Mac memory. Omit --memory-gib to boot as saved.")
+            }
+            let reserve = max(4 * Self.gib, physical / 4)
+            let limit = min(physical - min(physical, reserve), estimate - min(estimate, 2 * Self.gib))
+            guard bytes <= limit else {
+                throw HostError("Memory increase would leave too little for the Mac. Current limit: \(limit / Self.gib) GiB.")
+            }
+        }
+        return Identity(hardware: saved.hardware, machine: saved.machine, address: saved.address,
+                        cpus: count, memory: bytes)
+    }
+}
+
 enum Command {
     case capabilities
     case inspect(URL)
     case install(URL, URL)
     case check(URL)
-    case boot(URL, mode: BootMode)
+    case boot(URL, mode: BootMode, resources: BootResources)
 
     init(_ args: [String]) throws {
         if args == ["capabilities"] {
@@ -101,14 +138,32 @@ enum Command {
             self = .check(URL(fileURLWithPath: args[1]))
             return
         }
-        if args.first == "boot", (2...3).contains(args.count), !args[1].hasPrefix("--"),
-           let mode = BootMode(rawValue: args.count == 3 ? args[2] : "") {
-            self = .boot(URL(fileURLWithPath: args[1]), mode: mode)
+        let usage = HostError("Usage: oswiz-mac capabilities | inspect IMAGE.ipsw | install IMAGE.ipsw NEW_BUNDLE | check BUNDLE | boot BUNDLE [--recovery | --guest-tools | --app-windows | --app-buttons] [--cpus N] [--memory-gib N]")
+        if args.first == "boot", args.count >= 2, !args[1].hasPrefix("--") {
+            var mode = BootMode.standard
+            var resources = BootResources()
+            var options = args.dropFirst(2).makeIterator()
+            while let flag = options.next() {
+                if let selected = BootMode(rawValue: flag), mode == .standard {
+                    mode = selected
+                    continue
+                }
+                guard let raw = options.next(), raw.utf8.allSatisfy({ (48...57).contains($0) }),
+                      let value = UInt64(raw), value > 0 else { throw usage }
+                switch flag {
+                case "--cpus" where resources.cpus == nil && value <= UInt64(Int.max):
+                    resources.cpus = Int(value)
+                case "--memory-gib" where resources.memory == nil && value <= UInt64.max / BootResources.gib:
+                    resources.memory = value * BootResources.gib
+                default: throw usage
+                }
+            }
+            self = .boot(URL(fileURLWithPath: args[1]), mode: mode, resources: resources)
             return
         }
         guard (args.count == 2 && args[0] == "inspect") ||
               (args.count == 3 && args[0] == "install") else {
-            throw HostError("Usage: oswiz-mac capabilities | inspect IMAGE.ipsw | install IMAGE.ipsw NEW_BUNDLE | check BUNDLE | boot BUNDLE [--recovery | --guest-tools | --app-windows | --app-buttons]")
+            throw usage
         }
         let image = URL(fileURLWithPath: args[1])
         guard image.pathExtension.lowercased() == "ipsw" else {
@@ -169,7 +224,7 @@ struct Identity: Codable {
 
     func checkResources(cpus allowedCPUs: ClosedRange<Int>, memory allowedMemory: ClosedRange<UInt64>) throws {
         guard allowedCPUs.contains(cpus), allowedMemory.contains(memory), memory.isMultiple(of: 1 << 20) else {
-            throw HostError("Saved CPU count or memory size is unsupported on this Mac.")
+            throw HostError("CPU count or memory size is unsupported on this Mac.")
         }
     }
 
