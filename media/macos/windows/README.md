@@ -83,13 +83,19 @@ because of an older multi-instance issue. It never requests broader permission
 or changes settings. It briefly shows two owned
 color panels. Before and after each single-window snapshot it checks its
 own PID, exact panel ID and view. Only synthetic identifiers enter the pipe.
-It sends no input and writes no pixels to disk. The in-memory replay uses
-the view-only relay and the same C renderer as the offscreen check.
+It delivers one synthetic click directly to the first owned panel using
+[NSWindow.sendEvent](https://developer.apple.com/documentation/appkit/nswindow/sendevent%28_%3A%29).
+Both panels ignore physical mouse events. Nothing is posted to another
+process or the global event queue. The test writes no pixels to disk.
+The in-memory replay uses the view-only relay and the same C renderer as
+the offscreen check.
 
 - `OSWIZ_LIVE_CAPTURE=unverified` with exit 0 means a platform, GUI or
   access preflight was unavailable. No live result can be claimed.
 - `OSWIZ_LIVE_CAPTURE=verified` with exit 0 requires distinct red and green
-  panels, a blue redraw of the first, intact sibling pixels and both closes.
+  panels, a single local press and release, a blue redraw of the first,
+  no sibling mouse events and an unchanged sibling recapture within two
+  seconds of the click, followed by both closes.
 - Compilation errors, missing windows after preflight, capture errors,
   timeouts and incorrect frames fail the command.
 
