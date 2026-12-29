@@ -335,7 +335,12 @@ the recovery console appeared, Notepad accepted text. Character Map
 failed to open once, then opened on retry and responded to a click
 alongside FileWiz. Both app windows closed through their title
 bars. The viewer reported `KWL_LAUNCHER_ENDED` and the Windows VM
-exited with status zero. This does not establish a speed or reliability gain.
+exited with status zero. A second boot of the same image reached
+Notepad after 152 seconds but stalled on input once Sierra started.
+Shutdown still worked. The relay reported `OW_LINUX_APP_VIEWER_INTERRUPTED`
+and the viewer reported an interrupted stream. Neither reported a clean
+end to the unanswered request. The input stall occurred with both CPU
+counts. Use the Windows-only profile for interactive tests.
 Sierra still showed read-only boot text. A separate packaging test with
 a missing header library search path prevented the viewer from starting.
 The `ended` signal released Sierra independently. Follow the
