@@ -18,7 +18,7 @@ The preview uses a temporary offline Windows Audit Mode Administrator session. U
 | Installer or dual optical test | Yes | Yes | No | Unused |
 | Single Intel EFI test | Yes | No | No | Read-only EFI display |
 
-The host orchestrates the VMs in these modes. The CD needs the matching launcher and ports for a usable display. Generic VirtualBox boot, bare-metal installation, Windows graphics passthrough and game compatibility are unverified. For Linux GPU rendering the separate [WSL2 preview](FAST.md) skips this boot sequence.
+The host orchestrates the VMs in these modes. These profiles require the matching launcher and ports. A separate [standard QEMU window](../desktop/README.md#standard-qemu-window) can display a standalone desktop or Linux-managed installer previews. Generic VirtualBox boot, bare-metal installation, Windows graphics passthrough and game compatibility are unverified. For Linux GPU rendering the separate [WSL2 preview](FAST.md) skips this boot sequence.
 
 ### Full HD desktop
 

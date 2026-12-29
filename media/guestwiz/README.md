@@ -61,9 +61,10 @@ Private media, QEMU runtime files and captured screens stay outside Git.
 ### Read the installers from the boot DVD
 
 This experimental profile uses a single read-only SATA DVD in the outer
-VM. It still needs the handoff launcher and VMWiz display port. Attaching
-the image to a generic VM with only a VGA console does not show ShellWiz.
-The desktop opens at 1920 × 1080. The previews fit inside SetupWiz.
+VM. The default launcher connects the VMWiz display port. A build with
+the [local VGA console](../desktop/README.md#standard-qemu-window) can
+also run in QEMU's own window. Both paths use a 1920 × 1080 desktop.
+The previews fit inside SetupWiz.
 
 1. Follow [Build a private desktop](#build-a-private-desktop) below. Use
    the same pinned Ubuntu package as the optional KVM instructions.
@@ -71,6 +72,7 @@ The desktop opens at 1920 × 1080. The previews fit inside SetupWiz.
 2. Supply `--linux-ata "$BUILD/ata"` with `--linux-guests "$BUILD"` to
    `media/direct.py`. The two AHCI drivers are independent of KVM. Supply
    the separate KVM directory as well to enable accelerated Windows.
+   Add `--linux-display "$BUILD/display"` for a standalone QEMU window.
 3. Use the resulting desktop and its pin with the native [media builder](../VM-LIBRARY.md).
    Include Tiny11 and the supported Intel Sierra recovery image. Verify
    the **whole** image against its trusted SHA-256 before use. The installer

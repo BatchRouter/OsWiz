@@ -14,6 +14,7 @@ printf '%s\n' '{"mode":"ours"}' > "$XDG_CONFIG_HOME/ShellWiz/wallpaper.json"
 windows_apps=0
 mac_apps=0
 direct=0
+vga=0
 local_pair=0
 boot_disc=0
 local_apps=0
@@ -22,8 +23,14 @@ if [ -x /usr/local/bin/wiz-ports ] && grep -qw 'oswiz.mode=handoff' /proc/cmdlin
     direct=1
     export LP_NUM_THREADS=3
     echo "OW_DIRECT_CPUS $(grep -c '^processor' /proc/cpuinfo)"
+    if [ ! -c /dev/vport0p1 ] && [ -x /usr/lib/xorg/Xorg ]; then
+        # A standard QEMU boot has no external viewer or auxiliary ports.
+        [ ! -c /dev/vport0p2 ] && [ ! -c /dev/vport0p3 ] && [ ! -c /dev/vport0p4 ] || exit 1
+        /usr/local/bin/wiz-vga
+        vga=1
+    fi
     [ ! -c /dev/vport0p4 ] || mac_apps=1
-    if [ -x /usr/local/bin/guestwiz ] && [ -c /dev/vport0p1 ] &&
+    if [ -x /usr/local/bin/guestwiz ] && { [ -c /dev/vport0p1 ] || [ "$vga" = 1 ]; } &&
         [ ! -c /dev/vport0p2 ] && [ ! -c /dev/vport0p3 ] &&
         [ -b /dev/vda ] && [ -b /dev/vdb ] && [ -b /dev/vdc ]; then
         # Port four is exclusively for the approved external Mac feed.
@@ -43,7 +50,8 @@ if [ -x /usr/local/bin/wiz-ports ] && grep -qw 'oswiz.mode=handoff' /proc/cmdlin
             fi
         fi
     elif [ -x /usr/local/bin/guestwiz ] && [ -d /opt/guestwiz/ata ] &&
-        [ -c /dev/vport0p1 ] && [ ! -c /dev/vport0p2 ] && [ ! -c /dev/vport0p3 ] &&
+        { [ -c /dev/vport0p1 ] || [ "$vga" = 1 ]; } &&
+        [ ! -c /dev/vport0p2 ] && [ ! -c /dev/vport0p3 ] &&
         [ "$mac_apps" = 0 ] && [ ! -e /dev/vda ] && [ ! -e /dev/vdb ] && [ ! -e /dev/vdc ]; then
         # This diskless profile uses only the virtual SATA boot DVD.
         [ "$(uname -r)" = "6.8.0-163-generic" ]
@@ -101,18 +109,32 @@ if [ "$direct" = 1 ]; then
     geometry=1920x1080
     echo "OW_DIRECT_DISPLAY $geometry"
 fi
-Xtigervnc "$DISPLAY" -geometry "$geometry" -depth 24 -dpi 96 -desktop ShellWiz \
-    -rfbport -1 -rfbunixpath /run/wiz/display.sock -rfbunixmode 0600 \
-    -SecurityTypes None -nolisten tcp -localhost -noreset -noclipboard \
-    -AcceptSetDesktopSize=0 -fp built-ins >/tmp/server.log 2>&1 &
+if [ "$vga" = 1 ]; then
+    /usr/lib/xorg/Xorg "$DISPLAY" vt7 -config /run/wiz/xorg.conf -dpi 96 -s 0 -dpms \
+        -nolisten tcp -noreset -fp built-ins -logfile /tmp/xorg.log >/tmp/server.log 2>&1 &
+else
+    Xtigervnc "$DISPLAY" -geometry "$geometry" -depth 24 -dpi 96 -desktop ShellWiz \
+        -rfbport -1 -rfbunixpath /run/wiz/display.sock -rfbunixmode 0600 \
+        -SecurityTypes None -nolisten tcp -localhost -noreset -noclipboard \
+        -AcceptSetDesktopSize=0 -fp built-ins >/tmp/server.log 2>&1 &
+fi
 server=$!
 until xprop -root >/dev/null 2>&1; do
-    kill -0 "$server" 2>/dev/null || { tail -25 /tmp/server.log; exit 1; }
+    kill -0 "$server" 2>/dev/null || {
+        tail -25 /tmp/server.log
+        [ ! -f /tmp/xorg.log ] || tail -45 /tmp/xorg.log
+        exit 1
+    }
     sleep .2
 done
 echo KWL_X11_READY
 if [ "$direct" = 1 ]; then
-    /usr/local/bin/wiz-ports display >/dev/console 2>&1 &
+    if [ "$vga" = 1 ]; then
+        xwininfo -root | grep -q -- '-geometry 1920x1080+' || { echo OW_VGA_BAD_SIZE; exit 1; }
+        echo OW_VGA_READY
+    else
+        /usr/local/bin/wiz-ports display >/dev/console 2>&1 &
+    fi
     if [ -c /dev/vport0p2 ]; then
         /usr/local/bin/wiz-ports windows >/dev/console 2>&1 &
     elif [ "$local_pair" = 1 ]; then

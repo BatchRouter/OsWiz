@@ -4,6 +4,61 @@ This is the RAM-only Linux payload for the KernelWiz guest. The archive by
 itself boots Linux and is useful for a control run. Only the enclosing
 KernelWiz boot demonstrates the nested path.
 
+## Standard QEMU window
+
+The optional `--linux-display` build adds Linux drivers, Xorg and input
+support to the [handoff CD](../windows/HANDOFF.md#build-a-standalone-cd).
+With no display port, the Linux desktop uses the QEMU q35 standard VGA
+card and its PS/2 keyboard and mouse. No VMWiz, network, host folder or
+display socket is needed. The existing launcher still selects Xtigervnc
+over its private port. Both use the same installed Wiz programs. Graphics
+remain software-rendered. Other VM chipsets and laptops are untested.
+
+1. Prepare these Ubuntu 24.04 amd64 packages in a private directory,
+   using the package names below as filenames with a `.deb` suffix.
+   Check them against a trusted Ubuntu package index. The staging script
+   also checks every package against a fixed SHA-256 digest.
+
+   | Package | Version |
+   | --- | --- |
+   | `linux-modules-6.8.0-163-generic`, `linux-modules-extra-6.8.0-163-generic` | 6.8.0-163.163 |
+   | `xserver-xorg-core` | 2:21.1.12-1ubuntu1.9 |
+   | `xserver-xorg-input-evdev` | 1:2.10.6-2build3 |
+   | `libevdev2` | 1.13.1+dfsg-1build1 |
+   | `libmtdev1t64` | 1.1.6-1.1build1 |
+   | `libudev1` | 255.4-1ubuntu8.19 |
+   | `libxcvt0` | 0.1.2-1build1 |
+
+2. With absolute Linux paths, run
+   `bash media/desktop/stage-display.sh "$PACKAGES" "$BUILD/display"`.
+   Use a new directory on a filesystem that supports Unix permissions.
+   The script uses `dpkg-deb`, `tar` and `zstd` without installing packages.
+3. Add `--linux-display "$BUILD/display"` to `media/direct.py`. The builder
+   checks the Linux kernel and all 15 extracted files. For two previews,
+   also follow [Read the installers from the boot DVD](../guestwiz/README.md#read-the-installers-from-the-boot-dvd).
+   Keep the combined image private. Verify its entire SHA-256 against the
+   trusted build result before booting.
+4. On a WHPX host, run the following from the image directory. Supply the
+   verified ISO filename. The standard VGA option is required. Leave the
+   virtual machine diskless and keep the DVD attached.
+
+```sh
+qemu-system-x86_64 -no-user-config -nodefaults -no-reboot -machine q35 \
+  -accel whpx -cpu host -smp 6 -m 8192 -nic none -device VGA \
+  -display sdl -monitor none -serial null -boot order=d,strict=on \
+  -drive media=cdrom,format=raw,if=ide,index=2,readonly=on,file=OsWiz.iso
+```
+
+Click inside the VM for input. Use **Ctrl+Alt+G** to release it and
+**Ctrl+Alt+F** to toggle fullscreen. Choose **Stop session** to leave
+the previews. Double-click **Home** to open FileWiz. Closing QEMU loses
+the RAM-only desktop. For diagnosis, replace `-serial null` with
+`-serial stdio` in a private terminal. Look for `OW_VGA_READY` after
+the 1920 × 1080 check and `KWL_DESKTOP_READY` after ShellWiz maps its
+desktop and taskbar. These markers say nothing about guest boot progress.
+
+## Build the Linux desktop payload
+
 Build in an Ubuntu 24.04 amd64 lab with a private `LAB` directory. The builder
 reads only already staged dependencies and system packages. No package is
 installed or downloaded. It requires the following inputs.

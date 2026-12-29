@@ -1,0 +1,73 @@
+#!/bin/sh
+# A private X server on the standard QEMU VGA and PS/2 devices.
+set -eu
+[ -f /etc/kw-desktop ] && grep -qw 'oswiz.mode=handoff' /proc/cmdline || exit 2
+[ "$(uname -r)" = "6.8.0-163-generic" ]
+[ "$(cat /sys/class/dmi/id/sys_vendor)" = QEMU ]
+[ "$(cat /sys/class/dmi/id/product_name)" = "Standard PC (Q35 + ICH9, 2009)" ]
+for driver in ttm drm_ttm_helper drm_vram_helper bochs psmouse; do
+    insmod "/usr/lib/xorg/$driver.ko"
+done
+[ -c /dev/dri/card0 ]
+[ "$(cat /sys/class/drm/card0/device/vendor)" = 0x1234 ]
+[ "$(cat /sys/class/drm/card0/device/device)" = 0x1111 ]
+
+# Linux assigns event numbers during device discovery. Wait for both PS/2
+# devices and bind only their event nodes. This initramfs has no udev daemon.
+keyboard=
+mouse=
+attempt=0
+while [ -z "$keyboard" ] || [ -z "$mouse" ]; do
+    for event in /sys/class/input/event*; do
+        [ -c "/dev/input/${event##*/}" ] || continue
+        case "$(cat "$event/device/phys")" in
+            isa0060/serio0/input0) keyboard="/dev/input/${event##*/}" ;;
+            isa0060/serio1/input0) mouse="/dev/input/${event##*/}" ;;
+        esac
+    done
+    attempt=$((attempt + 1))
+    [ "$attempt" -le 50 ] || { echo OW_VGA_INPUT_MISSING; exit 1; }
+    sleep .1
+done
+cat >/run/wiz/xorg.conf <<EOF
+Section "ServerFlags"
+    Option "AutoAddDevices" "false"
+    Option "AutoAddGPU" "false"
+    Option "AllowEmptyInput" "false"
+EndSection
+Section "ServerLayout"
+    Identifier "OsWiz"
+    Screen "ShellWiz"
+    InputDevice "Keyboard" "CoreKeyboard"
+    InputDevice "Mouse" "CorePointer"
+EndSection
+Section "InputDevice"
+    Identifier "Keyboard"
+    Driver "evdev"
+    Option "Device" "$keyboard"
+    Option "XkbLayout" "us"
+EndSection
+Section "InputDevice"
+    Identifier "Mouse"
+    Driver "evdev"
+    Option "Device" "$mouse"
+    Option "AccelerationProfile" "-1"
+EndSection
+Section "Device"
+    Identifier "QEMU"
+    Driver "modesetting"
+    Option "kmsdev" "/dev/dri/card0"
+    Option "AccelMethod" "none"
+    Option "SWcursor" "true"
+EndSection
+Section "Screen"
+    Identifier "ShellWiz"
+    Device "QEMU"
+    DefaultDepth 24
+    SubSection "Display"
+        Depth 24
+        Modes "1920x1080"
+    EndSubSection
+EndSection
+EOF
+echo OW_VGA_DEVICES_READY

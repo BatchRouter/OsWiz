@@ -134,7 +134,8 @@ def linux_overlay(archive, folder, *, boot_disc=False):
         raise ValueError("Incomplete QEMU runtime")
 
 
-def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linux_kvm=None, linux_ata=None):
+def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linux_kvm=None, linux_ata=None,
+            linux_display=None):
     if linux_ata is not None and linux_guests is None:
         raise ValueError("Optical discovery requires --linux-guests")
     if linux_kvm is not None and linux_guests is None:
@@ -154,6 +155,11 @@ def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linu
     overlay = Archive(target)
     overlay.add("session", session, mode=stat.S_IFREG | 0o755)
     overlay.add("usr/local/bin/wiz-ports", ports, mode=stat.S_IFREG | 0o755)
+    if linux_display is not None:
+        from desktop.vga import display_overlay
+        if hashlib.sha256(source[16:16+n]).hexdigest() != KVM_KERNEL:
+            raise ValueError("The VGA console requires the pinned Linux 6.8.0-163 kernel")
+        display_overlay(overlay, linux_display)
     if app_overlay is not None:
         for path, data, mode in application_files(app_overlay):
             overlay.add(path, data, mode=mode)
@@ -165,7 +171,7 @@ def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linu
             module_overlay(overlay, linux_ata, source[16:16+n], "ata", ATA_MODULES, "two AHCI")
     overlay.add("TRAILER!!!", mode=0)
     extra = target.getvalue()
-    if app_overlay is not None or linux_guests is not None:
+    if app_overlay is not None or linux_guests is not None or linux_display is not None:
         extra = gzip.compress(extra, compresslevel=3, mtime=0)
     extra = b"\0" * padding + extra
     if len(source) + len(extra) > 320 << 20:
@@ -174,7 +180,7 @@ def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linu
 
 
 def assemble(base, digest, kernel, ports, target, *, app_overlay=None, linux_guests=None, linux_kvm=None,
-             linux_ata=None):
+             linux_ata=None, linux_display=None):
     import pycdlib
     from pycdlib.pycdlibexception import PyCdlibException
     if not kernel.startswith(struct.pack("<II", 0x1badb002, 0x10003)) or b"KW_HANDOFF_LINUX" not in kernel:
@@ -189,7 +195,7 @@ def assemble(base, digest, kernel, ports, target, *, app_overlay=None, linux_gue
         script = (ROOT / "media/desktop/session").read_bytes().replace(b"\r\n", b"\n")
         guest = payload(original.read(original.section(GUEST)[0], 320 << 20), ports, script,
                         app_overlay=app_overlay, linux_guests=linux_guests, linux_kvm=linux_kvm,
-                        linux_ata=linux_ata)
+                        linux_ata=linux_ata, linux_display=linux_display)
         meta["desktop_mode"] = MODE
         if linux_ata is not None:
             meta["guest_media"] = "ahci-v1"
@@ -246,7 +252,9 @@ if __name__ == "__main__":
                         help="Include pinned modules to accelerate the Linux-managed Windows guest")
     parser.add_argument("--linux-ata", type=Path, metavar="MODULE_DIR",
                         help="Read the two diskless installers from the Linux boot DVD")
+    parser.add_argument("--linux-display", type=Path, metavar="DISPLAY_DIR",
+                        help="Include the standard QEMU VGA and PS/2 desktop fallback")
     args = parser.parse_args()
     print(assemble(args.base, args.sha256.lower(), args.kernelwiz.read_bytes(), args.ports.read_bytes(),
                    args.output, app_overlay=args.app_overlay, linux_guests=args.linux_guests,
-                   linux_kvm=args.linux_kvm, linux_ata=args.linux_ata))
+                   linux_kvm=args.linux_kvm, linux_ata=args.linux_ata, linux_display=args.linux_display))

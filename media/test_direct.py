@@ -96,6 +96,46 @@ class HandoffTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "module digest"):
                     overlay()
 
+    def test_local_console_uses_only_the_pinned_display_files(self):
+        from desktop import vga
+        original = direct.payload(self.source, self.binary, self.session)
+        self.assertNotIn(b"wiz-vga", original)
+        self.assertIn("usr/lib/xorg/Xorg", vga.FILES)
+        self.assertIn("usr/lib/xorg/bochs.ko", vga.FILES)
+        self.assertIn("usr/lib/xorg/psmouse.ko", vga.FILES)
+        self.assertEqual(len(vga.FILES), len({Path(p).name for p in vga.FILES}))
+        pins = {k: hashlib.sha256(k.encode()).hexdigest() for k in vga.FILES}
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            def overlay():
+                output = direct.payload(self.source, self.binary, self.session, linux_display=folder)
+                return gzip.decompress(output[len(self.source)+(-len(self.archive) % 4):])
+            with self.assertRaisesRegex(ValueError, "kernel"):
+                overlay()
+            with patch.object(direct, "KVM_KERNEL", hashlib.sha256(self.image).hexdigest()), \
+                    patch.object(vga, "FILES", pins):
+                for name in pins:
+                    with self.assertRaisesRegex(ValueError, "display file set"):
+                        overlay()
+                    (folder / Path(name).name).write_bytes(name.encode())
+                data = overlay()
+                for name in pins:
+                    self.assertIn(name.encode() + b"\0", data)
+                self.assertIn(b"usr/local/bin/wiz-vga\0", data)
+                self.assertNotIn(b"guestwiz/qemu", data)
+                extra = folder / "unexpected.conf"
+                extra.write_bytes(b"fixture")
+                with self.assertRaisesRegex(ValueError, "display file set"):
+                    overlay()
+                extra.unlink()
+                (folder / "Xorg").write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "display digest"):
+                    overlay()
+                (folder / "Xorg").unlink()
+                (folder / "Xorg").mkdir()
+                with self.assertRaisesRegex(ValueError, "regular display file"):
+                    overlay()
+
     def test_guest_overlay_is_bounded_and_excludes_unexpected_files(self):
         with tempfile.TemporaryDirectory() as tmp, patch("uefi.firmware", return_value=b"fixture"):
             folder = Path(tmp)
