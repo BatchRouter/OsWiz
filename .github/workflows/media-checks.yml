@@ -13,6 +13,7 @@ on:
           - playback
           - playback-software
           - linux-player
+          - mac-video
           - mac-link
       sample_run:
         description: Source playback run for the Linux app or Mac replay
@@ -215,6 +216,34 @@ jobs:
         shell: powershell
         run: .\media\windows\slim\Test-Offline.ps1 -TempRoot $env:RUNNER_TEMP
 
+  mac-video:
+    if: inputs.profile == 'mac-video'
+    runs-on: macos-15
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.sample_run }}
+          name: generated-pattern
+          path: ${{ runner.temp }}
+      - name: Play VLC with a measured AppKit video output
+        env:
+          CLIP_SHA256: ${{ inputs.sample_sha }}
+          VLC_MODE: none
+        run: |
+          set -euo pipefail
+          xcrun swiftc -swift-version 5 -parse-as-library -O -framework AppKit -framework CoreGraphics \
+            media/playback/Display.swift -o "$RUNNER_TEMP/reader"
+          xcrun swift -e 'import Metal; print("OSWIZ_METAL_AVAILABLE", MTLCreateSystemDefaultDevice() != nil)'
+          bash media/playback/mac.sh --appkit "$RUNNER_TEMP/reader"
+
   linux-player:
     if: inputs.profile == 'linux-player'
     runs-on: ubuntu-24.04
@@ -380,21 +409,7 @@ jobs:
       - name: Play the shared clip in Apple silicon VLC
         if: runner.os == 'macOS'
         run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 --max-time 120 https://download.videolan.org/pub/vlc/3.0.24/macosx/vlc-3.0.24-arm64.dmg -o vlc.dmg
-          echo "64a89d93cdd30b0e97131743e246373db82d6826ea882d265d46d74b136da2b7  vlc.dmg" | shasum -a 256 -c -
-          mkdir -m 700 volume
-          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/volume" vlc.dmg
-          trap 'hdiutil detach "$RUNNER_TEMP/volume"' EXIT
-          ditto volume/VLC.app VLC.app
-          codesign --verify --deep --strict VLC.app
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' VLC.app/Contents/Info.plist
-          defaults write org.videolan.vlc SUEnableAutomaticChecks -bool false
-          defaults write org.videolan.vlc SUHasLaunchedBefore -bool true
-          python3 -B "$GITHUB_WORKSPACE/media/playback/player.py" --vlc "$RUNNER_TEMP/VLC.app/Contents/MacOS/VLC" \
-            --video "$RUNNER_TEMP/OsWiz-1080p60.mp4" --sha256 "$CLIP_SHA256" --mode "$VLC_MODE"
+          bash media/playback/mac.sh
       - name: Play the shared clip in Ubuntu VLC on a private X display
         if: runner.os == 'Linux'
         run: |
