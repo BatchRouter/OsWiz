@@ -814,7 +814,8 @@ def main():
     parser.add_argument("--linux-apps", action="store_true",
                         help="Use GuestWiz with --preview-apps --handoff --preload on a prepared disk")
     parser.add_argument("--local-display", action="store_true",
-                        help="Use QEMU's local VGA window for --linux-apps without an external Mac feed")
+                        help="Show --linux-apps in one 1920 x 1080 QEMU window. With --mac, "
+                             "use a compatible kit with OSWIZ_LOCAL_MAC_DISPLAY=1.")
     parser.add_argument("--temporary", action="store_true", help="Discard Windows changes after --apps")
     desktop = parser.add_mutually_exclusive_group()
     desktop.add_argument("--handoff", action="store_true",

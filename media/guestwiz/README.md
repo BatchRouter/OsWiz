@@ -98,6 +98,12 @@ WinPE was applying the image at step 3. The harness ended only the test
 VM. No first sign-in was reached in that run. The available memory at
 launch is not a guarantee of headroom throughout deployment.
 
+A smaller 14336 MiB trial started with 18358 MiB available. The same
+guard stopped it after 589 seconds, also at step 3. No Windows apps
+started. This run cannot validate the new provider at first sign-in.
+Keep the original tools CD with each prepared disk. Use a fresh
+temporary deployment to test a different provider.
+
 During deployment and the first Windows startup on that RAM disk, GuestWiz polls
 [`query-status`](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html#command-QMP-query-status)
 every three seconds while the control channel responds. A stopped CPU
@@ -270,6 +276,13 @@ apps inside Linux** and **Boot both in Linux**. Clear it for older images.
 For a rebuilt desktop and matching Mac receiver, also set
 `OSWIZ_LOCAL_MAC_DISPLAY=1` to enable it for **Windows in Linux + Mac
 windows…**. Leave the second flag unset on older kits to keep VMWiz.
+
+For a prepared disk that has already reached its first Windows Setup
+restart, this opens the local desktop without either Mac source.
+
+```powershell
+python -B media/vm_library.py --preview-apps $BuildHash --handoff --preload --linux-apps --warm --local-display
+```
 
 ### Read Sierra from the DVD beside Windows apps
 
