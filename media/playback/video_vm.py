@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from video_wire import marker_row as _marker_row
 
 HEADER = struct.Struct("<4sIHH")
 
@@ -60,19 +61,22 @@ def _exchange(peer, reader, ready, deadline):
             peer.settimeout(min(5, _left(deadline)))
             peer.sendall(header)
             return count, len(positions)
-        if kind != b"WZV1" or (width, height) != (960, 540) or seq > 10000:
+        if kind != b"WZVR" or (width, height) != (960, 540) or seq > 10000:
             raise ValueError("Unexpected video surface")
-        pixels = _read(source, width * height * 4, deadline)
-        # Match the 2:1 test-clip sample in link.py, without retaining frames.
-        row = pixels[24 * width * 4:25 * width * 4:4]
+        size = _read(source, 4, deadline)
+        length = int.from_bytes(size, "little")
+        if not 0 < length <= width * height * 4 or length % 4:
+            raise ValueError("Invalid packed video size")
+        runs = _read(source, length, deadline)
+        row = _marker_row(runs)
         white = [i for i, value in enumerate(row) if value >= 210]
         if len(white) == 48 and white[-1] - white[0] == 47:
             positions.add(white[0])
         frame_deadline = min(deadline, time.monotonic() + 10)
         peer.settimeout(_left(frame_deadline))
-        peer.sendall(header)
+        peer.sendall(header + size)
         peer.settimeout(_left(frame_deadline))
-        peer.sendall(pixels)
+        peer.sendall(runs)
         if _read(peer.fileno(), 4, frame_deadline, reader) != b"NEXT":
             raise ValueError("Unexpected video control")
         _control(reader, b"NEXT", deadline)
@@ -133,6 +137,7 @@ class _Console:
             raise RuntimeError("Guest did not verify video movement")
         if self.next(deadline) != b"OW_X11_COMPLETE" or self.next(deadline) is not None:
             raise RuntimeError("Incomplete video guest shutdown")
+        return int(match[1])
 
 
 def forward(initramfs: Path, reader: subprocess.Popen, ready: threading.Event) -> dict[str, int]:
@@ -163,9 +168,10 @@ def forward(initramfs: Path, reader: subprocess.Popen, ready: threading.Event) -
                 with peer:
                     count, positions = _exchange(peer, reader, ready, deadline)
                     shutdown = time.monotonic() + 15
-                    console.finish(count, shutdown)
+                    x11_positions = console.finish(count, shutdown)
                 if vm.wait(timeout=_left(shutdown)):
                     raise RuntimeError("Video guest exited unsuccessfully")
+                print(f"OSWIZ_VIDEO_X11 positions={x11_positions}", flush=True)
                 return {"frames": count, "positions": positions}
             finally:
                 if vm.poll() is None:

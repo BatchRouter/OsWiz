@@ -75,9 +75,17 @@ def exercise(server, display):
     red, blue = b"\x10\x20\xe0\x00", b"\xe0\x20\x10\x00"
     bands = red * (960 * 270) + blue * (960 * 270)
     flipped = blue * (960 * 270) + red * (960 * 270)
+    def packed(payload):
+        return header(1, b"WZVR") + struct.pack("<I", len(payload)) + payload
+
+    def stripe(color):
+        full, extra = divmod(960 * 270, 256)
+        return (color[:3] + b"\xff") * full + color[:3] + bytes([extra - 1])
+
+    runs = stripe(red) + stripe(blue)
     with session(server, 0, [first, b"OW_VIDEO_SURFACE_FRAME frames=30",
                              b"OW_VIDEO_SURFACE_END frames=30"]) as peer:
-        peer.sendall(header(1) + bands)
+        peer.sendall(packed(runs))
         reply(peer, b"NEXT")
         window = eventually(find_window)
         assert window.get_wm_name() == "VLC media player (Windows)"
@@ -125,7 +133,10 @@ def exercise(server, display):
 
     for bad in (header(1)[:11], header(1) + b"x", header(0), header(2),
                 header(1, b"BAD!"), header(1, width=959), header(1, height=541),
-                header(1, b"WZVE", 0, 1)):
+                header(1, b"WZVE", 0, 1), header(1, b"WZVE", 0, 0),
+                packed(b""), packed(runs[:-4]), packed(runs + blue),
+                header(1, b"WZVR") + struct.pack("<I", 3),
+                header(1, b"WZVR") + struct.pack("<I", len(bands) + 4)):
         with session(server, 1, []) as peer:
             peer.sendall(bad)
             peer.shutdown(socket.SHUT_WR)
@@ -133,7 +144,7 @@ def exercise(server, display):
         peer.sendall(header(1) + bands)
         reply(peer, b"NEXT")
         peer.sendall(header(1, b"WZVE", 0, 0))
-    print("X11 playback, resize, expose, pause, stop, EOF and 9 rejection checks passed")
+    print("X11 raw and packed playback, resize, expose, pause, stop, EOF and 15 rejection checks passed")
 
 
 def run(library):

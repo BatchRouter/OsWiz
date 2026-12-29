@@ -57,7 +57,9 @@ static int64_t millis(void) {
 
 static void open_window(struct viewer *v) {
     Display *d = v->bar.d;
-    Window w = XCreateSimpleWindow(d, DefaultRootWindow(d), 0, 0,
+    int sx = (DisplayWidth(d, DefaultScreen(d)) - WIDTH) / 2;
+    int sy = (DisplayHeight(d, DefaultScreen(d)) - HEIGHT - WIZ_HEADER_HEIGHT) / 2;
+    Window w = XCreateSimpleWindow(d, DefaultRootWindow(d), sx > 0 ? sx : 0, sy > 0 ? sy : 0,
                                    WIDTH, HEIGHT + WIZ_HEADER_HEIGHT, 0, 0, 0);
 #ifdef OW_VIDEO_MAC
     XClassHint cls = {"oswiz-mac-vlc", "OsWizMacVLC"};
@@ -136,6 +138,26 @@ static uint32_t le16(const unsigned char *p) {
     return p[0] | ((uint32_t)p[1] << 8);
 }
 
+static int unpack(struct viewer *v, int fd, unsigned char *back) {
+    unsigned char buf[16384];
+    if (receive(v, fd, buf, 4)) return 1;
+    uint32_t left = le16(buf) | (le16(buf + 2) << 16);
+    if (left > PIXELS || left % 4) return 1;
+    size_t dst = 0;
+    while (left) {
+        size_t n = left < sizeof buf ? left : sizeof buf;
+        if (receive(v, fd, buf, n)) return 1;
+        left -= n;
+        for (size_t i = 0; i < n; i += 4) {
+            size_t count = 1u + buf[i + 3];
+            if (count > (PIXELS - dst) / 4) return 1;
+            buf[i + 3] = 0;
+            for (; count; --count, dst += 4) memcpy(back + dst, buf + i, 4);
+        }
+    }
+    return dst != PIXELS;
+}
+
 static int play(struct viewer *v, int fd, unsigned char **back) {
     uint32_t frames = 0;
 #ifdef OW_VIDEO_MAC
@@ -151,8 +173,10 @@ static int play(struct viewer *v, int fd, unsigned char **back) {
         if (!seq || seq != frames + 1 || seq > 10001) return 1;
         if (!memcmp(h, "WZVE", 4) && !width && !height) break;
         if (seq > 10000) return 1;
-        if (memcmp(h, "WZV1", 4) || width != WIDTH || height != HEIGHT) return 1;
-        if (receive(v, fd, *back, PIXELS)) return 1;
+        if (width != WIDTH || height != HEIGHT) return 1;
+        if (!memcmp(h, "WZVR", 4)) {
+            if (unpack(v, fd, *back)) return 1;
+        } else if (memcmp(h, "WZV1", 4) || receive(v, fd, *back, PIXELS)) return 1;
 
         // Expose must never blit a partially received frame.
         unsigned char *old = (unsigned char *)v->image->data;

@@ -222,7 +222,7 @@ private final class VideoStream: @unchecked Sendable {
     }
 
     private func header(end: Bool) -> Data {
-        var bytes = Data((end ? "WZVE" : "WZV1").utf8)
+        var bytes = Data((end ? "WZVE" : "WZVR").utf8)
         func append<T: FixedWidthInteger>(_ value: T) {
             withUnsafeBytes(of: value.littleEndian) { bytes.append(contentsOf: $0) }
         }
@@ -232,18 +232,35 @@ private final class VideoStream: @unchecked Sendable {
         return bytes
     }
 
-    private func downsample(_ frame: Frame, into pixels: inout Data) {
-        // Exact 2:1 point sampling preserves the 48-pixel marker checked by
-        // link.py. Use only BGR from the sample, never the unused RV32 byte.
+    private func pack(_ frame: Frame, into runs: inout Data) -> Int {
+        // Same runs as video.rs, directly from the 2:1 point sample. Each
+        // little-endian word holds B, G, R, repeat-minus-one. Runs can cross
+        // rows but never exceed 256 pixels. Reserve the first word for length.
         frame.bytes.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
-            pixels.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) in
+            runs.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) in
+                var offset = 4
+                var color: UInt32 = 0
+                var count: UInt32 = 0
                 for y in 0..<h {
+                    let row = 2 * y * strideBytes
                     for x in 0..<w {
-                        let offset = 2 * y * strideBytes + 8 * x
-                        let bgr = src.loadUnaligned(fromByteOffset: offset, as: UInt32.self) & 0x00ff_ffff
-                        dst.storeBytes(of: bgr, toByteOffset: (y * w + x) * 4, as: UInt32.self)
+                        let bgr = src.loadUnaligned(fromByteOffset: row + 8 * x, as: UInt32.self) & 0x00ff_ffff
+                        if bgr == color && count < 256 {
+                            count += 1
+                            continue
+                        }
+                        if count > 0 {
+                            dst.storeBytes(of: color | ((count - 1) << 24), toByteOffset: offset, as: UInt32.self)
+                            offset += 4
+                        }
+                        color = bgr
+                        count = 1
                     }
                 }
+                dst.storeBytes(of: color | ((count - 1) << 24), toByteOffset: offset, as: UInt32.self)
+                // offset is the last run's byte index, equal to payload size.
+                dst.storeBytes(of: UInt32(offset).littleEndian, as: UInt32.self)
+                return offset + 4
             }
         }
     }
@@ -254,7 +271,7 @@ private final class VideoStream: @unchecked Sendable {
         do {
             try output.write(contentsOf: Data("WVR1".utf8))
             guard control() == "PLAY" else { fail("expected PLAY") }
-            var pixels = Data(count: w * h * 4)
+            var runs = Data(count: 4 + w * h * 4)
             var next = DispatchTime.now()
             while true {
                 ready.wait()
@@ -268,10 +285,10 @@ private final class VideoStream: @unchecked Sendable {
                     return
                 }
                 guard sent < 10_000 else { fail("video stream too long") }
-                next = .now() + .milliseconds(80)
-                downsample(frame, into: &pixels)
+                next = .now() + .milliseconds(16)
+                let length = pack(frame, into: &runs)
                 try output.write(contentsOf: header(end: false))
-                try output.write(contentsOf: pixels)
+                try output.write(contentsOf: runs.prefix(length))
                 sent += 1
                 switch control() {
                 case "NEXT": continue
