@@ -50,7 +50,7 @@ def arguments(argv=None):
 
 
 @contextmanager
-def diagnostic_disc(intel, source, volume, folder, lock):
+def diagnostic_disc(source, volume, folder, lock):
     """Reauthor the OsWiz EFI disc. Only the exact checked GPT comes from the source."""
     from macos import sierra
 
@@ -62,7 +62,10 @@ def diagnostic_disc(intel, source, volume, folder, lock):
     path, offset = source
     offset += volume.start
     literal = folder / "sierra-layout.bin"
-    with Archive(intel, volume) as wrapped, recovery_iso.recovery_layout(fat, wrapped) as layout:
+    # Read the GPT at its absolute offset in the locked source. An embedded
+    # Archive is a bounded view and has no file descriptor for POSIX pread.
+    with (Reader([(path, offset, volume.length)]) as wrapped,
+          recovery_iso.recovery_layout(fat, wrapped) as layout):
         layout.force_consistency()
         start = layout.get_record(iso_path="/BASE.GPT;1").extent_location() * SECTOR
         with path.open("rb") as original:
@@ -138,7 +141,7 @@ def prepare(args, folder):
         if args.sierra_diagnostics:
             name = intel_media.INTEL
             intel, region, sources[name], sha = stack.enter_context(
-                diagnostic_disc(intel, sources[name], recovery, folder, lock))
+                diagnostic_disc(sources[name], recovery, folder, lock))
             meta["macos"] = {"profile": "intel-efi", "bytes": intel.size, "sha256": sha}
             meta["files"][name] = {"bytes": intel.size, "sha256": sha}
             report("Temporary Sierra boot disc rebuilt with the pinned local loader")

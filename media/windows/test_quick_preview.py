@@ -57,7 +57,7 @@ class CompactPreview(unittest.TestCase):
             return file
 
         def rebuild(volume):
-            return preview.diagnostic_disc(io.BytesIO(old), (path, SECTOR), volume, folder, lock)
+            return preview.diagnostic_disc((path, SECTOR), volume, folder, lock)
 
         with self.assertRaisesRegex(ValueError, "verified Sierra"), rebuild(None):
             self.fail("Generic EFI must not use a Sierra loader")
@@ -77,7 +77,7 @@ class CompactPreview(unittest.TestCase):
         (folder / "recovery.efi").write_bytes(b"changed")
         with (patch.object(sierra, "configuration", return_value=(folder, "a" * 64)),
               self.assertRaisesRegex(ValueError, "SHA-256"),
-              preview.diagnostic_disc(None, None, Extent(0, recovery.DISC_SIZE), folder, lambda p: p)):
+              preview.diagnostic_disc(None, Extent(0, recovery.DISC_SIZE), folder, lambda p: p)):
             self.fail("Unexpected disc")
         self.assertFalse((folder / "sierra-layout.bin").exists())
 
