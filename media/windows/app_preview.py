@@ -26,6 +26,8 @@ def arguments(argv=None):
                         help="Boot a previously prepared offline Windows preview as ShellWiz opens")
     parser.add_argument("--linux-apps", action="store_true",
                         help="Let GuestWiz boot a prepared Windows preview inside OsWiz Linux")
+    parser.add_argument("--local-display", action="store_true",
+                        help="Use QEMU VGA with --linux-apps and a desktop built with --linux-display")
     desktop = parser.add_mutually_exclusive_group()
     desktop.add_argument("--handoff", action="store_true",
                          help="Boot KernelWiz and hand off to Linux with WHPX acceleration")
@@ -54,6 +56,8 @@ def arguments(argv=None):
     args = parser.parse_args(argv)
     if args.linux_apps and (not args.handoff or not args.preload):
         parser.error("--linux-apps requires --handoff --preload")
+    if args.local_display and (not args.linux_apps or args.mac_apps):
+        parser.error("--local-display requires --linux-apps without an external Mac feed")
     recovery = (args.recovery_iso, args.recovery_sha256, args.intel_sha256)
     if args.boot_standalone and not all(recovery):
         parser.error("--boot-standalone requires a verified recovery image")
@@ -207,7 +211,7 @@ def launch(args, *, button_link=None):
         state=args.state, dvd_sha256=args.dvd_sha256, ovmf=args.ovmf,
         tools=args.tools, tools_sha256=args.tools_sha256, display="gtk",
         temporary=True, inside_oswiz=True, mac_apps=args.mac_apps, mac_console=False,
-        fast=args.fast, handoff=args.handoff, linux_apps=args.linux_apps)
+        fast=args.fast, handoff=args.handoff, linux_apps=args.linux_apps, local_display=args.local_display)
     if args.recovery_iso is not None:
         recovery = SimpleNamespace(iso=args.recovery_iso, iso_sha256=args.recovery_sha256,
                                    intel_sha256=args.intel_sha256, boot_standalone=args.boot_standalone)

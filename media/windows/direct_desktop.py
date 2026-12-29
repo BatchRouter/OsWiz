@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import subprocess
 import threading
 import time
 
@@ -21,6 +22,12 @@ class Desktop(fast_desktop.Desktop):
             super().read_log(source)
         except OSError as exc:
             # QEMU closes AF_UNIX with a reset on Windows when the viewer exits.
+            if self.display is None and isinstance(exc, ConnectionResetError):
+                # The local QEMU window can close the log just before the
+                # process handle is signalled. Accept only a clean exit.
+                with suppress(subprocess.TimeoutExpired):
+                    if self.vm.wait(timeout=2) == 0:
+                        return
             if not self.closed.is_set():
                 self.error = exc
                 self.stop()
@@ -81,7 +88,7 @@ def app_views(state, tools):
 
 
 def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None, local_apps=None,
-            local_sierra=None, boot_disc=False):
+            local_sierra=None, boot_disc=False, local_display=False):
     # Caller has already verified the full CD and original enrollment digest.
     if cd.meta.get("desktop_mode") != "kernelwiz-handoff-v1":
         raise ValueError("Expected a KernelWiz handoff CD")
@@ -112,13 +119,20 @@ def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None, local
         names = ["display", "macos"] if mac_apps else ["display"]
     elif local_sierra is not None:
         raise ValueError("The local Sierra console requires a Linux app preview")
+    if local_display:
+        if names != ["display"]:
+            raise ValueError("Local VGA requires Linux-managed guests without an external Mac link")
+        names = []
     cmd = [qemu, "-no-user-config", "-nodefaults", "-no-reboot", "-machine", "q35",
            "-accel", "whpx", "-cpu", "host", "-smp", "4", "-m", "2560", "-nic", "none",
-           "-display", "none", "-monitor", "none", "-S", "-device", "VGA",
+           "-display", "sdl" if local_display else "none", "-monitor", "none", "-S", "-device", "VGA",
            "-chardev", "socket,id=log,server=on,wait=off,path=log.sock", "-serial", "chardev:log",
            "-boot", "order=d,strict=on", "-drive",
-           "media=cdrom,format=raw,if=ide,index=2,readonly=on,file=" + str(cd.path.absolute()).replace(",", ",,"),
-           "-device", "virtio-serial-pci,id=wiz,addr=0xa"]
+           "media=cdrom,format=raw,if=ide,index=2,readonly=on,file=" + str(cd.path.absolute()).replace(",", ",,")]
+    if local_display:
+        cmd += ["-name", "OsWiz 1080p"]
+    else:
+        cmd += ["-device", "virtio-serial-pci,id=wiz,addr=0xa"]
     if boot_disc or local_pair is not None or local_apps is not None:
         cmd[cmd.index("-m") + 1] = "7680"
         cmd[cmd.index("-smp") + 1] = "6"
@@ -138,12 +152,18 @@ def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None, local
     return cmd, names
 
 
-def verify(text, mac_apps, *, installer=False, local_pair=False):
+def verify(text, mac_apps, *, installer=False, local_pair=False, local_display=False):
     lines = iter(text.splitlines())
     markers = ["Entering KernelWiz", "OsWiz  /  KernelWiz ", "KW_MEDIA bytes=",
-               "KW_HANDOFF_LINUX entry=", "KWL_DESKTOP_INIT", "KWL_X11_READY",
-               "KWL_MAPPED ShellWiz Desktop", "KWL_MAPPED ShellWiz Taskbar",
-               "KWL_DESKTOP_READY"]
+               "KW_HANDOFF_LINUX entry=", "KWL_DESKTOP_INIT"]
+    if local_display:
+        if any(line.startswith("OW_DIRECT_PORT ") for line in text.splitlines()):
+            raise RuntimeError("Unexpected host display or app port during local VGA boot")
+        markers.extend(["OW_VGA_DEVICES_READY", "OW_DIRECT_DISPLAY 1920x1080"])
+    markers.append("KWL_X11_READY")
+    if local_display:
+        markers.append("OW_VGA_READY")
+    markers += ["KWL_MAPPED ShellWiz Desktop", "KWL_MAPPED ShellWiz Taskbar", "KWL_DESKTOP_READY"]
     if not installer:
         markers.append("KWL_SURFACE_STARTED")
     if mac_apps:
@@ -160,11 +180,15 @@ def verify(text, mac_apps, *, installer=False, local_pair=False):
 
 @contextmanager
 def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_pair=None, local_apps=None,
-            local_sierra=None, boot_disc=False):
+            local_sierra=None, boot_disc=False, local_display=False):
     cmd, names = command(qemu, cd, mac_apps=mac_apps, installer=installer, local_pair=local_pair,
-                         local_apps=local_apps, local_sierra=local_sierra, boot_disc=boot_disc)
-    viewer = whpx.pinned(Path(__file__).resolve().parents[2] / "Advanced/vmwiz.exe",
-                         os.environ.get("OSWIZ_VIEWER_SHA256", ""))
+                         local_apps=local_apps, local_sierra=local_sierra, boot_disc=boot_disc,
+                         local_display=local_display)
+    if local_display:
+        print("Using QEMU's local display. Click for input. Ctrl+Alt+G releases the mouse.", flush=True)
+    else:
+        viewer = whpx.pinned(Path(__file__).resolve().parents[2] / "Advanced/vmwiz.exe",
+                             os.environ.get("OSWIZ_VIEWER_SHA256", ""))
     print("Booting KernelWiz. Linux takes over the VM. WHPX accelerates the Linux CPUs. "
           "The desktop uses software rendering.", flush=True)
     with whpx.process(cmd, folder, serial, "KernelWiz handoff", interactive=True) as (session, timer), ExitStack() as stack:
@@ -176,7 +200,7 @@ def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_
         source = stack.enter_context(log.makefile("rb"))
         desktop = Desktop(session.vm, peers)
         reader = threading.Thread(target=desktop.read_log, args=(source,), daemon=True)
-        view = threading.Thread(target=desktop.view, args=(viewer,), daemon=True)
+        view = None if local_display else threading.Thread(target=desktop.view, args=(viewer,), daemon=True)
         reader.start()
         try:
             session.request("cont")
@@ -193,10 +217,12 @@ def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_
             if boot_disc and "OW_LINUX_DVD_READY" not in desktop.transcript().splitlines():
                 raise RuntimeError("The handoff CD has no active boot DVD reader")
             verify(desktop.transcript(), mac_apps or local_sierra is not None, installer=installer,
-                   local_pair=boot_disc or local_pair is not None or local_apps is not None)
+                   local_pair=boot_disc or local_pair is not None or local_apps is not None,
+                   local_display=local_display)
             cd.unchanged()
             timer.cancel()
-            view.start()
+            if view is not None:
+                view.start()
             try:
                 yield desktop, None
             except ConnectionError:
@@ -204,10 +230,12 @@ def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_
                     raise
             if desktop.error:
                 raise desktop.error
+            if local_display and session.vm.poll() not in (0, None):
+                raise RuntimeError("The QEMU display stopped unexpectedly")
         finally:
             desktop.stop()
             with suppress(OSError):
                 log.shutdown(socket.SHUT_RDWR)
             reader.join(2)
-            if view.ident is not None:
+            if view is not None and view.ident is not None:
                 view.join(3)

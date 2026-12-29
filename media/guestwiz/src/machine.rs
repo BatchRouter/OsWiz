@@ -8,7 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsE
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -96,7 +96,11 @@ impl Kind {
             "-cpu",
             if kvm { "host" } else { cpu },
             "-smp",
-            if kvm { "4" } else { "2" },
+            if kvm && self == Self::Windows {
+                "4"
+            } else {
+                "2"
+            },
             "-m",
             if self == Self::Apps { "4096" } else { "2048" },
             "-device",
@@ -204,6 +208,16 @@ pub struct Machine {
     kind: Kind,
     last: Vec<u8>,
     kvm: bool,
+}
+
+// The app provider can lose its stream at the same instant QEMU exits.
+// Check the child's status even if the loop never reads the failure notice.
+fn app_active(status: Option<ExitStatus>, allow_clean_exit: bool) -> io::Result<bool> {
+    match status {
+        None => Ok(true),
+        Some(exit) if exit.success() && allow_clean_exit => Ok(false),
+        Some(_) => invalid("Windows preview stopped unexpectedly"),
+    }
 }
 
 // Other drives, including the tools DVD, are intentionally excluded.
@@ -401,6 +415,10 @@ impl Machine {
     pub fn alive(&mut self) -> io::Result<bool> {
         Ok(self.child.try_wait()?.is_none())
     }
+
+    pub fn app_running(&mut self, allow_clean_exit: bool) -> io::Result<bool> {
+        app_active(self.child.try_wait()?, allow_clean_exit)
+    }
 }
 
 impl Drop for Machine {
@@ -423,6 +441,19 @@ impl Drop for Machine {
 mod tests {
     use super::*;
     #[test]
+    fn app_vm_crashes_and_premature_exits_are_never_successful_shutdowns() {
+        use std::os::unix::process::ExitStatusExt;
+        for expected in [false, true] {
+            assert!(app_active(None, expected).unwrap());
+            for raw in [11, 11 | 128, 9, 1 << 8] {
+                assert!(app_active(Some(ExitStatus::from_raw(raw)), expected).is_err());
+            }
+        }
+        assert!(app_active(Some(ExitStatus::from_raw(0)), false).is_err());
+        assert!(!app_active(Some(ExitStatus::from_raw(0)), true).unwrap());
+    }
+
+    #[test]
     fn kvm_is_for_windows_only_and_preserves_device_isolation() {
         for kind in [Kind::Windows, Kind::Apps, Kind::Sierra, Kind::SierraConsole] {
             let soft = kind.args(false, false);
@@ -432,7 +463,8 @@ mod tests {
                 assert!(soft.windows(2).any(|p| p == ["-cpu", "Penryn"]));
                 continue;
             }
-            for (key, value) in [("-accel", "kvm"), ("-cpu", "host"), ("-smp", "4")] {
+            let cpus = if kind == Kind::Windows { "4" } else { "2" };
+            for (key, value) in [("-accel", "kvm"), ("-cpu", "host"), ("-smp", cpus)] {
                 let i = accelerated.iter().position(|v| v == key).unwrap() + 1;
                 assert_eq!(accelerated[i], value);
                 accelerated[i] = soft[i].clone();

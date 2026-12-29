@@ -511,7 +511,7 @@ class InstalledAppsTests(unittest.TestCase):
 
     def test_linux_prepared_session_uses_one_outer_vm_and_no_host_relay(self):
         args = self.preview_session()
-        args.linux_apps = args.handoff = True
+        args.linux_apps = args.handoff = args.local_display = True
         demand = Mock(args=apps.SimpleNamespace(preload=True, prepare=False, on_demand=False))
         self.desktop.transcript.return_value = ""
         with patch("direct_desktop.process", return_value=nullcontext((self.desktop, None))) as start, \
@@ -522,6 +522,7 @@ class InstalledAppsTests(unittest.TestCase):
         self.assertEqual(self.session.call_args.kwargs["preview_tools_sha256"], self.sha)
         self.assertTrue(self.session.call_args.kwargs["resume"])
         start.assert_called_once()
+        self.assertTrue(start.call_args.kwargs["local_display"])
         state, tools = start.call_args.kwargs["local_apps"]
         self.assertIs(state, self.state)
         self.assertNotEqual(tools, args.tools)
@@ -534,6 +535,22 @@ class InstalledAppsTests(unittest.TestCase):
             with patch.object(demand.args, key, True), self.assertRaisesRegex(ValueError, "GuestWiz"):
                 apps.run(args, preview=True, demand=demand)
         self.session.assert_called_once()
+
+    def test_inner_windows_failure_is_reported_even_after_the_desktop_exits_cleanly(self):
+        args = self.preview_session()
+        args.linux_apps = args.handoff = args.local_display = True
+        demand = Mock(args=apps.SimpleNamespace(preload=True, prepare=False, on_demand=False))
+        with patch("direct_desktop.process", return_value=nullcontext((self.desktop, None))), \
+                patch.object(apps.setup_host, "wait_shell"):
+            for line in ("OW_LINUX_GUEST_STOPPED Apps signal: 11 (SIGSEGV)",
+                         "OW_LINUX_GUEST_STOPPED Apps exit status: 1",
+                         "OW_LINUX_SESSION_ERROR InvalidData", "OW_LINUX_MANAGER_FAILED"):
+                self.desktop.transcript.return_value = line + "\r\nOW_LINUX_PREVIEW_ENDED\r\n"
+                with self.assertRaises(RuntimeError):
+                    apps.run(args, preview=True, demand=demand)
+            self.desktop.transcript.return_value = "OW_LINUX_GUEST_STOPPED Apps exit status: 0\r\n"
+            apps.run(args, preview=True, demand=demand)
+        self.process.assert_not_called()
 
     def test_guestwiz_mac_link_opens_only_the_dedicated_channel(self):
         args = self.preview_session()

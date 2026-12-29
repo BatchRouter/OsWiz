@@ -27,6 +27,9 @@ if [ -x /usr/local/bin/wiz-ports ] && grep -qw 'oswiz.mode=handoff' /proc/cmdlin
         # A standard QEMU boot has no external viewer or auxiliary ports.
         [ ! -c /dev/vport0p2 ] && [ ! -c /dev/vport0p3 ] && [ ! -c /dev/vport0p4 ] || exit 1
         /usr/local/bin/wiz-vga
+        # QEMU's virtual monitor size can cause winit to scale only the
+        # Linux headers to 150%. Match the 1:1 app surfaces at Full HD.
+        export WINIT_X11_SCALE_FACTOR=1
         vga=1
     fi
     [ ! -c /dev/vport0p4 ] || mac_apps=1

@@ -123,6 +123,28 @@ An isolated launcher can still use the latest desktop for both guests.
 With a matching combined build the outer VM boots that disc directly.
 Without Sierra it boots the kit's standalone handoff CD.
 
+### Open Windows apps in QEMU's own window
+
+Use the [local VGA build](../desktop/README.md#standard-qemu-window) and
+add `--local-display` to either command above. The boot CD needs both
+GuestWiz and the VGA overlay. The Windows preview still needs its separate
+enrolled disk, firmware variables and tools CD. With Sierra recovery,
+the second pair of read-only block devices comes from the verified
+combined disc. Keep both images available if using a separate boot CD.
+
+The host runs one QEMU window. The only serial channel carries the Linux
+boot log. The host checks for the local keyboard and mouse, the 1920 × 1080
+root window and the ShellWiz taskbar before accepting the desktop.
+There is no host app or display relay. The same lock, private tools copy
+and read-only drive checks apply in both display modes. The separate
+approved Mac window feed still needs VMWiz.
+
+For kits with this support, set `OSWIZ_LOCAL_DISPLAY=1` before opening
+the picker. The local display checkbox applies to **Run prepared Windows
+apps inside Linux** and **Boot both in Linux**. Clear it for older images.
+
+### Check the Windows session
+
 Choose **Notepad** or **Character Map** while Windows starts. Open
 **Session log** to see a read-only startup view. Every 30 seconds the log
 shows cumulative reads and temporary writes for the Windows system disk
@@ -131,7 +153,18 @@ when the screen stays dark. Close the log to return to the app list.
 Video and disk updates stop when the app channel connects. **Shut down
 Windows** sends an ACPI request. If the guest cannot finish shutting
 down, **Discard Windows session** ends only the temporary Windows VM.
-Closing VMWiz ends the entire desktop, including Sierra.
+
+Check for `OW_LINUX_APP_LINKED` followed by a window frame. A running
+KVM process alone does not establish that Windows reached the desktop.
+With four virtual CPUs one app VM crashed during startup and another
+stalled before its first disk read. The two-CPU profile reached Notepad,
+accepted keyboard input and shut down on request. The cause of the earlier
+failures is still unknown. The manager now reports a failed child process
+even if ShellWiz remains responsive.
+After a normal shutdown, the renderer can report an interrupted app
+stream when the provider disconnects. Check for the preceding shutdown
+request and `OW_LINUX_GUEST_STOPPED Apps exit status: 0`.
+Closing the QEMU window or VMWiz ends the entire desktop, including Sierra.
 
 ### Show selected Mac windows beside Windows apps
 
@@ -175,7 +208,8 @@ events stay inside the Linux VM.
 | vde | ow-base | Optional Sierra recovery volume | Read-only second DVD for Sierra |
 
 All five block devices are read-only at the outer boundary. The inner
-Windows VM has two emulated CPUs or four KVM CPUs and 4 GiB of RAM. GuestWiz validates
+Windows app VM has two virtual CPUs and 4 GiB of RAM in either mode.
+Only the accelerated Windows installer uses four virtual CPUs. GuestWiz validates
 the app protocol on private Unix sockets inside Linux. It accepts a
 fixed launcher greeting, four window slots, bounded image updates,
 input to eligible windows and close or resize requests. A read-only

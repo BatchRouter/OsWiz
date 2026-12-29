@@ -56,6 +56,9 @@ the RAM-only desktop. For diagnosis, replace `-serial null` with
 `-serial stdio` in a private terminal. Look for `OW_VGA_READY` after
 the 1920 × 1080 check and `KWL_DESKTOP_READY` after ShellWiz maps its
 desktop and taskbar. These markers say nothing about guest boot progress.
+The VGA session uses a 1:1 scale for Linux and Windows app headers.
+For a prepared Tiny11 disk and live application windows see
+[GuestWiz application launch](../guestwiz/README.md#open-windows-apps-in-qemus-own-window).
 
 ## Build the Linux desktop payload
 

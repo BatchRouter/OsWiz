@@ -299,7 +299,11 @@ fn main() -> io::Result<()> {
         let _ = stage(
             &mut panel,
             -1,
-            "OsWiz stopped the preview. Check the Linux guest log.",
+            if apps {
+                "The Windows preview stopped unexpectedly. Your prepared disk is unchanged. Reopen OsWiz to try again."
+            } else {
+                "OsWiz stopped the preview. Check the Linux guest log."
+            },
         );
     }
     let _ = packet(&mut panel, b'E', &[]);

@@ -42,6 +42,10 @@ Windows can use [optional KVM acceleration](guestwiz/README.md#accelerate-window
 Sierra uses software CPU emulation. For individual application windows
 choose one of the prepared Windows previews below.
 
+For a compatible kit, enable the [local QEMU display](guestwiz/README.md#open-windows-apps-in-qemus-own-window)
+to use the VM's own VGA screen, keyboard and mouse. The GuestWiz app
+command accepts `--local-display`. The external Mac feed uses VMWiz.
+
 An unreleased handoff image built with [DVD discovery](guestwiz/README.md#read-the-installers-from-the-boot-dvd)
 uses just the combined ISO for **Boot both in Linux**. The launcher prints
 **OsWiz will read both installers from the boot DVD**. SetupWiz then shows

@@ -209,7 +209,9 @@ def preview_state(root, build, tools):
 
 def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=False,
                     prepare_warm=False, auto_warm=False, preload=False, handoff=False,
-                    intel_recovery=None, linux_apps=False):
+                    intel_recovery=None, linux_apps=False, local_display=False):
+    if local_display and (not linux_apps or mac):
+        raise ValueError("Local VGA requires GuestWiz without an external Mac link")
     if linux_apps and (not handoff or not preload):
         raise ValueError("GuestWiz needs --handoff --preload")
     accelerated = fast or handoff
@@ -253,6 +255,8 @@ def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=F
         args.append("--preload")
     if linux_apps:
         args.append("--linux-apps")
+    if local_display:
+        args.append("--local-display")
     if fast:
         args.append("--fast")
     if handoff:
@@ -340,7 +344,9 @@ def command(root, key, *, apps=False, mac=False, mac_console=False, temporary=Fa
     return args
 
 
-def intel_command(root, key, *, windows=False, linux_guests=False):
+def intel_command(root, key, *, windows=False, linux_guests=False, local_display=False):
+    if local_display and not linux_guests:
+        raise ValueError("Local VGA requires GuestWiz")
     build = read(root, key)
     if not build.intel:
         raise ValueError("Select a build containing an Intel EFI ISO")
@@ -351,6 +357,8 @@ def intel_command(root, key, *, windows=False, linux_guests=False):
         if not windows:
             raise ValueError("GuestWiz starts both read-only guests")
         args.append("--linux-guests")
+        if local_display:
+            args.append("--local-display")
         if build.iso == os.environ.get("OSWIZ_INSTALLER_ONLY_SHA256"):
             args += ["--desktop-iso", str(KIT / "Advanced/KernelWiz-Handoff.iso"),
                      "--desktop-sha256", kit_pin("HANDOFF")]
@@ -445,13 +453,19 @@ def picker(parent, root, preferred=None, *, standalone=False):
                              command=lambda: start(preview=True, on_demand=True))
         desktop.pack(side="left")
         previews.append(desktop)
-    gpu = handoff = None
+    gpu = handoff = local_screen = None
     if os.environ.get("OSWIZ_HANDOFF_PREVIEW") == "1":
         handoff = tk.BooleanVar(master=window, value=True)
         boot_preview = ttk.Checkbutton(
             box, text="Boot KernelWiz and hand off to Linux (WHPX CPU, software graphics)", variable=handoff)
         boot_preview.grid(sticky="w", pady=(6, 0))
         previews.append(boot_preview)
+        if os.environ.get("OSWIZ_LOCAL_DISPLAY") == "1":
+            local_screen = tk.BooleanVar(master=window, value=True)
+            screen = ttk.Checkbutton(box, text="Use QEMU's 1080p window for local Linux-managed guests",
+                                     variable=local_screen)
+            screen.grid(sticky="w", pady=(6, 0))
+            previews.append(screen)
         if os.environ.get("OSWIZ_LINUX_APPS") == "1":
             local_row = ttk.Frame(box)
             local_row.grid(sticky="w", pady=(6, 0))
@@ -520,7 +534,8 @@ def picker(parent, root, preferred=None, *, standalone=False):
             if intel:
                 if linux_guests and (handoff is None or not handoff.get() or (gpu and gpu.get())):
                     raise ValueError("Enable KernelWiz handoff and select a GuestWiz build with Sierra recovery.")
-                cmd = intel_command(root, build.iso, windows=both, linux_guests=linux_guests)
+                cmd = intel_command(root, build.iso, windows=both, linux_guests=linux_guests,
+                                    local_display=linux_guests and local_screen is not None and local_screen.get())
                 message = ("Boot the Intel EFI disc and Tiny11 DVD" if both else "Boot the Intel EFI disc")
                 if linux_guests:
                     message = ("GuestWiz needs a compatible desktop and Sierra recovery. Allow 8 GiB of RAM. "
@@ -536,7 +551,8 @@ def picker(parent, root, preferred=None, *, standalone=False):
                     raise ValueError("Enable KernelWiz handoff to run Windows inside Linux.")
                 recovery = build.iso if build.intel and not mac else None
                 cmd = preview_command(root, build.iso, handoff=True, preload=True, auto_warm=True,
-                                      linux_apps=True, mac=mac, intel_recovery=recovery)
+                                      linux_apps=True, mac=mac, intel_recovery=recovery,
+                                      local_display=not mac and local_screen is not None and local_screen.get())
                 mode = ("Include the read-only Sierra console and allow 10 GiB of RAM. " if recovery
                         else "Allow 8 GiB of RAM. ")
                 if mac:
@@ -690,6 +706,8 @@ def main():
                         help="With --preview-apps and --fast or --handoff, start Windows as ShellWiz opens")
     parser.add_argument("--linux-apps", action="store_true",
                         help="Use GuestWiz with --preview-apps --handoff --preload on a prepared disk")
+    parser.add_argument("--local-display", action="store_true",
+                        help="Use QEMU's local VGA window for --linux-apps without an external Mac feed")
     parser.add_argument("--temporary", action="store_true", help="Discard Windows changes after --apps")
     desktop = parser.add_mutually_exclusive_group()
     desktop.add_argument("--handoff", action="store_true",
@@ -714,6 +732,8 @@ def main():
             raise ValueError("--on-demand requires --preview-apps")
         if args.linux_apps and not args.preview_apps:
             raise ValueError("--linux-apps requires --preview-apps")
+        if args.local_display and not args.linux_apps:
+            raise ValueError("--local-display requires --linux-apps")
         if args.intel_recovery is not None and not args.preview_apps:
             raise ValueError("--intel-recovery requires --preview-apps")
         accelerated = args.fast or args.handoff
@@ -745,7 +765,7 @@ def main():
                                                      on_demand=args.on_demand, fast=args.fast, warm=args.warm,
                                                      prepare_warm=args.prepare_warm, preload=args.preload,
                                                      handoff=args.handoff, intel_recovery=args.intel_recovery,
-                                                     linux_apps=args.linux_apps)))
+                                                     linux_apps=args.linux_apps, local_display=args.local_display)))
         else:
             cmd = command(args.library, args.boot or args.apps, apps=bool(args.apps),
                           mac=args.mac, mac_console=args.mac_console, temporary=args.temporary)

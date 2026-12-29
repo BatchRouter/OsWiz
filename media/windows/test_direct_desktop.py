@@ -88,6 +88,22 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual([n["node-name"] for n in nodes[3:]], ["ow-sierra", "ow-base"])
         self.assertTrue(all(n["read-only"] and n["file"]["read-only"] for n in nodes))
         self.assertEqual([n["offset"] for n in nodes[3:]], [intel.start, volume.start])
+        for extra in (None, sierra):
+            cmd, ports = direct.command("qemu", self.cd, local_apps=local, local_sierra=extra, local_display=True)
+            self.assertEqual(ports, [])
+            self.assertEqual(cmd[cmd.index("-display")+1], "sdl")
+            self.assertEqual(cmd[cmd.index("-nic")+1], "none")
+            self.assertEqual(cmd.count("-drive"), 1)
+            self.assertIn("VGA", cmd)
+            self.assertEqual(cmd.count("-chardev"), 1)
+            self.assertIn("path=log.sock", cmd[cmd.index("-chardev")+1])
+            self.assertNotIn("virtio-serial", " ".join(cmd))
+            self.assertNotIn("virtserialport", " ".join(cmd))
+            devices = [json.loads(cmd[i+1]) for i, v in enumerate(cmd) if v == "-blockdev"]
+            self.assertEqual(devices, nodes[:5 if extra else 3])
+        for options in ({}, {"installer": True}, {"local_apps": local, "mac_apps": True}):
+            with self.assertRaisesRegex(ValueError, "Local VGA"):
+                direct.command("qemu", self.cd, local_display=True, **options)
         with self.assertRaises(ValueError):
             direct.command("qemu", self.cd, local_sierra=sierra)
         with self.assertRaises(ValueError):
@@ -173,6 +189,28 @@ class HandoffTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 direct.verify(desktop.transcript().replace(marker, "") + marker, True)
 
+    def test_vga_requires_local_input_full_hd_and_no_host_channels(self):
+        events = ["OW_LINUX_MANAGER_READY", *self.events]
+        start = events.index("KWL_X11_READY")
+        proof = ["OW_VGA_DEVICES_READY", "OW_DIRECT_DISPLAY 1920x1080", "KWL_X11_READY", "OW_VGA_READY"]
+        events[start:start+1] = proof
+        def verify(lines):
+            direct.verify("\n".join(lines), True, local_pair=True, local_display=True)
+        verify(events)
+        for missing in proof:
+            with self.assertRaises(RuntimeError):
+                verify([s for s in events if s != missing])
+        with self.assertRaises(RuntimeError):
+            verify(["OW_DIRECT_PORT display", *events])
+        with self.assertRaises(RuntimeError):
+            verify([s.replace("1920x1080", "1280x800") for s in events])
+        self.cd.meta["guest_media"] = "ahci-v1"
+        cmd, ports = direct.command("qemu", self.cd, installer=True, boot_disc=True, local_display=True)
+        self.assertEqual(ports, [])
+        self.assertNotIn("-blockdev", cmd)
+        self.assertEqual(cmd.count("-drive"), 1)
+        self.assertNotIn("virtio-serial", " ".join(cmd))
+
     def test_closed_viewer_reset_and_unexpected_failure(self):
         for closed in (False, True):
             desktop = direct.Desktop(Mock(), [None]*3)
@@ -185,3 +223,14 @@ class HandoffTest(unittest.TestCase):
             self.assertEqual(desktop.error is None, closed)
             self.assertTrue(desktop.closed.is_set())
             desktop.vm.terminate.assert_called_once()
+
+    def test_local_window_reset_only_succeeds_after_clean_exit(self):
+        for status in (0, 1):
+            desktop = direct.Desktop(Mock(), [None]*4)
+            desktop.vm.wait.return_value = status
+            desktop.vm.poll.return_value = status
+            log = Mock()
+            log.readline.side_effect = ConnectionResetError
+            desktop.read_log(log)
+            self.assertEqual(desktop.error is None, status == 0)
+            desktop.vm.terminate.assert_not_called()

@@ -446,7 +446,7 @@ class LibraryTests(unittest.TestCase):
         tk.BooleanVar.side_effect = lambda **kw: Mock(get=Mock(return_value=kw["value"]))
         with patch.dict(sys.modules, tkinter=tk), patch.object(lib.subprocess, "Popen") as launch, \
                 patch.dict(os.environ, OSWIZ_HANDOFF_PREVIEW="1", OSWIZ_LINUX_APPS="1",
-                           OSWIZ_HANDOFF_SHA256="4"*64):
+                           OSWIZ_HANDOFF_SHA256="4"*64, OSWIZ_LOCAL_DISPLAY="1"):
             lib.picker(Mock(), self.root)
             chosen = next(b.kwargs["command"] for b in tk.ttk.Button.call_args_list
                           if b.kwargs.get("text") == "Run prepared Windows apps inside Linux")
@@ -472,8 +472,11 @@ class LibraryTests(unittest.TestCase):
             chosen()
             launch.assert_called_once()
             cmd = launch.call_args.args[0]
-            for flag in ("--linux-apps", "--handoff", "--preload", str(state)):
+            for flag in ("--linux-apps", "--handoff", "--preload", "--local-display", str(state)):
                 self.assertIn(flag, cmd)
+            self.assertNotIn("--local-display", lib.preview_command(self.root, self.key, **opts))
+            with self.assertRaisesRegex(ValueError, "Local VGA"):
+                lib.preview_command(self.root, self.key, **opts, local_display=True, mac=True)
             for flag in ("--on-demand", "--prepare", "--mac-apps"):
                 self.assertNotIn(flag, cmd)
 
@@ -517,7 +520,8 @@ class LibraryTests(unittest.TestCase):
         confirm = tk.messagebox.askyesno
         confirm.side_effect = [False, True]
         with patch.dict(sys.modules, tkinter=tk), patch.object(lib.subprocess, "Popen") as launch, \
-                patch.dict(os.environ, OSWIZ_HANDOFF_PREVIEW="1", OSWIZ_LINUX_GUESTS="1"):
+                patch.dict(os.environ, OSWIZ_HANDOFF_PREVIEW="1", OSWIZ_LINUX_GUESTS="1",
+                           OSWIZ_LOCAL_DISPLAY="1"):
             lib.picker(Mock(), self.root)
             chosen = next(b.kwargs["command"] for b in tk.ttk.Button.call_args_list
                           if b.kwargs.get("text") == "Boot both in Linux")
@@ -531,6 +535,9 @@ class LibraryTests(unittest.TestCase):
             launch.assert_called_once()
             cmd = launch.call_args.args[0]
             self.assertIn("--linux-guests", cmd)
+            self.assertIn("--local-display", cmd)
+            with self.assertRaisesRegex(ValueError, "GuestWiz"):
+                lib.intel_command(self.root, self.key, windows=True, local_display=True)
             self.assertNotIn("--state", cmd)
             self.assertFalse(build.state(self.root).exists())
 

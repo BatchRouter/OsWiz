@@ -341,6 +341,9 @@ def run(args, *, preview=False, button_link=None, demand=None, recovery=None):
     fast = getattr(args, "fast", False) is True
     handoff = getattr(args, "handoff", False) is True
     local_apps = getattr(args, "linux_apps", False) is True
+    local_display = getattr(args, "local_display", False) is True
+    if local_display and (not local_apps or mac_enabled):
+        raise ValueError("Local VGA requires Linux-managed Windows without an external Mac feed")
     if local_apps and (not preview or not handoff or fast or console
                        or demand is None or not demand.args.preload
                        or demand.args.prepare or demand.args.on_demand):
@@ -406,10 +409,10 @@ def run(args, *, preview=False, button_link=None, demand=None, recovery=None):
                         boot_cd = sierra[0]
                 state = session.enter_context(lock())
                 print("GuestWiz is starting the Windows preview inside Linux. "
-                      "Check Session log for CPU acceleration. Close VMWiz to discard the session.", flush=True)
+                      "Check Session log for CPU acceleration. Close the VM window to discard the session.", flush=True)
                 cd.unchanged()
                 with direct_desktop.process(qemu, boot_cd, folder, serial, local_apps=(state, tools), mac_apps=mac_enabled,
-                                            local_sierra=sierra) as (desktop, _):
+                                            local_sierra=sierra, local_display=local_display) as (desktop, _):
                     with ExitStack() as links:
                         if mac_enabled:
                             if desktop.mac is None:
@@ -419,7 +422,12 @@ def run(args, *, preview=False, button_link=None, demand=None, recovery=None):
                                                          app_channel=desktop.mac))
                         setup_host.wait_shell(desktop)
                     cd.unchanged()
-                    if "OW_LINUX_MANAGER_FAILED" in desktop.transcript():
+                    log = desktop.transcript().splitlines()
+                    if any(line.startswith("OW_LINUX_GUEST_STOPPED Apps ") and
+                           line != "OW_LINUX_GUEST_STOPPED Apps exit status: 0" for line in log):
+                        raise RuntimeError("The temporary Windows VM exited abnormally. The preview disk is read-only.")
+                    if "OW_LINUX_MANAGER_FAILED" in log or any(
+                            line.startswith("OW_LINUX_SESSION_ERROR ") for line in log):
                         raise RuntimeError("The Linux guest manager did not finish normally")
                 return
             if demand is None:

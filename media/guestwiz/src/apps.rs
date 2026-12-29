@@ -201,7 +201,7 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener) -> io::Result<()> {
     let mut video = super::Channel::default();
     let mut capture = Instant::now();
     let mut last = Instant::now();
-    while vm.alive()? {
+    while vm.app_running(linked || stopping)? {
         for notice in rx.try_iter() {
             match notice {
                 Notice::Linked => {

@@ -49,6 +49,15 @@ class PreviewTests(unittest.TestCase):
         self.assertTrue(self.launch.call_args.args[0].linux_apps)
         self.assertIsNone(self.launch.call_args.kwargs["button_link"])
 
+    def test_local_display_is_limited_to_linux_managed_apps(self):
+        opts = self.argv + ["--local-display", "--handoff", "--preload"]
+        with patch.object(preview.sys, "stderr", io.StringIO()):
+            for extra in ([], ["--linux-apps", "--mac-apps", "--inside-oswiz"]):
+                with self.assertRaises(SystemExit):
+                    preview.arguments(opts + extra)
+        preview.run(preview.arguments(opts + ["--linux-apps"]))
+        self.assertTrue(self.launch.call_args.args[0].local_display)
+
     def test_explicit_opt_in_and_disjoint_inputs(self):
         with patch.object(preview.sys, "stderr", io.StringIO()):
             for bad in (self.argv[1:], self.argv[:-2], self.argv + self.install[:-2],

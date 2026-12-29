@@ -35,9 +35,13 @@ def arguments(argv=None):
                         help="Also boot the read-only Tiny11 DVD and show SetupWiz")
     parser.add_argument("--linux-guests", action="store_true",
                         help="Use GuestWiz inside the handoff desktop to start both diskless guests")
+    parser.add_argument("--local-display", action="store_true",
+                        help="Use QEMU VGA with --linux-guests and a desktop built with --linux-display")
     parser.add_argument("--desktop-iso", type=Path, help="Optional separate GuestWiz boot CD")
     parser.add_argument("--desktop-sha256")
     args = parser.parse_args(argv)
+    if args.local_display and not args.linux_guests:
+        parser.error("--local-display requires --linux-guests")
     if args.linux_guests:
         if args.ovmf or args.with_windows or bool(args.desktop_iso) != bool(args.desktop_sha256):
             parser.error("Linux manages both guests and uses embedded firmware. Pin any separate desktop CD.")
@@ -311,7 +315,7 @@ def linux_preview(args, qemu, cd, folder, windows, intel, recovery):
         if discover:
             print("OsWiz will read both installers from the boot DVD.", flush=True)
         with direct_desktop.process(qemu, boot, folder, folder / "desktop.log", installer=True,
-                                    boot_disc=discover,
+                                    boot_disc=discover, local_display=getattr(args, "local_display", False),
                                     local_pair=None if discover else (cd, windows, intel, recovery)) as (desktop, _):
             setup_host.wait_shell(desktop)
             cd.unchanged()

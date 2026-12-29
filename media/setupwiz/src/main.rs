@@ -392,6 +392,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ending_the_stream_preserves_a_windows_startup_failure() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut setup = Setup {
+            app_session: true,
+            runner: Some(Runner { rx, input: None }),
+            ..Default::default()
+        };
+        let message = "The Windows preview stopped unexpectedly.";
+        tx.send(Event::Stage(-1, message.into(), None)).unwrap();
+        tx.send(Event::End(true)).unwrap();
+        setup.pump(&Context::default());
+        assert!(setup.error && setup.runner.is_none());
+        assert_eq!(setup.status, message);
+    }
+
+    #[test]
     fn a_stopped_preview_removes_only_its_own_frame() {
         for disc in [Disc::Windows, Disc::Sierra] {
             let ctx = Context::default();
