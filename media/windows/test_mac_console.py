@@ -10,6 +10,12 @@ IMAGE = b"P6\n2 1\n255\n\x11\x22\x33\x55\x66\x77"
 
 
 class ConsoleTests(unittest.TestCase):
+    def test_frame_limits_must_stay_inside_the_transport_bounds(self):
+        for options in (dict(width_limit=0), dict(height_limit=-1), dict(width_limit=961),
+                        dict(height_limit=577), dict(width_limit=True), dict(height_limit=1.5)):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                next(console.frames(io.BytesIO(IMAGE), **options))
+
     def test_colors_bounds_and_sequence(self):
         resized = b"P6\n1 2\n255\n" + bytes(6)
         raw = b"".join(console.records(io.BytesIO(IMAGE*2 + resized)))

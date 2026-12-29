@@ -146,8 +146,10 @@ def png(width, height, pixels):
 
 class Display:
     """One bounded frame in flight. Forward pixels only, never QMP input."""
-    def __init__(self, desktop, intel, channel, path, *, cancel=None):
+    def __init__(self, desktop, intel, channel, path, *, cancel=None, beside_apps=False):
         self.cancel = cancel
+        self.beside_apps = beside_apps
+        self.expanded = False
         self.desktop, self.intel, self.channel = desktop, intel, channel
         self.path, self.waiting = path, False
         self.sequence, self.deadline, self.last = 0, 0, None
@@ -161,15 +163,23 @@ class Display:
         if self.waiting or time.monotonic() < self.deadline:
             return
         self.deadline = time.monotonic() + 1
+        # A first Windows frame confirms the launch actually succeeded.
+        # A connection or launch request alone must leave the panel usable.
+        expand = (self.beside_apps and not self.expanded
+                  and "KWL_SURFACE_FRAME id=" in self.desktop.transcript())
+        limits = {}
+        if self.beside_apps:
+            limits = ({"width_limit": 672} if self.expanded or expand
+                      else {"width_limit": 352, "height_limit": 200})
         self.intel.request("screendump", filename=str(self.path))
         try:
             with self.path.open("rb") as f:
-                frame = next(mac_console.frames(f), None)
+                frame = next(mac_console.frames(f, **limits), None)
                 if frame is None or f.read(1):
                     raise ValueError("Expected one EFI display frame")
         finally:
             self.path.unlink(missing_ok=True)
-        if frame == self.last:
+        if frame == self.last and not expand:
             return
         w, h, pixels = frame
         self.sequence += 1
@@ -180,8 +190,16 @@ class Display:
             return
         # Use patches at unchanged resolution so the user can move the window
         # locally without the next frame moving it back to its starting point.
-        op = 2 if self.last and self.last[:2] == frame[:2] else 1
+        op = 2 if not expand and self.last and self.last[:2] == frame[:2] else 1
         x, y = (1152-w)//2, (668-h)//2
+        if self.beside_apps:
+            # Keep the app list, progress and shutdown button visible.
+            # Allow for a 52-pixel header and minimum window width of 360.
+            self.expanded |= expand
+            if self.expanded:
+                x, y = 1128 - max(w, 360), (620-h)//2
+            else:
+                x, y = 24, 608-h
         pid = os.getpid()
         magic = b"WZE1" if self.sequence == 1 else b"WZM1"
         packet = bridge.HEADER.pack(magic, pid, 1, self.sequence, x, y, w, h, 0, 0, w, h, op)
@@ -199,7 +217,7 @@ def app_console(qemu, cd, folder, flash, desktop, intel, volume):
     with guest(qemu, cd, folder / "intel", flash, "Sierra recovery", intel, recovery=volume) as vm:
         channel = desktop.mac
         channel.settimeout(30)
-        display = Display(desktop, vm, channel, folder / "intel.ppm", cancel=stopping)
+        display = Display(desktop, vm, channel, folder / "intel.ppm", cancel=stopping, beside_apps=True)
 
         def forward():
             try:

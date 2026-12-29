@@ -75,7 +75,11 @@ The [VM library](../VM-LIBRARY.md) also supports this on the command line.
 Choose a Windows app in ShellWiz to request deployment. The same combined
 ISO must supply both recovery and the Tiny11 guest on first boot. Use a
 private fixed drive with room for installation and the temporary overlay.
-Preloading still requires a prepared disk.
+Preloading still requires a prepared disk. The recovery console opens
+as a compact view below the app list. This leaves names and actions
+visible even when Sierra opens last. Once the first Windows app paints,
+the console expands on the right. Drag its title bar to reposition it.
+The standalone Intel test keeps its larger centered view.
 
 Use the digest of the registered build that prepared the Windows preview for `BUILD_DIGEST`. For `RECOVERY_DIGEST`, use the digest of the entire [combined Sierra ISO](../macos/RECOVERY.md). These can be the same build. Both must contain the same Tiny11 DVD. The recovery build must also contain the exact handoff desktop from the kit.
 
@@ -100,6 +104,20 @@ python -B media/builder.py --base-iso Advanced/KernelWiz-Handoff.iso --base-sha2
 Select a **regular Tiny11** ISO and the matching Builder report. You can also add a [verified Intel EFI ISO](../macos/INTEL.md), the [original Sierra DMG](../macos/RECOVERY.md) with a configured kit, or an Apple silicon restore image. Choose a fresh local output path. Never publish the combined ISO. The launcher detects handoff media after verification. **Boot installer in VM** opens SetupWiz. With Intel media, **Test both discs** waits for SetupWiz in Linux to request both read-only guests. The host provides both VMs and ends them when the in-guest session stops. Existing saved installations keep their original resume path.
 
 ## Test boundaries
+
+The combined first-use test started ShellWiz and the read-only Sierra
+console with no Windows disk. A request for Notepad triggered Tiny11
+deployment and automatic sign-in to the offline test VM. Notepad appeared
+about 411 seconds after the test started. Windows exited with status zero
+while Linux and Sierra continued. The check used an automated client on
+the VM display. The harness removed its whole test directory afterward.
+The normal picker keeps the preview base.
+
+An automated click followed immediately by a burst of keystrokes moved
+the Notepad insertion point during typing in that run. A separate prepared
+boot opened Notepad in about 65 seconds and showed both lines correctly
+with a 220 ms pause after each click. The input ordering issue remains
+open. Neither measurement is a guaranteed startup time.
 
 A local WHPX trial reached the native VMWiz window in about 12 seconds. The first Windows Notepad frame arrived about 34 seconds after the on-demand request with a prepared evaluation disk. Timing from key dispatch to the next Linux surface receipt excludes display scanout. Host load, storage and guest setup state affect these measurements.
 

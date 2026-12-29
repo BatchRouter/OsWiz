@@ -31,11 +31,11 @@ private because they can include identifiers.
   An arrow and then a spinning wait cursor appeared over the text. The
   last serial message was `Waiting for DSMOS...`. The first run ended
   earlier, so this does not establish that the CPU count caused the change.
-- A longer two-CPU run reproduced the same transition. The display client
+- An 825-second two-CPU run reproduced the same transition. The display client
   attached around 560 seconds, followed by the wait cursor and the same
-  serial message. Allow at least ten minutes before evaluating this stage.
-  Neither the earlier CPU timeout nor the cursor proves that Recovery
-  has finished loading. Check the actual screen for interactive controls.
+  serial message. The cursor was still spinning over boot text at the
+  end. No Recovery controls appeared. The last serial message alone
+  cannot identify the cause. Check the actual screen for interactive controls.
 - Adding `-x` to this diagnostic triggered Safe Mode. The Apple loader
   reported a memory allocation failure while loading the kernel cache. This
   happened earlier than the normal boot, before graphical startup.

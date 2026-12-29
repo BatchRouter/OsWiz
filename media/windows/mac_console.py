@@ -14,8 +14,11 @@ from integration.macwindows import bridge
 from setup_host import cable
 
 
-def frames(source):
+def frames(source, *, width_limit=960, height_limit=576):
     """Read concatenated binary QEMU screendumps. No filename or input channel."""
+    if (type(width_limit) is not int or not 1 <= width_limit <= 960
+            or type(height_limit) is not int or not 1 <= height_limit <= 576):
+        raise ValueError("Invalid framebuffer limits")
     while True:
         magic = source.read(3)
         if not magic:
@@ -29,7 +32,7 @@ def frames(source):
         if w > 4096 or h > 3072:
             raise ValueError("Framebuffer too large")
         # Integer subsampling keeps the whole screen visible below the panel.
-        stride = max((w + 959) // 960, (h + 575) // 576)
+        stride = max((w + width_limit - 1) // width_limit, (h + height_limit - 1) // height_limit)
         width, height = (w + stride - 1) // stride, (h + stride - 1) // stride
         pixels = bytearray(b"\0\0\0\xff" * (width * height))
         for y in range(h):

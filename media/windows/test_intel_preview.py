@@ -22,6 +22,7 @@ class IntelTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.path = self.root / "frame.ppm"
         self.desktop, self.guest, self.channel = Mock(), Mock(), Mock()
+        self.desktop.transcript.return_value = ""
         self.guest.vm.poll.return_value = None
         self.display = lab.Display(self.desktop, self.guest, self.channel, self.path)
         self.payload = IMAGE
@@ -142,6 +143,34 @@ class IntelTests(unittest.TestCase):
         events = list(lab.bridge.records(io.BytesIO(b"WZM1"+b"".join(frames)[4:])))
         self.assertEqual([lab.bridge.HEADER.unpack_from(row[0])[-1] for row in events], [1, 2, 1])
         self.assertEqual(self.display.sequence, 3)
+
+    def test_sierra_leaves_windows_app_actions_exposed_across_resolution_changes(self):
+        display = lab.Display(self.desktop, self.guest, self.channel, self.path, beside_apps=True)
+        self.desktop.transcript.return_value = "KWL_LAUNCHER_READY\n"
+        with patch.object(lab.bridge, "wait_for"):
+            for w, h in ((640, 480), (960, 540), (1280, 800), (704, 400)):
+                self.payload = f"P6\n{w} {h}\n255\n".encode() + bytes(w*h*3)
+                display.deadline = 0
+                display.tick()
+                packet = self.channel.sendall.call_args.args[0]
+                _, _, _, _, x, y, width, height, *_ = lab.bridge.HEADER.unpack_from(packet)
+                self.assertEqual(x, 24)
+                self.assertLess(x + max(width, 360), 752)
+                self.assertGreaterEqual(y, 408)
+                self.assertLessEqual(y + height + 52, 672)
+            self.desktop.transcript.return_value += "KWL_SURFACE_FRAME id=1 x=100\n"
+            for w, h in ((704, 400), (1280, 800), (640, 480)):
+                self.payload = f"P6\n{w} {h}\n255\n".encode() + bytes(w*h*3)
+                display.deadline = 0
+                display.tick()
+                packet = self.channel.sendall.call_args.args[0]
+                _, _, _, _, x, y, width, height, *_ = lab.bridge.HEADER.unpack_from(packet)
+                self.assertGreater(x, 440)
+                self.assertLessEqual(x + max(width, 360), 1152)
+                self.assertLessEqual(y + height + 52, 672)
+                if w == 1280:
+                    self.assertEqual((width, height), (640, 400))
+                self.desktop.transcript.return_value = ""
 
     def test_two_panels_wait_for_ack_and_keep_rgb_order(self):
         monitor = Mock()
