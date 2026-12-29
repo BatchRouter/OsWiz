@@ -83,17 +83,20 @@ because of an older multi-instance issue. It never requests broader permission
 or changes settings. It briefly shows two owned
 color panels. Before and after each single-window snapshot it checks its
 own PID, exact panel ID and view. Only synthetic identifiers enter the pipe.
-It delivers one synthetic click directly to the first owned panel using
+The C renderer returns one click for the first panel after displaying
+both panels in memory. The app relay checks the window and revision and
+forwards the packet over a private pipe. Swift accepts only the expected
+center click on revision 1, consumes it once and checks replay rejection.
+It delivers the press and release directly to the first owned panel using
 [NSWindow.sendEvent](https://developer.apple.com/documentation/appkit/nswindow/sendevent%28_%3A%29).
 Both panels ignore physical mouse events. Nothing is posted to another
 process or the global event queue. The test writes no pixels to disk.
-The in-memory replay uses the view-only relay and the same C renderer as
-the offscreen check.
+The test uses the same button relay and C renderer as the offscreen check.
 
 - `OSWIZ_LIVE_CAPTURE=unverified` with exit 0 means a platform, GUI or
   access preflight was unavailable. No live result can be claimed.
-- `OSWIZ_LIVE_CAPTURE=verified` with exit 0 requires distinct red and green
-  panels, a single local press and release, a blue redraw of the first,
+- `OSWIZ_LIVE_CAPTURE=verified` and `OSWIZ_OWNED_CLICK=verified` with exit 0
+  require distinct red and green panels, a returned click, a blue redraw of the first,
   no sibling mouse events and an unchanged sibling recapture within two
   seconds of the click, followed by both closes.
 - Compilation errors, missing windows after preflight, capture errors,

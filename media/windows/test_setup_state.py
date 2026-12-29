@@ -12,7 +12,9 @@ class StateTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        # A Windows runner can expose a DOS alias in TEMP. Resolve the
+        # synthetic directory before creating files subject to sharing locks.
+        self.root = Path(tmp.name).resolve(strict=True)
         self.path = self.root / "private, VM"
         self.opts = dict(variables=b"fixture", iso_sha256="A" * 64, dvd_sha256="b" * 64,
                          code_sha256="c" * 64)

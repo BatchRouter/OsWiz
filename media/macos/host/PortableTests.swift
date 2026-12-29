@@ -24,7 +24,7 @@ struct PortableTests {
                 "oswiz-display +22ms reconfigured pixels=2240x1400\n",
               trace.line(.attached, size: nil, now: 0) ==
                 "oswiz-display +0ms attached pixels=unavailable\n",
-              trace.line(.started, size: .zero, now: 11_000_000) ==
+              trace.line(.started, size: CGSize(width: 0, height: 0), now: 11_000_000) ==
                 "oswiz-display +1ms started pixels=unavailable\n"
         else { throw HostError("Invalid local display diagnostics") }
         print("PASS opt-in display timing, repeated resize and missing display")

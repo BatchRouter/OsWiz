@@ -1,18 +1,19 @@
-"""Replay only the owned-panel test's private pipe through the view-only relay."""
+"""Round-trip one fixed, revision-bound click through the owned-panel test's private pipes."""
 from contextlib import redirect_stdout
 import io
 import socket
 import subprocess
 import sys
+import threading
 
-from check_appkit import HEADER, Receiver, Renderer, installed_apps, records
+from check_appkit import BUTTON, HEADER, Receiver, Renderer, installed_apps, records
 
 
-def verify(source, desktop, viewer):
+def verify(desktop, panel, viewer):
     expected = [(11, 1, 2), (12, 1, 1), (11, 2, 0), (11, 4, None), (12, 4, None)]
     images = {}
     seen = 0
-    for data, marker in records(source):
+    for data, marker in records(desktop):
         _, pid, wid, seq, _, _, width, height, x, y, dw, dh, op = HEADER.unpack_from(data)
         if pid != 71 or seq > len(expected) or expected[seq-1][:2] != (wid, op):
             raise ValueError("Unexpected owned-panel sequence")
@@ -44,36 +45,50 @@ def verify(source, desktop, viewer):
             images[wid] = (width, height, pixels)
         for window, image in images.items():
             viewer.check(window, *image)
+        if seq == 2:
+            # Only the first window at its displayed revision may change.
+            click = viewer.click(11, 80, 48)
+            if not click or BUTTON.unpack(click) != (b"WZB1", 71, 11, 1, 80, 48):
+                raise ValueError("Unexpected owned-panel click")
+            panel.sendall(click)
         desktop.receipts.put(receipt)
         seen = seq
     if seen != len(expected):
         raise ValueError("Incomplete live capture")
 
 
-def replay(data, viewer):
+def exercise(app, viewer):
     relay, panel = socket.socketpair()
     with relay, panel, panel.makefile("rb") as source:
         panel.settimeout(15)
-        desktop = Receiver(None, source)
+        desktop = Receiver(app, source)
         # Suppress the relay's interactive operator instructions in this unattended check.
         with redirect_stdout(io.StringIO()), installed_apps.mac_view(
-                desktop, None, io.BytesIO(data), app_channel=relay):
-            verify(source, desktop, viewer)
+                desktop, None, app.stdout, buttons=app.stdin, app_channel=relay):
+            verify(desktop, panel, viewer)
 
 
 def run(executable, library):
-    result = subprocess.run([executable, "--owned-panels"], stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=25)
-    if result.returncode == 77 and not result.stdout:
-        print("OSWIZ_LIVE_CAPTURE=unverified")
-        return
-    if result.returncode:
-        raise RuntimeError("Owned-panel capture failed")
     viewer = Renderer(library)
-    try:
-        replay(result.stdout, viewer)
-    finally:
-        viewer.lib.fixture_reset()
+    with subprocess.Popen([executable, "--owned-panels"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as app:
+        deadline = threading.Timer(25, app.kill)
+        deadline.start()
+        try:
+            if not app.stdout.peek(1):
+                if app.wait(timeout=5) == 77:
+                    print("OSWIZ_LIVE_CAPTURE=unverified")
+                    return
+                raise RuntimeError("No owned-panel frames")
+            exercise(app, viewer)
+            if app.wait(timeout=5):
+                raise RuntimeError("Owned-panel capture failed")
+        finally:
+            deadline.cancel()
+            if app.poll() is None:
+                app.kill()
+            viewer.lib.fixture_reset()
+    print("OSWIZ_OWNED_CLICK=verified")
     print("OSWIZ_LIVE_CAPTURE=verified")
 
 

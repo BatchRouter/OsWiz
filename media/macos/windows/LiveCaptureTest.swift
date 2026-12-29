@@ -24,12 +24,12 @@ private final class Swatch: NSView {
         needsDisplay = true
     }
 
-    func exerciseClick(in panel: NSWindow, id: CGWindowID) throws {
+    func exerciseClick(in panel: NSWindow, id: CGWindowID, point: NSPoint) throws {
         // Synchronous dispatch only. Never post to the application or global event queue.
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             guard panel === window, panel.contentView === self, panel.isVisible,
                   panel.windowNumber == Int(id), panel.ignoresMouseEvents,
-                  let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: 80, y: 48),
+                  let event = NSEvent.mouseEvent(with: type, location: point,
                     modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                     windowNumber: panel.windowNumber, context: nil, eventNumber: 1,
                     clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else {
@@ -81,6 +81,22 @@ struct LiveCaptureTest {
         try FileHandle.standardOutput.write(contentsOf: data)
     }
 
+    private static func viewerClick() async throws -> ButtonRequest {
+        var partial = Data()
+        let end = ProcessInfo.processInfo.systemUptime + 5
+        while ProcessInfo.processInfo.systemUptime < end {
+            if let button = try Capture.readButton(&partial, from: STDIN_FILENO) {
+                guard button.pid == 71, button.id == 11, button.revision == 1,
+                      button.x == 80, button.y == 48 else {
+                    throw WindowError("Unexpected owned-panel input.")
+                }
+                return button
+            }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        throw WindowError("No owned-panel click from the renderer.")
+    }
+
     private static func exercise(_ area: NSRect) async throws {
         var panels = [NSWindow]()
         var views = [Swatch]()
@@ -107,13 +123,20 @@ struct LiveCaptureTest {
             ids.append(id)
         }
         // Use fixed transport identities and positions. Never publish host metadata.
-        var publisher = Publisher(try Selection(["capture", "org.oswiz.Swatch", "71", "11,12", "3"]))
+        var publisher = Publisher(try Selection(["capture-buttons", "org.oswiz.Swatch", "71", "11,12", "3"]))
         var clickTime: TimeInterval = 0
         for (step, index) in [0, 1, 0, 1].enumerated() {
             if step == 2 {
+                let button = try await viewerClick()
                 _ = try await owned(panels[0], views[0], ids[0])
+                let frame = try Bounds(0, 0, 160, 96)
+                guard publisher.consume(button, current: frame),
+                      !publisher.consume(button, current: frame) else {
+                    throw WindowError("Expected one click on the current revision.")
+                }
                 clickTime = ProcessInfo.processInfo.systemUptime
-                try views[0].exerciseClick(in: panels[0], id: ids[0])
+                let point = NSPoint(x: CGFloat(button.x), y: CGFloat(frame.height - button.y))
+                try views[0].exerciseClick(in: panels[0], id: ids[0], point: point)
                 panels[0].display()
             }
             try await Task.sleep(nanoseconds: 300_000_000)
@@ -140,6 +163,8 @@ struct LiveCaptureTest {
     static func main() async {
         var info = stat()
         guard CommandLine.arguments.dropFirst().elementsEqual(["--owned-panels"]), geteuid() != 0,
+              fstat(STDIN_FILENO, &info) == 0, info.st_mode & S_IFMT == S_IFIFO,
+              fcntl(STDIN_FILENO, F_GETFL) & O_ACCMODE == O_RDONLY,
               fstat(STDOUT_FILENO, &info) == 0, info.st_mode & S_IFMT == S_IFIFO else { exit(2) }
         guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
               session[kCGSessionOnConsoleKey] as? Bool == true,
