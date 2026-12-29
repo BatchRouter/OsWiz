@@ -57,7 +57,7 @@ def extract(log):
 
 
 @contextmanager
-def display(reader, root):
+def display(reader, root, chroma):
     if reader is None:
         yield []
         return
@@ -68,7 +68,7 @@ def display(reader, root):
     with subprocess.Popen([str(reader), "--sample", str(fifo)], stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, text=True) as proc:
         try:
-            yield ["--intf=dummy", "--vout=yuv", "--yuv-chroma=RV32", "--yuv-file=" + str(fifo)]
+            yield ["--intf=dummy", "--vout=yuv", "--yuv-chroma=" + chroma, "--yuv-file=" + str(fifo)]
             data, _ = proc.communicate(timeout=10)
             if proc.returncode or not data.startswith("OSWIZ_APPKIT_VIDEO "):
                 raise RuntimeError("The AppKit process did not confirm any video")
@@ -78,7 +78,7 @@ def display(reader, root):
             print("OSWIZ_APPKIT_VIDEO", json.dumps(counters, sort_keys=True), flush=True)
             if not (0 < counters["drawn"] <= counters["received"] == counters["valid_markers"]
                     and counters["drawn_positions"] > 1):
-                raise RuntimeError("Unverified or stationary RV32 frames")
+                raise RuntimeError("Unverified or stationary video frames")
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -149,9 +149,10 @@ def main():
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--mode", choices=["any", "none"], default="any")
     parser.add_argument("--appkit", type=Path)
+    parser.add_argument("--chroma", choices=["I420", "RV32"], default="RV32")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="owvlc-") as tmp, install_probe():
-        with display(args.appkit, Path(tmp).resolve()) as extra:
+        with display(args.appkit, Path(tmp).resolve(), args.chroma) as extra:
             report = run(args.vlc.resolve(strict=True), args.video.resolve(strict=True),
                          args.sha256, args.mode, Path(tmp), extra)
         if args.appkit and (report["vout_display"] != ["yuv"] or not report["eof"]):

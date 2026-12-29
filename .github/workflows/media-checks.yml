@@ -239,10 +239,10 @@ jobs:
           VLC_MODE: none
         run: |
           set -euo pipefail
-          xcrun swiftc -swift-version 5 -parse-as-library -O -framework AppKit -framework CoreGraphics \
+          xcrun swiftc -swift-version 5 -parse-as-library -O -framework AppKit -framework CoreGraphics -framework Accelerate \
             media/playback/Display.swift -o "$RUNNER_TEMP/reader"
           xcrun swift -e 'import Metal; print("OSWIZ_METAL_AVAILABLE", MTLCreateSystemDefaultDevice() != nil)'
-          bash media/playback/mac.sh --appkit "$RUNNER_TEMP/reader"
+          bash media/playback/mac.sh --appkit "$RUNNER_TEMP/reader" --chroma I420
 
   linux-player:
     if: inputs.profile == 'linux-player'

@@ -1,5 +1,6 @@
-// Test-only consumer for clip.py through VLC's RV32 raw video output.
+// Test-only consumer for clip.py through VLC's RV32 or I420 video output.
 // No capture, input forwarding, frame files, or control of other windows.
+import Accelerate
 import AppKit
 import CoreGraphics
 import Darwin
@@ -57,22 +58,68 @@ private func line(_ fd: Int32) -> String? {
     fail("header too long")
 }
 
-private func readFrame(_ fd: Int32) -> Data? {
+// The VLC header doesn't carry a color matrix. Use BT.709 video range for
+// this HD fixture and emit the same little-endian BGRX bytes as RV32.
+private final class PlanarConverter {
+    private var info = vImage_YpCbCrToARGB()
+    private let bgra: [UInt8] = [3, 2, 1, 0]
+    private var planes = Data(count: width * height * 3 / 2)
+
+    init() {
+        var range = vImage_YpCbCrPixelRange(Yp_bias: 16, CbCr_bias: 128,
+                                            YpRangeMax: 235, CbCrRangeMax: 240,
+                                            YpMax: 235, YpMin: 16, CbCrMax: 240, CbCrMin: 16)
+        let status = vImageConvert_YpCbCrToARGB_GenerateConversion(
+            kvImage_YpCbCrToARGBMatrix_ITU_R_709_2, &range, &info,
+            kvImage420Yp8_Cb8_Cr8, kvImageARGB8888, vImage_Flags(kvImageNoFlags))
+        guard status == kvImageNoError else { fail("cannot configure I420 conversion") }
+    }
+
+    func read(_ fd: Int32) -> Data {
+        // The input stays on the reader queue. Only the converted frame is
+        // published, so the tightly packed planes can be reused immediately.
+        readPayload(fd, into: &planes)
+        var packed = Data(count: frameBytes)
+        let status = planes.withUnsafeMutableBytes { (source: UnsafeMutableRawBufferPointer) in
+            packed.withUnsafeMutableBytes { (output: UnsafeMutableRawBufferPointer) in
+                func plane(_ offset: Int, _ divisor: Int) -> vImage_Buffer {
+                    vImage_Buffer(data: source.baseAddress!.advanced(by: offset),
+                                  height: vImagePixelCount(height / divisor),
+                                  width: vImagePixelCount(width / divisor), rowBytes: width / divisor)
+                }
+                let area = width * height
+                var y = plane(0, 1), cb = plane(area, 2), cr = plane(area + area / 4, 2)
+                var dest = vImage_Buffer(data: output.baseAddress!, height: vImagePixelCount(height),
+                                         width: vImagePixelCount(width), rowBytes: strideBytes)
+                return vImageConvert_420Yp8_Cb8_Cr8ToARGB8888(
+                    &y, &cb, &cr, &dest, &info, bgra, 255, vImage_Flags(kvImageNoFlags))
+            }
+        }
+        guard status == kvImageNoError else { fail("I420 conversion failed") }
+        return packed
+    }
+}
+
+private func readFrame(_ fd: Int32, converter: PlanarConverter?) -> Data? {
     guard let prefix = line(fd) else { return nil }
     guard prefix == "FRAME" else { fail("missing frame marker") }
+    if let converter { return converter.read(fd) }
     var bytes = Data(count: frameBytes)
-    let complete = bytes.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) -> Bool in
+    readPayload(fd, into: &bytes)
+    return bytes
+}
+
+private func readPayload(_ fd: Int32, into bytes: inout Data) {
+    bytes.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
         var offset = 0
-        while offset < frameBytes {
-            let n = Darwin.read(fd, buffer.baseAddress!.advanced(by: offset), frameBytes - offset)
+        while offset < buffer.count {
+            let n = Darwin.read(fd, buffer.baseAddress!.advanced(by: offset), buffer.count - offset)
             if n < 0 && errno == EINTR { continue }
             if n < 0 { fail("FIFO read failed") }
-            if n == 0 { fail("truncated RV32 frame") }
+            if n == 0 { fail("truncated video frame") }
             offset += n
         }
-        return true
     }
-    return complete ? bytes : nil
 }
 
 // Inspect B, G and R, ignoring the unused fourth byte. Check the entire
@@ -222,11 +269,12 @@ private final class DisplaySample: NSObject, NSApplicationDelegate {
         DispatchQueue.global(qos: .userInitiated).async {
             let fd = openSample(path)
             guard let header = line(fd),
-                  header.range(of: #"^RV32 W1920 H1080 F[0-9]+:[0-9]+ Ip A[0-9]+:[0-9]+$"#,
-                               options: .regularExpression) != nil else { fail("unexpected RV32 header") }
+                  header.range(of: #"^(RV32|I420) W1920 H1080 F[0-9]+:[0-9]+ Ip A[0-9]+:[0-9]+$"#,
+                               options: .regularExpression) != nil else { fail("unexpected video header") }
             FileHandle.standardError.write(Data("OSWIZ_VLC_STREAM \(header)\n".utf8))
+            let converter = header.hasPrefix("I420 ") ? PlanarConverter() : nil
             var samples = Samples()
-            while let bytes = readFrame(fd) {
+            while let bytes = readFrame(fd, converter: converter) {
                 if mailbox.offer(samples.record(bytes)) {
                     DispatchQueue.main.async {
                         if let frame = mailbox.take() { view.present(frame) }
