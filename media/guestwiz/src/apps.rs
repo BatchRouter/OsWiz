@@ -3,7 +3,7 @@ use super::{Kind, Machine, invalid, packet, stage};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{PermissionsExt, chown};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, SyncSender};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
@@ -22,10 +22,39 @@ fn request(panel: &mut (impl Read + Write)) -> io::Result<()> {
 
 enum Notice {
     Linked,
-    Waiting(Instant),
-    Replied,
-    Opened,
+    Waiting(Instant, &'static str),
+    Phase(&'static str),
+    Replied(Option<Launch>),
     Failed,
+}
+
+// Never send the window's title to the status panel. Only use the
+// allowlisted app number from the validated launch request.
+struct Launch {
+    alias: u16,
+    opened: bool,
+}
+
+impl Launch {
+    fn report(self, panel: &mut impl Write, first: &mut bool) -> io::Result<()> {
+        if self.opened && *first {
+            packet(panel, b'W', &[])?;
+            *first = false;
+            return Ok(());
+        }
+        let name = match self.alias {
+            1 => "Notepad",
+            2 => "Character Map",
+            3 => "About Windows",
+            _ => return invalid("unknown Windows app"),
+        };
+        let message = if self.opened {
+            format!("{name} opened in ShellWiz.")
+        } else {
+            format!("Windows couldn't open {name}. Wait a few seconds and try again.")
+        };
+        stage(panel, 4, &message)
+    }
 }
 
 // Each transport request has one reply. A quiet desktop with no outstanding
@@ -34,6 +63,8 @@ enum Notice {
 struct ResponseWatch {
     pending: Option<Instant>,
     warned: bool,
+    operation: &'static str,
+    phase: &'static str,
 }
 
 impl ResponseWatch {
@@ -76,9 +107,12 @@ fn send_body(
     header: &[u8],
     w: u16,
     h: u16,
+    tx: &SyncSender<Notice>,
 ) -> io::Result<()> {
+    let _ = tx.send(Notice::Phase("pixels"));
     let mut pixels = vec![0; 4 * w as usize * h as usize];
     windows.read_exact(&mut pixels)?;
+    let _ = tx.send(Notice::Phase("desktop"));
     linux.write_all(header)?;
     linux.write_all(&pixels)
 }
@@ -91,7 +125,11 @@ struct Window {
     readonly: bool,
 }
 
-fn exchange(mut windows: UnixStream, mut linux: UnixStream, tx: &Sender<Notice>) -> io::Result<()> {
+fn exchange(
+    mut windows: UnixStream,
+    mut linux: UnixStream,
+    tx: &SyncSender<Notice>,
+) -> io::Result<()> {
     let mut header = [0; 12];
     windows.read_exact(&mut header)?;
     let (resize, about) = match &header {
@@ -126,8 +164,17 @@ fn exchange(mut windows: UnixStream, mut linux: UnixStream, tx: &Sender<Notice>)
         if !valid {
             return invalid("unexpected Windows app request");
         }
-        let _ = tx.send(Notice::Waiting(Instant::now()));
+        // Keep only the class of operation and current I/O phase. Never
+        // include input, coordinates or titles in stall diagnostics.
+        let operation = match op {
+            1 | 2 => "input",
+            3 => "close",
+            4 => "launch",
+            _ => "resize",
+        };
+        let _ = tx.send(Notice::Waiting(Instant::now(), operation));
         windows.write_all(&event)?;
+        let _ = tx.send(Notice::Phase("header"));
         windows.read_exact(&mut header)?;
         let [reply, w, h, flags] = words(&header[4..]);
         if &header[..4] != b"WZA1" || reply != id {
@@ -140,6 +187,7 @@ fn exchange(mut windows: UnixStream, mut linux: UnixStream, tx: &Sender<Notice>)
                     && (!resize || a != 1 || (w, h) == (320, 176)) =>
             {
                 let mut label = [0; 48];
+                let _ = tx.send(Notice::Phase("title"));
                 windows.read_exact(&mut label)?;
                 let n = label.iter().position(|c| *c == 0).unwrap_or(label.len());
                 if n == 0
@@ -148,28 +196,36 @@ fn exchange(mut windows: UnixStream, mut linux: UnixStream, tx: &Sender<Notice>)
                 {
                     return invalid("bad app title");
                 }
+                let _ = tx.send(Notice::Phase("desktop"));
                 linux.write_all(&header)?;
-                send_body(&mut windows, &mut linux, &label, w, h)?;
+                send_body(&mut windows, &mut linux, &label, w, h, tx)?;
                 *slot = Window {
                     width: w,
                     height: h,
                     resize: resize && a == 1,
                     readonly: a == 3,
                 };
-                let _ = tx.send(Notice::Opened);
             }
-            (4, 0x404) if (w, h) == (0, 0) => linux.write_all(&header)?,
+            (4, 0x404) if (w, h) == (0, 0) => {
+                let _ = tx.send(Notice::Phase("desktop"));
+                linux.write_all(&header)?;
+            }
             (3, 0x304) if (w, h) == (0, 0) => {
                 *slot = Window::default();
+                let _ = tx.send(Notice::Phase("desktop"));
                 linux.write_all(&header)?;
             }
             (5, 0x504) if (w, h) == (a, b) => {
-                send_body(&mut windows, &mut linux, &header, w, h)?;
+                send_body(&mut windows, &mut linux, &header, w, h, tx)?;
                 (slot.width, slot.height) = (w, h);
             }
-            (5, 0x604) if (w, h) == (slot.width, slot.height) => linux.write_all(&header)?,
+            (5, 0x604) if (w, h) == (slot.width, slot.height) => {
+                let _ = tx.send(Notice::Phase("desktop"));
+                linux.write_all(&header)?;
+            }
             (1 | 2, 0x204) if (w, h) == (slot.width, slot.height) => {
                 let mut rect = [0; 8];
+                let _ = tx.send(Notice::Phase("rectangle"));
                 windows.read_exact(&mut rect)?;
                 let [x, y, r, s] = words(&rect);
                 if rect != [0; 8]
@@ -180,12 +236,16 @@ fn exchange(mut windows: UnixStream, mut linux: UnixStream, tx: &Sender<Notice>)
                 {
                     return invalid("invalid Windows update");
                 }
+                let _ = tx.send(Notice::Phase("desktop"));
                 linux.write_all(&header)?;
-                send_body(&mut windows, &mut linux, &rect, r, s)?;
+                send_body(&mut windows, &mut linux, &rect, r, s, tx)?;
             }
             _ => return invalid("unexpected window frame"),
         }
-        let _ = tx.send(Notice::Replied);
+        let _ = tx.send(Notice::Replied((op == 4).then_some(Launch {
+            alias: a,
+            opened: flags == 0x104,
+        })));
     }
 }
 
@@ -240,7 +300,8 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::R
             "Booting Windows with software CPU emulation inside Linux"
         },
     )?;
-    let (tx, rx) = mpsc::channel();
+    // Bound the diagnostic queue, including during rapid key repeat.
+    let (tx, rx) = mpsc::sync_channel(256);
     thread::spawn(move || {
         if let Err(e) = exchange(windows, linux, &tx) {
             println!("OW_LINUX_APP_LINK_ENDED {e}");
@@ -261,15 +322,29 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::R
     while vm.app_running(linked || stopping)? {
         for notice in rx.try_iter() {
             match notice {
-                Notice::Waiting(start) => watch_reply.pending = Some(start),
-                Notice::Replied => watch_reply.pending = None,
+                Notice::Waiting(start, operation) => {
+                    watch_reply.pending = Some(start);
+                    watch_reply.operation = operation;
+                    watch_reply.phase = "send";
+                }
+                Notice::Phase(phase) => watch_reply.phase = phase,
+                Notice::Replied(result) => {
+                    watch_reply.pending = None;
+                    if !stopping {
+                        // Clear a stall before reporting the outcome, so a late
+                        // failure cannot be hidden behind "responding again".
+                        if watch_reply.update(Instant::now()) == Some(false) {
+                            println!("OW_LINUX_APP_WAIT false");
+                            app_wait(panel, false)?;
+                        }
+                        if let Some(launch) = result {
+                            launch.report(panel, &mut first)?;
+                        }
+                    }
+                }
                 Notice::Linked => {
                     linked = true;
                     stage(panel, 4, "Windows is ready in ShellWiz")?;
-                }
-                Notice::Opened if first => {
-                    packet(panel, b'W', &[])?;
-                    first = false;
                 }
                 Notice::Failed if !stopping => return invalid("Windows app stream stopped"),
                 _ => {}
@@ -281,6 +356,14 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::R
         {
             println!("OW_LINUX_APP_WAIT {waiting}");
             app_wait(panel, waiting)?;
+            if waiting {
+                println!(
+                    "OW_LINUX_APP_STALL op={} phase={}",
+                    watch_reply.operation, watch_reply.phase
+                );
+                // Drain pending port/reset events once, without polling an idle guest.
+                vm.check_execution()?;
+            }
         }
         if !linked && !stopping && Instant::now() >= link_deadline {
             println!("OW_LINUX_APP_LINK_TIMEOUT");
@@ -369,6 +452,93 @@ mod tests {
     const GREETING: &[u8; 12] = b"WZL3\0\0\x07\0\x01\0\0\0";
 
     #[test]
+    fn a_rejected_launch_keeps_the_slot_and_first_minimize_available() {
+        let (mut win, provider) = UnixStream::pair().unwrap();
+        let (mut desk, viewer) = UnixStream::pair().unwrap();
+        for socket in [&win, &desk] {
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+        }
+        let (tx, rx) = mpsc::sync_channel(256);
+        let worker = thread::spawn(move || exchange(provider, viewer, &tx));
+        win.write_all(GREETING).unwrap();
+        desk.read_exact(&mut [0; 12]).unwrap();
+        let open = [1, 0, 4, 0, 2, 0, 0, 0];
+        roundtrip(&mut win, &mut desk, open, b"WZA1\x01\0\0\0\0\0\x04\x04");
+        let mut frame = b"WZA1\x01\0\x01\0\x01\0\x04\x01Private".to_vec();
+        frame.resize(12 + 48 + 4, 0);
+        roundtrip(&mut win, &mut desk, open, &frame);
+        frame[4] = 2;
+        roundtrip(&mut win, &mut desk, [2, 0, 4, 0, 2, 0, 0, 0], &frame);
+        desk.shutdown(std::net::Shutdown::Write).unwrap();
+        assert_eq!(
+            worker.join().unwrap().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        let mut first = true;
+        let mut messages = Vec::new();
+        for notice in rx {
+            if let Notice::Replied(Some(result)) = notice {
+                let mut packet = Vec::new();
+                result.report(&mut packet, &mut first).unwrap();
+                messages.push(packet);
+            }
+        }
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1], b"W\0\0\0\0");
+        for (i, expected) in [
+            (0, "couldn't open Character Map"),
+            (2, "Character Map opened"),
+        ] {
+            assert_eq!(messages[i][0], b'S');
+            let event: serde_json::Value = serde_json::from_slice(&messages[i][5..]).unwrap();
+            assert_eq!(event["step"], 4);
+            assert!(event["message"].as_str().unwrap().contains(expected));
+            assert!(!event.to_string().contains("Private"));
+        }
+    }
+
+    #[test]
+    fn pending_phases_track_only_complete_replies_without_input_data() {
+        let (mut win, provider) = UnixStream::pair().unwrap();
+        let (mut desk, viewer) = UnixStream::pair().unwrap();
+        let (tx, rx) = mpsc::sync_channel(256);
+        let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let worker = thread::spawn(move || exchange(provider, viewer, &tx));
+        win.write_all(GREETING).unwrap();
+        assert!(matches!(next(), Notice::Linked));
+        desk.write_all(&[1, 0, 4, 0, 2, 0, 0, 0]).unwrap();
+        assert!(matches!(next(), Notice::Waiting(_, "launch")));
+        assert!(matches!(next(), Notice::Phase("header")));
+        win.write_all(b"WZA1\x01\0\x01\0\x01\0\x04\x01").unwrap();
+        assert!(matches!(next(), Notice::Phase("title")));
+        win.write_all(&[b'A'; 48]).unwrap();
+        assert!(matches!(next(), Notice::Phase("desktop")));
+        assert!(matches!(next(), Notice::Phase("pixels")));
+        win.write_all(&[0; 4]).unwrap();
+        assert!(matches!(next(), Notice::Phase("desktop")));
+        assert!(matches!(
+            next(),
+            Notice::Replied(Some(Launch {
+                alias: 2,
+                opened: true
+            }))
+        ));
+        desk.write_all(&[1, 0, 1, 0, 65, 0, 0, 0]).unwrap();
+        assert!(matches!(next(), Notice::Waiting(_, "input")));
+        assert!(matches!(next(), Notice::Phase("header")));
+        win.write_all(b"WZA1\x01\0\x01\0\x01\0\x04\x02").unwrap();
+        assert!(matches!(next(), Notice::Phase("rectangle")));
+        win.shutdown(std::net::Shutdown::Write).unwrap();
+        assert_eq!(
+            worker.join().unwrap().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
     fn only_a_resume_request_opens_the_prepared_session() {
         for line in [
             RESUME,
@@ -394,7 +564,7 @@ mod tests {
             s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
             s.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
         }
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(256);
         let worker = thread::spawn(move || exchange(provider, viewer, &tx));
         win.write_all(GREETING).unwrap();
         let mut hello = [0; 12];

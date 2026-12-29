@@ -58,11 +58,28 @@ emulated Penryn CPUs and 2 GiB of RAM. These tests captured the inner
    serial log and recovery DVD read counter remained unchanged through
    the last capture. No Recovery controls appeared.
 
-This rules out a wrong active QEMU mouse as the sole explanation for
-that second run. It does not show that Darwin received HID events.
-For a further input diagnostic, first verify USB controller and HID
-device attachment inside the guest, independently of the QEMU device
-list. Keep the console read-only until input and a usable UI are verified.
+3. A 624-second run used an ICH9 UHCI controller and USB 1 keyboard and
+   tablet. Darwin registered the UHCI driver, QEMU USB tablet and HID
+   event driver. A local trace of just the emulated tablet showed both
+   synthetic movement reports. The first target produced no visible
+   movement. Five seconds after the second request, the spinning cursor
+   was at (960, 533). Successive captures changed only in a 22 × 20 pixel
+   area around that target. The last serial message remained
+   `Waiting for DSMOS...`. The recovery DVD read counter did not advance
+   during the input test. No buttons, menus or installer appeared.
+
+The third test confirms limited pointer movement in a standalone,
+diskless VM. It does not establish keyboard input or a functioning
+Recovery UI. GuestWiz now uses the same emulated devices for the Sierra
+profiles. The ShellWiz console stays read-only. It does not forward
+host USB devices or capture tablet traffic. To reproduce the hardware
+configuration with QEMU, add these arguments to the Sierra guest only.
+
+```text
+-device ich9-usb-uhci1,id=uhci,addr=1d.0
+-device usb-kbd,bus=uhci.0,usb_version=1
+-device usb-tablet,bus=uhci.0,usb_version=1
+```
 
 The [XNU trace flags](https://github.com/apple-oss-distributions/xnu/blob/xnu-3789.70.16/iokit/IOKit/IOKitDebug.h)
 and [IOService attachment logging](https://github.com/apple-oss-distributions/xnu/blob/xnu-3789.70.16/iokit/Kernel/IOService.cpp)

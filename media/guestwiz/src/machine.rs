@@ -217,7 +217,7 @@ impl Kind {
                     "-chardev",
                     "socket,id=wzf,path=/run/guestwiz-provider.sock",
                     "-device",
-                    "virtserialport,bus=wzfbus.0,chardev=wzf,name=org.oswiz.windows.0",
+                    "virtserialport,id=wizapps,bus=wzfbus.0,chardev=wzf,name=org.oswiz.windows.0",
                     "-device",
                     "usb-tablet",
                     "-drive",
@@ -234,6 +234,22 @@ impl Kind {
             // Keep QMP alive until the supervisor can distinguish shutdown
             // from a lost control connection. No guest may reboot the preview.
             args.push("-no-shutdown".into());
+        }
+        if matches!(self, Self::Sierra | Self::SierraConsole) {
+            // Sierra enumerated these emulated HID devices on ICH9 UHCI.
+            // No host USB hardware or desktop input is forwarded.
+            args.extend(
+                [
+                    "-device",
+                    "ich9-usb-uhci1,id=uhci,addr=1d.0",
+                    "-device",
+                    "usb-kbd,bus=uhci.0,usb_version=1",
+                    "-device",
+                    "usb-tablet,bus=uhci.0,usb_version=1",
+                ]
+                .into_iter()
+                .map(String::from),
+            );
         }
         for (i, (dev, _)) in self.devices(boot_disc).iter().enumerate() {
             let raw = json!({"driver":"raw","node-name":dev,"read-only":true,
@@ -310,6 +326,15 @@ pub struct Machine {
     kind: Kind,
     last: Vec<u8>,
     kvm: bool,
+}
+
+// Only report the state of the guest end of the app channel. A connected
+// QEMU socket by itself does not mean the Windows provider still owns it.
+fn app_port_event(reply: &Value) -> Option<bool> {
+    if reply["event"] == "VSERPORT_CHANGE" && reply["data"]["id"] == "wizapps" {
+        return reply["data"]["open"].as_bool();
+    }
+    None
 }
 
 // QEMU may keep its process, monitor and last video frame alive after
@@ -515,6 +540,13 @@ impl Machine {
             if let Some(value) = reply.get("return") {
                 return Ok(value.clone());
             }
+            if matches!(self.kind, Kind::Apps | Kind::FreshApps) {
+                if let Some(open) = app_port_event(&reply) {
+                    println!("OW_LINUX_APP_PORT open={open}");
+                } else if reply["event"] == "RESET" {
+                    println!("OW_LINUX_APP_RESET");
+                }
+            }
             if reply["event"] == "SHUTDOWN"
                 && matches!(self.kind, Kind::Windows | Kind::Sierra | Kind::Deploy)
             {
@@ -668,6 +700,21 @@ impl Drop for Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_named_guest_app_port_reports_transitions() {
+        for open in [true, false] {
+            let event = json!({"event":"VSERPORT_CHANGE","data":{"id":"wizapps","open":open}});
+            assert_eq!(app_port_event(&event), Some(open));
+        }
+        for event in [
+            json!({"event":"VSERPORT_CHANGE","data":{"id":"other","open":false}}),
+            json!({"event":"VSERPORT_CHANGE","data":{"id":"wizapps","open":1}}),
+            json!({"event":"SHUTDOWN","data":{"id":"wizapps","open":false}}),
+            json!({}),
+        ] {
+            assert_eq!(app_port_event(&event), None);
+        }
+    }
     #[test]
     fn a_responsive_monitor_does_not_prove_the_cpus_are_running() {
         let fault = json!({"status":"internal-error","running":false});
@@ -885,6 +932,33 @@ mod tests {
                 .any(|a| a.contains("/dev/vdc") || a.contains("hostfwd"))
         );
         assert_ne!(Kind::Apps.uid(), Kind::Sierra.uid());
+    }
+
+    #[test]
+    fn legacy_virtual_usb_is_isolated_to_sierra() {
+        for kind in [
+            Kind::Sierra,
+            Kind::SierraConsole,
+            Kind::Windows,
+            Kind::Deploy,
+            Kind::Apps,
+            Kind::FreshApps,
+        ] {
+            let args = kind.args(true, true);
+            let legacy = matches!(kind, Kind::Sierra | Kind::SierraConsole);
+            for name in [
+                "ich9-usb-uhci1,id=uhci,addr=1d.0",
+                "usb-kbd,bus=uhci.0,usb_version=1",
+                "usb-tablet,bus=uhci.0,usb_version=1",
+            ] {
+                assert_eq!(args.windows(2).any(|p| p == ["-device", name]), legacy);
+            }
+            assert!(
+                !args
+                    .iter()
+                    .any(|a| a.contains("usb-host") || a.contains("pcap="))
+            );
+        }
     }
 
     #[test]

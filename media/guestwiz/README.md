@@ -92,6 +92,12 @@ released the RAM disk. This test does not identify the cause of the
 stall. Leave fresh deployment experimental. The prepared-disk preview
 accepted keyboard input alongside FileWiz and Sierra recovery.
 
+A repeat run at 15872 MiB started with 20808 MiB available on the host.
+The host fell below the lab's 2000 MiB reserve after 509 seconds, while
+WinPE was applying the image at step 3. The harness ended only the test
+VM. No first sign-in was reached in that run. The available memory at
+launch is not a guarantee of headroom throughout deployment.
+
 During deployment and the first Windows startup on that RAM disk, GuestWiz polls
 [`query-status`](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html#command-QMP-query-status)
 every three seconds while the control channel responds. A stopped CPU
@@ -297,6 +303,32 @@ when the screen stays dark. Close the log to return to the app list.
 Video and disk updates stop when the app channel connects. **Shut down
 Windows** sends an ACPI request. If the guest cannot finish shutting
 down, **Discard Windows session** ends only the temporary Windows VM.
+
+If Windows rejects an app launch, the panel names the app and offers
+another attempt. The first successful window minimizes the panel.
+Later launches update the status line and leave the panel available.
+In a 1920 × 1080 run with a prepared Tiny11 disk and Sierra console,
+Character Map failed when queued during boot. The same session accepted
+text in Notepad and a second attempt opened Character Map. A mouse click
+selected a character, both windows closed and Windows shut down cleanly.
+This result does not establish a reliable launch at first sign-in.
+
+After 20 seconds without a complete response to a pending request, the
+panel warns once. Check the following guest log entries together.
+
+| Log entry | What it shows |
+| --- | --- |
+| `OW_LINUX_APP_STALL op=… phase=…` | Operation and last I/O step, without typed text, coordinates or titles |
+| `OW_LINUX_APP_PORT open=…` | A QEMU event for the guest end of the app channel |
+| `OW_LINUX_APP_RESET` | A reset reported by the Windows VM |
+| `OW_LINUX_APP_WAIT false` | A complete response arrived after a stall |
+
+`send` means the request write is in progress. `header`, `title`,
+`rectangle` and `pixels` mean the bridge is reading that part of the
+reply. `desktop` means it is forwarding data to the local viewer.
+An event can remain queued until the next monitor command. The manager
+checks CPU execution once on a stall. A port event alone cannot establish
+which process owns the port or whether a specific request reached the app.
 
 Check for `OW_LINUX_APP_LINKED` followed by a window frame. A running
 KVM process alone does not establish that Windows reached the desktop.
