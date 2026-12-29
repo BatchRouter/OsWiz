@@ -602,7 +602,7 @@ impl Setup {
                 "Previewing OsWiz"
             },
             if self.intel_preview {
-                "Both discs are read-only. You can watch them boot without installing either system."
+                "Both discs are read-only. Watch each screen to check whether the installer starts."
             } else if locked && !self.resume {
                 "Setup is automatic. Windows controls will appear when the new disk boots."
             } else {
@@ -646,6 +646,8 @@ impl Setup {
                                 };
                                 let tag = if stopped {
                                     "Stopped"
+                                } else if active && self.intel_preview {
+                                    "Video connected"
                                 } else if active {
                                     "Live"
                                 } else if (win || self.intel_preview) && self.runner.is_none() {
@@ -766,7 +768,11 @@ impl Setup {
                 f32::from(current - 1) / f32::from(total),
             ),
             None => (
-                "Boot progress",
+                if self.intel_preview {
+                    "Preview connections"
+                } else {
+                    "Boot progress"
+                },
                 format!("{} of 4 checks", self.number),
                 self.number as f32 / 4.,
             ),

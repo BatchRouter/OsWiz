@@ -17,11 +17,13 @@ Both later register snapshots show CPL 0, 64-bit code, zero CS base, active pagi
 
 The [session](../../media/desktop/session) checks Linux `6.8.0-163-generic` before announcing KVM readiness. [Module staging](../../media/guestwiz/stage-kvm.sh) pins Ubuntu `6.8.0-163.163` by digest and [runtime staging](../../media/guestwiz/stage.sh) checks inner QEMU 8.2.2. The decoding below uses upstream Linux 6.8 and QEMU 8.2.2. The exact Ubuntu patch set could not be independently retrieved. The six observed words match the upstream layout. Recheck that layout when changing kernels because the trailing debug words are outside the stable ABI. [Linux KVM userspace definitions](https://github.com/torvalds/linux/blob/v6.8/include/uapi/linux/kvm.h#L342-L370)
 
-## Working mixed-acceleration control
+## Mixed acceleration reached Setup and later crashed
 
 The four-CPU Windows guest reached **Windows 11 Setup, Select language settings** with KVM enabled. The two-CPU companion ran the OsWiz synthetic EFI test on TCG with its `max` CPU model. Both displays were visible at the same time in one 1920 × 1080 local window. The first captured Setup screen was about 108 seconds after launch, including the optical verification. Both inputs were read-only and there was no installation target.
 
-The [current GuestWiz policy](../../media/guestwiz/src/machine.rs) reserves KVM for Windows. The prior dual-KVM experiment and this control differ in companion acceleration, CPU model and timing. This is a practical way to unblock the diskless installer test. It does not identify a root cause or demonstrate macOS, GPU acceleration or a Windows desktop.
+At 136 seconds, Windows showed a blue stop screen. The EFI test was still visible. The reduced preview did not preserve a legible stop code. Both QEMU processes shut down cleanly on request. The display connection stayed up during the crash, so the connection status cannot establish guest health.
+
+The [current GuestWiz policy](../../media/guestwiz/src/machine.rs) reserves KVM for Windows. The prior dual-KVM experiment and this control differ in companion acceleration, CPU model and timing. Reaching Setup is progress past the early fault. It does not establish stability or demonstrate macOS, GPU acceleration or a Windows desktop.
 
 ## Decode the six words
 

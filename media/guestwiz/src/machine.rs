@@ -96,7 +96,7 @@ impl Kind {
         }
     }
 
-    fn args(self, ready: bool, boot_disc: bool, local_recovery: bool) -> Vec<String> {
+    fn args(self, ready: bool, boot_disc: bool, paired_windows: bool) -> Vec<String> {
         let kvm = self.use_kvm(ready);
         let cpu = match self {
             Self::Sierra | Self::SierraConsole => "Penryn",
@@ -131,7 +131,10 @@ impl Kind {
             "-cpu",
             if kvm { "host" } else { cpu },
             "-smp",
-            if kvm && (self == Self::Deploy || (self == Self::Apps && local_recovery)) {
+            if kvm
+                && (self == Self::Deploy
+                    || (paired_windows && matches!(self, Self::Apps | Self::Windows)))
+            {
                 "1"
             } else if kvm && self == Self::Windows {
                 "4"
@@ -507,11 +510,15 @@ impl Machine {
         control.set_read_timeout(Some(Duration::from_secs(timeout)))?;
         control.set_write_timeout(Some(Duration::from_secs(2)))?;
         let local_recovery = kind == Kind::Apps && Path::new(super::SIERRA_START).exists();
+        let efi_preview = kind == Kind::Windows && views.is_some_and(|v| v.generic_efi);
         if local_recovery && kvm {
             println!("OW_LINUX_APP_PAIRED_CPUS 1");
         }
+        if efi_preview && kvm {
+            println!("OW_LINUX_WINDOWS_PAIRED_CPUS 1");
+        }
         let child = Command::new("/opt/guestwiz/loader")
-            .args(kind.args(kvm, views.is_some(), local_recovery))
+            .args(kind.args(kvm, views.is_some(), local_recovery || efi_preview))
             .current_dir(dir)
             .env_clear()
             .env("QEMU_MODULE_DIR", "/opt/guestwiz/lib")
@@ -795,10 +802,10 @@ mod tests {
             let mut accelerated = kind.args(true, false, false);
             assert_eq!(kind.args(false, false, true), soft);
             let mut paired = kind.args(true, false, true);
-            if kind == Kind::Apps {
+            if matches!(kind, Kind::Apps | Kind::Windows) {
                 let i = paired.iter().position(|v| v == "-smp").unwrap() + 1;
                 assert_eq!(paired[i], "1");
-                paired[i] = "2".into();
+                paired[i] = if kind == Kind::Windows { "4" } else { "2" }.into();
             }
             assert_eq!(paired, accelerated);
             if matches!(kind, Kind::Sierra | Kind::SierraConsole) {
