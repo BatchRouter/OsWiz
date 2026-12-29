@@ -43,8 +43,11 @@ class FreshTests(unittest.TestCase):
                        files={name: {} for name in ("windows/setup.iso", "macos/intel.iso",
                                                     "boot/kernel.bin", "boot/guest.bin", "boot/grub/grub.cfg")})
         profile = dict(profile="tiny11", index=1, locale="en-US", slim=False)
-        cd.windows.return_value = (None, None, profile)
-        fresh.verify_source(cd, args)
+        region = object()
+        cd.windows.return_value = (region, None, profile)
+        with patch.object(fresh.optical, "inventory") as inspect:
+            fresh.verify_source(cd, args)
+            inspect.assert_called_once_with(cd.stream, region, require_bios=True)
         cd.windows.assert_called_once_with(args.dvd_sha256)
         for settings, changes in [(b"extra", {}), (None, {"profile": "other"}), (None, {"index": 2})]:
             cd.windows.return_value = (None, settings, dict(profile, **changes))

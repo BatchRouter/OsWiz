@@ -143,7 +143,7 @@ def check_pe(loader):
         raise ValueError("No file-backed executable EFI entry point")
 
 
-def inventory(stream, region):
+def inventory(stream, region, *, require_bios=False):
     """Read only the descriptors, boot catalog and bounded FAT image."""
     if region.start < 0 or region.start % SECTOR or region.length % SECTOR:
         raise ValueError("Invalid DVD extent")
@@ -166,7 +166,8 @@ def inventory(stream, region):
     catalog = u32(boot, 71)
     if catalog <= 17:
         raise ValueError("Invalid catalog location")
-    lba, count = efi_entry(read(catalog))
+    records = read(catalog)
+    lba, count = efi_entry(records)
     if lba <= 17 or lba == catalog:
         raise ValueError("Invalid EFI boot image location")
     length = u16(read(lba, 512), 19) * 512
@@ -177,6 +178,18 @@ def inventory(stream, region):
         raise ValueError("EFI image exceeds catalog allocation")
     loader = fat_loader(read(lba, length))
     check_pe(loader)
+    if require_bios:
+        # Only the disposable installer boots the default PC BIOS entry.
+        # A DVD that boots under UEFI alone cannot start that profile.
+        entry = records[32:64]
+        start, size = u32(entry, 8) * SECTOR, u16(entry, 6) * 512
+        end = start + size
+        if (records[1] != 0 or entry[:2] != b"\x88\x00" or entry[5]
+                or not size or start < 18 * SECTOR or end > region.length
+                or start <= catalog * SECTOR < end
+                or (start < lba * SECTOR + length and end > lba * SECTOR)):
+            raise ValueError("RAM installation requires a separate bootable x86 BIOS entry on the Tiny11 DVD")
+        read(start // SECTOR, size)
     return {"catalog_lba": catalog, "efi_lba": lba, "fat_bytes": length,
             "path": r"\EFI\BOOT\BOOTX64.EFI", "machine": "AMD64", "bytes": len(loader),
             "crc32": f"{zlib.crc32(loader):08x}", "sha256": hashlib.sha256(loader).hexdigest()}

@@ -13,7 +13,9 @@ in VM**. After allocating a saved disk, the same build offers **Resume VM**.
 
 For a fresh, disposable installation choose [Install Tiny11 in RAM](../VM-LIBRARY.md#try-a-new-windows-installation-in-memory).
 The Windows apps panel shows the current installation step. **Session log**
-opens a live read-only view. **Open when ready** queues an app through setup
+opens a live read-only view. Resize or maximize the panel to enlarge the
+preview. The initial 1080p layout keeps the latest messages below it.
+**Open when ready** queues an app through setup
 and first boot. Cancelling an app request leaves installation running.
 **Cancel installation** discards the temporary disk. After setup the same
 button changes to **Shut down Windows**. No saved Windows disk is attached.

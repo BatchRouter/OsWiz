@@ -99,9 +99,9 @@ def app_views(state, tools, *, dvd=None):
 
 def fresh_views(cd, source, folder, tools):
     """Four small read-only inputs. GuestWiz creates the entire target inside Linux."""
-    if (cd.meta.get("fresh_media") != "tiny11-ram-v1" or cd.meta.get("guest_media") != "ahci-v1"
+    if (cd.meta.get("fresh_media") != "tiny11-ram-v2" or cd.meta.get("guest_media") != "ahci-v1"
             or source.meta.get("guest_media") != "ahci-v1"):
-        raise ValueError("RAM installation requires a compatible GuestWiz desktop and DVD")
+        raise ValueError("RAM installation requires a compatible SeaBIOS setup desktop and Tiny11 DVD")
     ticket, helper, usb = (folder / name for name in ("once.bin", "stage.iso", "diagnostic.img"))
     if ticket.stat().st_size != 4096 or usb.stat().st_size != 2880 * 512 or any(
             not 65536 <= p.stat().st_size <= 64 << 20 or p.stat().st_size % 2048 for p in (helper, tools)):

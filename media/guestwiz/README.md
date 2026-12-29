@@ -35,16 +35,32 @@ read-only. There is no host Windows VM, writable drive or shared folder.
 GuestWiz verifies the Tiny11 extent on the selected DVD and exposes
 only that extent through loop0. It exclusively creates a sparse 64 GiB
 file in a dedicated 11 GiB tmpfs. The guest sees its full logical size.
-If actual writes exceed the memory limit, setup can fail. The two-vCPU
+If allocated blocks exceed the memory limit, setup can fail. The single-vCPU
 KVM deployment guest uses 4 GiB, the Tiny11 and helper DVDs, the answer
 USB and one new disk. WinPE checks the marker again before partitioning.
 GuestWiz accepts only the eight ordered acknowledgements from the
 deployment port, normal QEMU exit and a GPT header. The app guest then
 boots with 4 GiB, the new disk and the tools CD. The installer, answer
-USB and deployment port are absent. Closing the window releases all RAM.
+USB and deployment port are absent. WinPE runs as UID 1103. Only after
+the helper finishes, the VM exits and the GPT check passes does the new
+disk change ownership to the app VM's UID 1101. Closing the window
+releases the RAM disk.
 
-The WinPE stage uses the KVM [Hyper-V clock and interrupt interfaces](https://www.qemu.org/docs/master/system/i386/hyperv.html).
-The app and installer preview CPU profiles are unchanged.
+Rebuild GuestWiz and add `--linux-setup-bios /path/to/bios-256k.bin`
+to the desktop build with `--app-overlay`, `--linux-display`,
+`--linux-guests`, `--linux-kvm` and `--linux-ata`. Supply the trusted
+SeaBIOS ROM from the local QEMU distribution. The builder checks its
+size and SHA-256 against `SETUP_BIOS_SHA256` in [direct.py](../direct.py)
+before it marks the new desktop as `tiny11-ram-v2`. Do not add a ROM
+or private guest media to this repository.
+
+Only WinPE uses SeaBIOS. WinPE starts from the default BIOS entry on
+the DVD and runs [BCDBoot](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/bcdboot-command-line-options-techref-di?view=windows-11)
+with `/s S: /f UEFI` after applying the image. The helper checks for
+the fallback loader and BCD. The installed Windows guest boots with
+OVMF and its own copy of the variable store. The diskless installer
+previews and prepared app VM keep their original firmware.
+
 For a diagnostic build, add `--features software-setup` to the GuestWiz
 test and release build commands. This uses QEMU TCG for WinPE only and
 extends the installation deadlines. Linux still requires KVM to start
@@ -52,11 +68,18 @@ the installed Windows apps. Check the two `accel=` markers separately.
 Do not treat a successful software setup as evidence of accelerated setup.
 
 On the WHPX test machine, the diskless control reached Windows Setup.
-One nested KVM deployment reported suberror 1 (instruction emulation
+One earlier UEFI KVM deployment reported suberror 1 (instruction emulation
 failure) and QEMU returned `internal-error` before the first disk write.
 Other runs timed out on a control request or remained in the running
 state with no write progress. The software setup test read the answer
 USB and helper disc without reaching the first checkpoint in ten minutes.
+With SeaBIOS, a four-vCPU test reached image application and wrote
+over 430 MiB before the deployment channel closed unexpectedly. A zero
+QEMU exit status alone is insufficient. Check for a shutdown reason
+in `OW_LINUX_DEPLOY_INTERRUPTED` if the progress stream closes early.
+A single-vCPU run reached the same checkpoint and wrote 2.59 GiB to
+the temporary disk before the lab's host RAM guard stopped the test.
+The byte counter includes repeated writes and cannot predict completion.
 Keep the RAM option off in regular kits until deployment and first boot
 have been verified. The prepared-disk preview remains available.
 
@@ -68,7 +91,9 @@ can leave a responsive monitor and a static frame. Check for
 installation. The panel reports the failure and ShellWiz remains usable.
 Once the helper sends READY, normal shutdown and disk verification take
 over. The separate deployment deadlines still cover running guests
-that never reach the next checkpoint.
+that never reach the next checkpoint. The app session reports
+`OW_LINUX_APP_LINK_TIMEOUT` if the Windows app service has not connected
+within 30 minutes after boot.
 
 The prepared-disk path retains its existing startup checks. In two
 nested tests with the additional three-second polling, Windows itself

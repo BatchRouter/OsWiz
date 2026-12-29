@@ -55,6 +55,24 @@ def example():
 
 
 class OpticalInventory(unittest.TestCase):
+    def test_only_ram_setup_requires_a_distinct_bios_image(self):
+        dvd = example()
+        region = Extent(SECTOR, len(dvd))
+
+        def verify(data):
+            return inventory(BytesIO(bytes(SECTOR) + data + bytes(SECTOR)), region, require_bios=True)
+
+        with self.assertRaisesRegex(ValueError, "BIOS"):
+            verify(dvd)
+        struct.pack_into("<B5xHI", dvd, CAT + 32, 0x88, 4, 18)
+        self.assertEqual(verify(dvd)["machine"], "AMD64")
+        for offset, value in [(32, 0), (33, 1), (38, 0), (38, 5), (40, 17), (40, 19),
+                              (40, 20), (40, 21), (40, 22)]:
+            bad = dvd.copy()
+            bad[CAT + offset] = value
+            with self.subTest(offset=offset, value=value), self.assertRaisesRegex(ValueError, "BIOS"):
+                verify(bad)
+
     def test_standalone_and_embedded(self):
         dvd = example()
         for start in (0, 4096):

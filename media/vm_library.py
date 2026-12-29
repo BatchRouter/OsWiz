@@ -397,7 +397,7 @@ def fresh_command(root, key):
     # This is only a capability hint. The launcher checks both full images
     # and requires identical KernelWiz and GRUB before starting anything.
     with Disc(Path(image)) as cd:
-        if cd.meta.get("fresh_media") != "tiny11-ram-v1":
+        if cd.meta.get("fresh_media") != "tiny11-ram-v2":
             args += ["--desktop-iso", str(advanced / "KernelWiz-Handoff.iso"),
                      "--desktop-sha256", kit_pin("HANDOFF")]
     return args

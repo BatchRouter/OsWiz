@@ -64,7 +64,8 @@ impl Scratch {
         disk.set_len(SIZE)?;
         disk.write_all(token)?;
         disk.sync_all()?;
-        fchown(&disk, Some(1101), Some(1101))?;
+        let uid = Kind::Deploy.uid();
+        fchown(&disk, Some(uid), Some(uid))?;
         Ok(Self(disk))
     }
 
@@ -75,7 +76,9 @@ impl Scratch {
         if self.0.metadata()?.len() != SIZE || &header != b"EFI PART" {
             return invalid("missing Windows GPT header");
         }
-        Ok(())
+        // Only this verified disk passes between the two security contexts.
+        let uid = Kind::FreshApps.uid();
+        fchown(&self.0, Some(uid), Some(uid))
     }
 }
 impl Drop for Scratch {
@@ -186,7 +189,8 @@ pub fn install(panel: &mut UnixStream, display: &mut Display) -> io::Result<Scra
     )?;
     let listener = UnixListener::bind(WIRE)?;
     fs::set_permissions(WIRE, fs::Permissions::from_mode(0o600))?;
-    chown(WIRE, Some(1101), Some(1101))?;
+    let uid = Kind::Deploy.uid();
+    chown(WIRE, Some(uid), Some(uid))?;
     let mut vm = Machine::start_with_media(Kind::Deploy, Some(&views))?;
     listener.set_nonblocking(true)?;
     let (mut wire, _) = listener.accept()?;
@@ -210,7 +214,7 @@ pub fn install(panel: &mut UnixStream, display: &mut Display) -> io::Result<Scra
         if !eof {
             match wire.read(&mut data) {
                 Ok(0) if steps.complete() => eof = true,
-                Ok(0) => return invalid("deployment channel ended early"),
+                Ok(0) => return Err(vm.deployment_interrupted()),
                 Ok(n) => {
                     for &byte in &data[..n] {
                         if let Some(label) = steps.push(byte)? {

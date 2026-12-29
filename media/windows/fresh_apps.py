@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import deploy_new
 import direct_desktop
 import installed_apps
+import optical
 import setup_host
 import whpx
 from refresh import layout
@@ -46,11 +47,12 @@ def memory():
 def verify_source(cd, args):
     whpx.verified_desktop(cd, args)
     layout(cd.meta, False)
-    _, answer, opts = cd.windows(args.dvd_sha256)
+    region, answer, opts = cd.windows(args.dvd_sha256)
     if (answer or cd.meta.get("macos", {}).get("profile") != "intel-efi"
             or cd.meta.get("desktop_mode") != "kernelwiz-handoff-v1"):
         raise ValueError("Use the combined Tiny11 and Sierra handoff DVD without extra answer files")
     deploy_new.verify_profile(opts)
+    optical.inventory(cd.stream, region, require_bios=True)
 
 
 def run(args):

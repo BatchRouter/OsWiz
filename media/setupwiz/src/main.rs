@@ -312,12 +312,13 @@ fn main() -> eframe::Result {
         eprintln!("Preview requires the OsWiz application bridge");
         return Ok(());
     }
+    let fresh = flags == 159 && std::path::Path::new("/run/wiz/fresh-windows.apps").is_file();
     let viewport = if app_session {
         eprintln!("KWL_WINDOWS_SESSION");
         wiz_ui::frameless(
             ViewportBuilder::default()
                 .with_title("Windows apps")
-                .with_inner_size([760., 438.])
+                .with_inner_size([760., if fresh { 556. } else { 438. }])
                 .with_min_inner_size([640., 400.])
                 .with_position([196., 100.]),
         )
@@ -356,9 +357,7 @@ fn main() -> eframe::Result {
                 local_preview: preview
                     && std::path::Path::new("/run/wiz/local-windows.apps").is_file(),
                 on_demand,
-                preparing: flags == 156
-                    || (flags == 159
-                        && std::path::Path::new("/run/wiz/fresh-windows.apps").is_file()),
+                preparing: flags == 156 || fresh,
                 wake,
                 intel_preview: flags == 130,
                 linked,

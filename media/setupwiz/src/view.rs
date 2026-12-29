@@ -12,6 +12,13 @@ const WHITE: Color32 = Color32::WHITE;
 fn text(s: impl Into<String>, size: f32, color: Color32) -> RichText {
     RichText::new(s).size(size).color(color)
 }
+
+// Use the panel height before entering the scroll area. Leave room for
+// the heading, status, optional progress bar and two recent log entries.
+fn startup_height(height: f32, progress: bool) -> f32 {
+    let reserved = if progress { 156. } else { 124. };
+    (height - reserved).clamp(90., 720.)
+}
 fn card() -> Frame {
     Frame::new()
         .fill(WHITE)
@@ -472,6 +479,7 @@ impl Setup {
                 });
             });
         CentralPanel::default().frame(Frame::new().fill(p.panel).inner_margin(22)).show_inside(ui, |ui| {
+            let preview_height = startup_height(ui.available_height(), self.preparing && self.install.is_some());
             ScrollArea::vertical().auto_shrink([false,false]).show(ui, |ui| {
                 let (heading, detail) = if idle && self.preparing {
                     ("Set up Windows on first use", "Opening an app creates a separate 64 GiB sparse lab disk. This can take several minutes.")
@@ -507,7 +515,7 @@ impl Setup {
                 }
                 if startup && self.drawer {
                     ui.add_space(8.);
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 170.), Sense::hover());
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), preview_height), Sense::hover());
                     let painter = ui.painter();
                     painter.rect_filled(r, 8, DARK);
                     if let Some(tex) = &self.texture {
@@ -855,5 +863,22 @@ impl Setup {
                         });
                 });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_reserves_space_for_recent_messages() {
+        for height in [248., 286., 404., 880.] {
+            for progress in [false, true] {
+                let preview = startup_height(height, progress);
+                assert!(preview + if progress { 156. } else { 124. } <= height);
+            }
+        }
+        assert!(startup_height(404., true) > 170.);
+        assert!(startup_height(880., true) > startup_height(404., true));
     }
 }

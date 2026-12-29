@@ -115,6 +115,8 @@ class LibraryTests(unittest.TestCase):
             self.assertNotIn("--prepare", cmd)
             with patch.object(lib, "Disc") as disc:
                 disc.return_value.__enter__.return_value.meta = {"fresh_media": "tiny11-ram-v1"}
+                self.assertEqual(lib.fresh_command(self.root, item.iso), cmd)
+                disc.return_value.__enter__.return_value.meta = {"fresh_media": "tiny11-ram-v2"}
                 self.assertEqual(lib.fresh_command(self.root, item.iso), cmd[:-4])
 
     def test_no_intel_disc_no_test(self):

@@ -150,6 +150,10 @@ class HandoffTest(unittest.TestCase):
                 output = direct.payload(self.source, self.binary, self.session, linux_guests=folder)
                 return gzip.decompress(output[len(self.source)+(-len(self.archive) % 4):])
             self.assertIn(b"opt/guestwiz/qemu\0", overlay())
+            with self.assertRaisesRegex(ValueError, "setup BIOS requires"):
+                direct.payload(self.source, self.binary, self.session, linux_setup_bios=folder)
+            with self.assertRaisesRegex(ValueError, "SeaBIOS setup support"):
+                direct.linux_overlay(direct.Archive(io.BytesIO()), folder, bios=folder)
             with self.assertRaisesRegex(ValueError, "boot DVD support"):
                 direct.payload(self.source, self.binary, self.session, linux_guests=folder, linux_ata=folder)
             (folder / "guestwiz").write_bytes(self.binary+b"OW_LINUX_MANAGER_READY OW_LINUX_DVD_READY")
@@ -167,6 +171,27 @@ class HandoffTest(unittest.TestCase):
             (runtime / "lib/accel-tcg-x86_64.so").unlink()
             with self.assertRaisesRegex(ValueError, "Incomplete"):
                 overlay()
+
+    def test_only_the_bounded_pinned_bios_can_be_added(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bios-256k.bin"
+            out = io.BytesIO()
+            archive = direct.Archive(out)
+            path.write_bytes(b"small")
+            for wrong in (path, Path(tmp)):
+                with self.assertRaisesRegex(ValueError, "regular 256"):
+                    direct.setup_bios(archive, wrong)
+            fixture = b"Q" * (256 << 10)
+            path.write_bytes(fixture)
+            with self.assertRaisesRegex(ValueError, "digest"):
+                direct.setup_bios(archive, path)
+            self.assertEqual(out.getvalue(), b"")
+            with patch.object(direct, "SETUP_BIOS_SHA256", hashlib.sha256(fixture).hexdigest()):
+                direct.setup_bios(archive, path)
+            data = out.getvalue()
+            self.assertEqual(int(data[14:22], 16), 0o100444)
+            self.assertIn(b"opt/guestwiz/share/bios-256k.bin\0", data)
+            self.assertTrue(data.endswith(fixture))
 
     def test_optional_panel_requires_the_complete_fixed_file_set(self):
         with tempfile.TemporaryDirectory() as tmp:

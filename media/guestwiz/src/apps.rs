@@ -182,7 +182,8 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::R
     };
     let listener = UnixListener::bind(PROVIDER)?;
     fs::set_permissions(PROVIDER, fs::Permissions::from_mode(0o600))?;
-    chown(PROVIDER, Some(1101), Some(1101))?;
+    let uid = Kind::Apps.uid();
+    chown(PROVIDER, Some(uid), Some(uid))?;
     let mut vm = Machine::start(if fresh { Kind::FreshApps } else { Kind::Apps })?;
     listener.set_nonblocking(true)?;
     let (windows, _) = listener.accept()?;
@@ -213,6 +214,7 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::R
     let mut capture = Instant::now();
     let mut last = Instant::now();
     let mut health_at = last + Duration::from_secs(3);
+    let link_deadline = last + Duration::from_secs(30 * 60);
     while vm.app_running(linked || stopping)? {
         for notice in rx.try_iter() {
             match notice {
@@ -227,6 +229,15 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::R
                 Notice::Failed if !stopping => return invalid("Windows app stream stopped"),
                 _ => {}
             }
+        }
+        if !linked && !stopping && Instant::now() >= link_deadline {
+            println!("OW_LINUX_APP_LINK_TIMEOUT");
+            stage(
+                panel,
+                3,
+                "Windows did not connect to ShellWiz within 30 minutes",
+            )?;
+            return Err(io::ErrorKind::TimedOut.into());
         }
         if fresh && !linked && !stopping && Instant::now() >= health_at {
             vm.check_execution()?;

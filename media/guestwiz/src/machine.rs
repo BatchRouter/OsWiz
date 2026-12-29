@@ -13,6 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const ROOT: &str = "/opt/guestwiz";
+const SETUP_BIOS: &str = "/opt/guestwiz/share/bios-256k.bin";
 const PPM: &str = "frame.ppm";
 const MAX_FRAME: u64 = 4096 * 3072 * 3 + 128;
 
@@ -35,10 +36,11 @@ impl Kind {
             Self::Sierra | Self::SierraConsole => "/run/guestwiz-mac",
         }
     }
-    fn uid(self) -> u32 {
+    pub(super) fn uid(self) -> u32 {
         match self {
-            Self::Windows | Self::Apps | Self::Deploy | Self::FreshApps => 1101,
+            Self::Windows | Self::Apps | Self::FreshApps => 1101,
             Self::Sierra | Self::SierraConsole => 1102,
+            Self::Deploy => 1103,
         }
     }
     fn discs(self) -> &'static [(&'static str, &'static str)] {
@@ -118,15 +120,11 @@ impl Kind {
             "-accel",
             if kvm { "kvm" } else { "tcg,thread=multi" },
             "-cpu",
-            if kvm && self == Self::Deploy {
-                "host,hv-relaxed=on,hv-vapic=on,hv-time=on,hv-vpindex=on,hv-synic=on,hv-stimer=on"
-            } else if kvm {
-                "host"
-            } else {
-                cpu
-            },
+            if kvm { "host" } else { cpu },
             "-smp",
-            if kvm && self == Self::Windows {
+            if kvm && self == Self::Deploy {
+                "1"
+            } else if kvm && self == Self::Windows {
                 "4"
             } else {
                 "2"
@@ -149,17 +147,17 @@ impl Kind {
             },
             "-sandbox",
             "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
-            "-drive",
-            "if=pflash,unit=0,format=raw,readonly=on,file=/opt/guestwiz/code.fd",
-            "-drive",
-            "if=pflash,unit=1,format=raw,file=vars.fd",
         ]
         .into_iter()
         .map(String::from)
         .collect::<Vec<_>>();
         if self == Self::Deploy {
+            // WinPE boots the DVD's BIOS entry. The helper explicitly
+            // creates a GPT disk and installs UEFI boot files with BCDBoot.
             args.extend(
                 [
+                    "-bios",
+                    SETUP_BIOS,
                     "-drive",
                     "if=none,id=dvd,format=raw,readonly=on,file=/dev/loop0",
                     "-device",
@@ -190,6 +188,16 @@ impl Kind {
             );
             return args;
         }
+        args.extend(
+            [
+                "-drive",
+                "if=pflash,unit=0,format=raw,readonly=on,file=/opt/guestwiz/code.fd",
+                "-drive",
+                "if=pflash,unit=1,format=raw,file=vars.fd",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
         if apps {
             args.retain(|a| a != "-no-reboot");
             args.extend(
@@ -406,20 +414,27 @@ impl Machine {
         }
         let dir = Path::new(kind.home());
         fs::DirBuilder::new().mode(0o700).create(dir)?;
-        let vars = dir.join("vars.fd");
-        if kind == Kind::Apps {
-            let mut flash = fs::File::create_new(&vars)?;
-            let mut source = fs::File::open("/dev/vdc")?.take(540673);
-            if io::copy(&mut source, &mut flash)? != 540672 {
-                return invalid("unexpected preview firmware size");
+        if kind == Kind::Deploy {
+            let bios = fs::symlink_metadata(SETUP_BIOS)?;
+            if !bios.is_file() || bios.len() != 256 << 10 || !bios.permissions().readonly() {
+                return invalid("expected the read-only setup BIOS");
             }
+            println!("OW_LINUX_SETUP_BIOS");
         } else {
-            fs::copy(Path::new(ROOT).join("vars.fd"), &vars)?;
+            let vars = dir.join("vars.fd");
+            if kind == Kind::Apps {
+                let mut flash = fs::File::create_new(&vars)?;
+                let mut source = fs::File::open("/dev/vdc")?.take(540673);
+                if io::copy(&mut source, &mut flash)? != 540672 {
+                    return invalid("unexpected preview firmware size");
+                }
+            } else {
+                fs::copy(Path::new(ROOT).join("vars.fd"), &vars)?;
+            }
+            fs::set_permissions(&vars, fs::Permissions::from_mode(0o600))?;
+            chown(&vars, Some(uid), Some(uid))?;
         }
-        fs::set_permissions(&vars, fs::Permissions::from_mode(0o600))?;
-        for file in [dir, vars.as_path()] {
-            chown(file, Some(uid), Some(uid))?;
-        }
+        chown(dir, Some(uid), Some(uid))?;
         for (name, _) in kind.devices(views.is_some()) {
             if kind == Kind::Apps && *name == "vdc" {
                 continue;
@@ -500,7 +515,9 @@ impl Machine {
             if let Some(value) = reply.get("return") {
                 return Ok(value.clone());
             }
-            if reply["event"] == "SHUTDOWN" && matches!(self.kind, Kind::Windows | Kind::Sierra) {
+            if reply["event"] == "SHUTDOWN"
+                && matches!(self.kind, Kind::Windows | Kind::Sierra | Kind::Deploy)
+            {
                 let reason = match reply["data"]["reason"].as_str() {
                     Some("guest-reset") => "reset",
                     Some("guest-shutdown") => "shutdown",
@@ -508,7 +525,7 @@ impl Machine {
                     _ => "other",
                 };
                 println!("OW_LINUX_GUEST_SHUTDOWN {:?} {reason}", self.kind);
-                return invalid("the optical guest shut down");
+                return invalid("the installer guest shut down unexpectedly");
             }
             if reply.get("event").is_none() {
                 return invalid("QMP command failed");
@@ -599,6 +616,36 @@ impl Machine {
             None => Ok(false),
             _ => invalid("deployment VM failed"),
         }
+    }
+
+    // A reset under -no-reboot can exit successfully. Read queued QMP events
+    // for diagnostics if the deployment stream closed without READY.
+    pub fn deployment_interrupted(&mut self) -> io::Error {
+        if self
+            .qmp
+            .get_mut()
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .is_ok()
+        {
+            for _ in 0..16 {
+                let Ok(event) = self.read() else { break };
+                if event["event"] == "SHUTDOWN" {
+                    let reason = match event["data"]["reason"].as_str() {
+                        Some("guest-reset") => "Windows Setup restarted during installation",
+                        Some("guest-shutdown") => {
+                            "Windows Setup shut down before installation finished"
+                        }
+                        Some("guest-panic") => "Windows Setup reported a crash",
+                        _ => break,
+                    };
+                    println!("OW_LINUX_DEPLOY_INTERRUPTED {reason}");
+                    return io::Error::other(ExecutionStopped(reason));
+                }
+            }
+        }
+        io::Error::other(ExecutionStopped(
+            "The Windows Setup connection closed before installation finished",
+        ))
     }
 }
 
@@ -719,7 +766,33 @@ mod tests {
     }
 
     #[test]
+    fn only_deployment_uses_the_bios_entry() {
+        for kind in [
+            Kind::Deploy,
+            Kind::FreshApps,
+            Kind::Apps,
+            Kind::Windows,
+            Kind::Sierra,
+            Kind::SierraConsole,
+        ] {
+            let args = kind.args(true, true);
+            let setup = kind == Kind::Deploy;
+            assert_eq!(args.windows(2).any(|p| p == ["-bios", SETUP_BIOS]), setup);
+            assert_eq!(
+                args.iter().filter(|v| v.starts_with("if=pflash")).count(),
+                if setup { 0 } else { 2 }
+            );
+            if setup && !cfg!(feature = "software-setup") {
+                assert!(args.windows(2).any(|p| p == ["-cpu", "host"]));
+                assert!(args.windows(2).any(|p| p == ["-smp", "1"]));
+            }
+        }
+    }
+
+    #[test]
     fn deployment_and_first_boot_disks_are_disjoint_from_any_prepared_disk() {
+        assert_ne!(Kind::Deploy.uid(), Kind::FreshApps.uid());
+        assert_ne!(Kind::Deploy.uid(), Kind::Sierra.uid());
         let expected = ["ow-new-dvd0", "ow-new-dvd1"];
         for id in expected {
             assert!(approved("1", id, "ow-new-ticket", "8"));

@@ -20,6 +20,9 @@ KERNEL = "boot/kernel.bin"
 GUEST = "boot/guest.bin"
 CONFIG = "boot/grub/grub.cfg"
 MODE = "kernelwiz-handoff-v1"
+# The local QEMU distribution's SeaBIOS ROM. Only the disposable WinPE
+# stage uses this firmware. Installed Windows and other guests use OVMF.
+SETUP_BIOS_SHA256 = "ae6f6aa973aaccc143f57aa960fb035fd9de4daee4ad0cd713322f8c259e7650"
 
 # Ubuntu linux-modules-6.8.0-163-generic, 6.8.0-163.163 amd64. These are
 # the decompressed, signed modules for the exact Linux image below.
@@ -89,7 +92,17 @@ def application_files(folder):
         yield "usr/local/" + path, data, stat.S_IFREG | mode
 
 
-def linux_overlay(archive, folder, *, boot_disc=False):
+def setup_bios(archive, path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size != 256 << 10:
+        raise ValueError("Expected a regular 256 KiB SeaBIOS ROM")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != SETUP_BIOS_SHA256:
+        raise ValueError("Unexpected SeaBIOS ROM digest")
+    archive.add("opt/guestwiz/share/bios-256k.bin", data, mode=stat.S_IFREG | 0o444)
+
+
+def linux_overlay(archive, folder, *, boot_disc=False, bios=None):
     """Include just the local supervisor, pinned firmware and private QEMU dependencies."""
     import uefi
     for sub in ("opt", "opt/guestwiz", "opt/guestwiz/lib", "opt/guestwiz/share"):
@@ -106,6 +119,10 @@ def linux_overlay(archive, folder, *, boot_disc=False):
         raise ValueError("Rebuild GuestWiz with Sierra DVD support before adding AHCI")
     if boot_disc and b"OW_LINUX_FRESH_READY" not in data:
         raise ValueError("Rebuild GuestWiz with RAM deployment support before adding AHCI")
+    if bios is not None:
+        if b"OW_LINUX_SETUP_BIOS" not in data:
+            raise ValueError("Rebuild GuestWiz with SeaBIOS setup support")
+        setup_bios(archive, bios)
     archive.add("usr/local/bin/guestwiz", data, mode=stat.S_IFREG | 0o755)
     flash = uefi.firmware(folder / "firmware", reader="preview")
     split = uefi.READER_FIRMWARE[0][1]
@@ -139,7 +156,9 @@ def linux_overlay(archive, folder, *, boot_disc=False):
 
 
 def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linux_kvm=None, linux_ata=None,
-            linux_display=None):
+            linux_display=None, linux_setup_bios=None):
+    if linux_setup_bios is not None and not all((app_overlay, linux_display, linux_guests, linux_ata, linux_kvm)):
+        raise ValueError("The setup BIOS requires the Windows app, local display, GuestWiz, AHCI and KVM overlays")
     if linux_ata is not None and linux_guests is None:
         raise ValueError("Optical discovery requires --linux-guests")
     if linux_kvm is not None and linux_guests is None:
@@ -168,7 +187,7 @@ def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linu
         for path, data, mode in application_files(app_overlay):
             overlay.add(path, data, mode=mode)
     if linux_guests is not None:
-        linux_overlay(overlay, linux_guests, boot_disc=linux_ata is not None)
+        linux_overlay(overlay, linux_guests, boot_disc=linux_ata is not None, bios=linux_setup_bios)
         if linux_kvm is not None:
             kvm_overlay(overlay, linux_kvm, source[16:16+n])
         if linux_ata is not None:
@@ -184,7 +203,7 @@ def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linu
 
 
 def assemble(base, digest, kernel, ports, target, *, app_overlay=None, linux_guests=None, linux_kvm=None,
-             linux_ata=None, linux_display=None):
+             linux_ata=None, linux_display=None, linux_setup_bios=None):
     import pycdlib
     from pycdlib.pycdlibexception import PyCdlibException
     if not kernel.startswith(struct.pack("<II", 0x1badb002, 0x10003)) or b"KW_HANDOFF_LINUX" not in kernel:
@@ -200,13 +219,13 @@ def assemble(base, digest, kernel, ports, target, *, app_overlay=None, linux_gue
         script = (ROOT / "media/desktop/session").read_bytes().replace(b"\r\n", b"\n")
         guest = payload(original.read(original.section(GUEST)[0], 320 << 20), ports, script,
                         app_overlay=app_overlay, linux_guests=linux_guests, linux_kvm=linux_kvm,
-                        linux_ata=linux_ata, linux_display=linux_display)
+                        linux_ata=linux_ata, linux_display=linux_display, linux_setup_bios=linux_setup_bios)
         meta["desktop_mode"] = MODE
         if linux_ata is not None:
             meta["guest_media"] = "ahci-v1"
             meta["app_media"] = "sierra-dvd-v1"
-            if app_overlay and linux_kvm and linux_display:
-                meta["fresh_media"] = "tiny11-ram-v1"
+            if linux_setup_bios is not None:
+                meta["fresh_media"] = "tiny11-ram-v2"
         files = {KERNEL: kernel, GUEST: guest}
         for name, data in files.items():
             meta["files"][name] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
@@ -262,7 +281,10 @@ if __name__ == "__main__":
                         help="Read the two diskless installers from the Linux boot DVD")
     parser.add_argument("--linux-display", type=Path, metavar="DISPLAY_DIR",
                         help="Include the standard QEMU VGA and PS/2 desktop fallback")
+    parser.add_argument("--linux-setup-bios", type=Path, metavar="ROM",
+                        help="Include the pinned local SeaBIOS ROM for RAM-only Tiny11 deployment")
     args = parser.parse_args()
     print(assemble(args.base, args.sha256.lower(), args.kernelwiz.read_bytes(), args.ports.read_bytes(),
                    args.output, app_overlay=args.app_overlay, linux_guests=args.linux_guests,
-                   linux_kvm=args.linux_kvm, linux_ata=args.linux_ata, linux_display=args.linux_display))
+                   linux_kvm=args.linux_kvm, linux_ata=args.linux_ata, linux_display=args.linux_display,
+                   linux_setup_bios=args.linux_setup_bios))

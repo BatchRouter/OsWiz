@@ -24,7 +24,7 @@ class HandoffTest(unittest.TestCase):
             "OW_DIRECT_READY"]
 
     def test_ram_install_has_no_host_disk_or_app_ports_and_rejects_mixed_modes(self):
-        self.cd.meta.update(guest_media="ahci-v1", fresh_media="tiny11-ram-v1")
+        self.cd.meta.update(guest_media="ahci-v1", fresh_media="tiny11-ram-v2")
         previous = SimpleNamespace(path=Path("previous.iso"), meta={"guest_media": "ahci-v1"})
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
@@ -52,6 +52,9 @@ class HandoffTest(unittest.TestCase):
                         direct.command("qemu", self.cd, fresh=fresh, **{"local_display": True, **bad})
             (p / "once.bin").write_bytes(bytes(4095))
             with self.assertRaisesRegex(ValueError, "input size"):
+                direct.command("qemu", self.cd, fresh=fresh, local_display=True)
+            self.cd.meta["fresh_media"] = "tiny11-ram-v1"
+            with self.assertRaisesRegex(ValueError, "SeaBIOS"):
                 direct.command("qemu", self.cd, fresh=fresh, local_display=True)
             del self.cd.meta["fresh_media"]
             with self.assertRaisesRegex(ValueError, "compatible"):
