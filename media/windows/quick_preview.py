@@ -36,17 +36,23 @@ def arguments(argv=None):
     parser.add_argument("--source-sha256")
     parser.add_argument("--save-after-preview", type=Path, metavar="NEW.iso",
                         help="After Stop session and VM exit, save the exact verified DVD")
-    parser.add_argument("--vm-library", type=Path, help="Register the exported ISO for Test in VM")
+    parser.add_argument("--vm-library", type=Path, help="Library for ISO export or a ready Windows app preview")
+    parser.add_argument("--prepared-apps", metavar="BUILD_SHA256",
+                        help="Use an existing offline lab disk with automatic temporary Administrator sign-in")
+    parser.add_argument("--app-kit", type=Path, help="Trusted local kit with firmware and the pinned tools CD")
     parser.add_argument("--sierra-diagnostics", action="store_true",
                         help="Rebuild the temporary Sierra boot disc using a pinned local diagnostic loader")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--check-only", action="store_true", help="Verify without starting a VM")
-    action.add_argument("--boot", action="store_true", help="Open the 1080p diskless preview")
+    action.add_argument("--boot", action="store_true", help="Open the selected 1080p preview")
     args = parser.parse_args(argv)
     if args.save_after_preview and not args.boot:
         parser.error("--save-after-preview requires --boot")
-    if args.vm_library and not args.save_after_preview:
-        parser.error("--vm-library requires --save-after-preview")
+    if args.prepared_apps is not None:
+        if not (args.prepared_apps and args.vm_library and args.app_kit) or args.save_after_preview:
+            parser.error("--prepared-apps requires --vm-library and --app-kit, and cannot export an ISO")
+    elif args.app_kit or (args.vm_library and not args.save_after_preview):
+        parser.error("--app-kit needs --prepared-apps. Use --vm-library only for apps or ISO export")
     pair = (args.tiny11_iso, args.tiny11_report, args.intel_iso, args.intel_sha256)
     if args.source is not None or args.source_sha256 is not None:
         if not (args.source and args.source_sha256) or any(x is not None for x in pair):
@@ -182,14 +188,15 @@ def prepare(args, folder):
         view.unchanged()
 
 
-def check_memory():
-    # 7.5 GiB for Linux and its guests, with headroom for the host.
+def check_memory(*, apps=False):
+    # 7.5 GiB for the installer pair, 9.5 for apps plus Intel, and host headroom.
+    required = 12 if apps else 10
     status = (ctypes.c_ulonglong * 8)()
     status[0] = ctypes.sizeof(status)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
         raise OSError("Cannot check available memory")
-    if min(status[2], status[4]) < 10 << 30:
-        raise ValueError("Allow 10 GiB of available RAM and commit capacity for the compact preview")
+    if min(status[2], status[4]) < required << 30:
+        raise ValueError(f"Allow {required} GiB of available RAM and commit capacity for the compact preview")
 
 
 def scratch_root(tmp):
@@ -243,6 +250,16 @@ def run(args):
         if not setup_state._private(folder, True) or len(str(folder / "log.sock").encode()) >= 108:
             raise ValueError("Use a short private local temporary directory")
         with prepare(args, folder) as (cd, path):
+            if args.prepared_apps:
+                from compact_apps import prepared, wait_for_apps
+                with prepared(cd, args) as (devices, intel):
+                    if args.boot:
+                        check_memory(apps=True)
+                        with direct_desktop.process(str(Path(qemu).absolute()), cd, folder, folder / "desktop.log",
+                                                    local_apps=devices, local_sierra=intel, local_display=True,
+                                                    preview_drive=path) as (desktop, _):
+                            wait_for_apps(desktop)
+                return
             if not args.boot:
                 return
             if out:

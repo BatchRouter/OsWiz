@@ -144,11 +144,15 @@ def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None, local
         raise ValueError("Expected a KernelWiz handoff CD")
     if preview_drive is not None:
         from compact_disc import LogicalDisc
-        if (not isinstance(cd, LogicalDisc) or not installer or not boot_disc or not local_display
-                or mac_apps or any(x is not None for x in (fresh, local_pair, local_apps, local_sierra))
+        diskless = installer and boot_disc and local_apps is None and local_sierra is None
+        prepared = (not installer and not boot_disc and isinstance(local_apps, tuple)
+                    and len(local_apps) == 2 and isinstance(local_sierra, tuple) and len(local_sierra) == 3
+                    and local_sierra[0] is cd and recovery_disc(cd, local_sierra) == 0)
+        if (not isinstance(cd, LogicalDisc) or not (diskless or prepared) or not local_display
+                or mac_apps or fresh is not None or local_pair is not None
                 or preview_drive.name != "preview.vmdk" or not preview_drive.is_absolute()
                 or "," in str(preview_drive)):
-            raise ValueError("Compact storage is restricted to the diskless installer preview")
+            raise ValueError("Compact storage requires a diskless preview or prepared apps on the same DVD")
     region, _ = cd.section("boot/guest.bin")
     cd.stream.seek(region.start)
     if region.length < 16 or cd.stream.read(8) != b"OSWIZL2\x08":
@@ -289,9 +293,12 @@ def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_
         try:
             if preview_drive is not None:
                 from preview_drive import check_drive
-                check_drive(session, preview_drive, cd.stream.size, cd.runs)
+                views = None if local_apps is None else app_views(*local_apps, dvd=0)
+                check_drive(session, preview_drive, cd.stream.size, cd.runs, app_views=views)
                 cd.unchanged()
                 print("Verified one read-only compact DVD before CPU start.", flush=True)
+                if views is not None:
+                    print("Verified the three read-only Windows app inputs.", flush=True)
             session.request("cont")
             end = time.monotonic() + 90
             while not desktop.ready.wait(.1):

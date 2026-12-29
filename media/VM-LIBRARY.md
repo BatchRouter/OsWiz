@@ -128,6 +128,13 @@ VGA. Earlier images use host-provided read-only drives.
 
 ## Preview Windows apps
 
+To try a new desktop or Intel image before exporting another ISO, the
+[compact app preview](COMPACT-PREVIEW.md#preview-windows-apps-with-an-existing-lab)
+can use a lab already prepared for the exact Tiny11 disc and tools.
+The builder lets you choose the original registered build and mounts its
+disk and firmware variables read-only. Use the VM library for initial
+preparation.
+
 New handoff images and the updated VMWiz viewer open ShellWiz at
 1920 × 1080. Older media retain their original resolution.
 Kits with `OSWIZ_HANDOFF_PREVIEW=1` start with **Boot KernelWiz and hand

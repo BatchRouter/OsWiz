@@ -1,4 +1,5 @@
 """Synthetic optical mappings. The optional QEMU check never starts a guest."""
+from contextlib import ExitStack
 from copy import deepcopy
 import json
 import os
@@ -8,7 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from preview_drive import check_drive, descriptor
 
@@ -78,8 +79,80 @@ class OpticalDrive(unittest.TestCase):
                           "query-named-block-nodes": nodes}
         return cd, nodes
 
-    def request(self, command):
+    def request(self, command, **args):
+        if command == "qom-get":
+            return self.qom[args["path"]][args["property"]]
         return self.responses[command]
+
+    def prepared(self):
+        import direct_desktop
+
+        disk, tools, variables = [self.path.with_name(name) for name in
+                                  ("state.raw", "tools.iso", "vars.fd")]
+        for path, size in zip((disk, tools, variables), (8192, 65536, 540672)):
+            path.write_bytes(bytes(size))
+        # Supply only the size expected by app_views; launch tests use the real
+        # tiny disk and change the expected size locally, without a sparse file.
+        state = Mock(resumed=True, variables=variables)
+        state.disk.stat.return_value.st_size = 64 << 30
+        state.disk.absolute.return_value = disk
+        return direct_desktop.app_views(state, tools, dvd=0)
+
+    def app_graph(self, args):
+        cd, nodes = self.graph()
+        self.qom = {cd["qdev"]: {"type": "ide-cd"}}
+        for i in range(3):
+            config = json.loads(args[i * 4 + 1])
+            serial = config["node-name"]
+            name = config["file"]["filename"]
+            size = Path(name).stat().st_size
+            parent = f"/machine/peripheral-anon/device[{i}]"
+            qdev = parent + "/virtio-backend"
+            self.qom[parent] = {"type": "virtio-blk-pci", "addr": (11 + i) << 3}
+            self.qom[qdev] = {"type": "virtio-blk-device", "serial": serial}
+            child = {"node-name": f"file{i}", "file": name, "drv": "file", "ro": True,
+                     "backing_file_depth": 0, "children": [],
+                     "image": {"filename": name, "format": "file", "virtual-size": size}}
+            raw = deepcopy(child)
+            raw["node-name"] = serial
+            raw["drv"] = raw["image"]["format"] = "raw"
+            raw["children"] = [{"child": "file", "node-name": child["node-name"]}]
+            nodes.extend((raw, child))
+            self.responses["query-block"].append({"device": "", "qdev": qdev, "removable": False,
+                                                  "inserted": deepcopy(raw)})
+        return self.responses["query-block"], nodes
+
+    def test_prepared_checks(self):
+        args = self.prepared()
+        self.app_graph(args)
+        with self.assertRaises(ValueError):  # Production requires the full state.
+            check_drive(self, self.path, 8192, self.runs, app_views=args)
+        with patch("preview_drive.STATE_BYTES", 8192):
+            check_drive(self, self.path, 8192, self.runs, app_views=args)
+            with self.assertRaises(ValueError):
+                check_drive(self, self.path, 8192, self.runs)
+            for wrong in ([], args[:-1], tuple(args), args + args, args[:1] + [
+                    args[1].replace('"raw"', '"raw", "offset": 512')] + args[2:],
+                    args[:3] + [args[3].replace("0xb", "0xc")] + args[4:]):
+                with self.assertRaises(ValueError):
+                    check_drive(self, self.path, 8192, self.runs, app_views=wrong)
+            for mutate in (
+                    lambda d, n: d.pop(),
+                    lambda d, n: d[-1].update(qdev=d[-2]["qdev"]),
+                    lambda d, n: self.qom[d[-1]["qdev"]].update(serial="wrong"),
+                    lambda d, n: self.qom[d[-1]["qdev"].rsplit("/", 1)[0]].update(addr=0),
+                    lambda d, n: self.qom[d[0]["qdev"]].update(type="ide-hd"),
+                    lambda d, n: d[-1]["inserted"].update(ro=False),
+                    lambda d, n: n[-1].update(ro=False),
+                    lambda d, n: n[-2].update(offset=512),
+                    lambda d, n: n[-2].update(backing_file_depth=1),
+                    lambda d, n: n[-3].update(file=str(self.a)),
+                    lambda d, n: n[-4]["image"].update({"virtual-size": 4096}),
+                    lambda d, n: n[-2]["children"][0].update(child="backing")):
+                mutate(*self.app_graph(args))
+                with self.subTest(line=mutate.__code__.co_firstlineno), self.assertRaises(ValueError):
+                    check_drive(self, self.path, 8192, self.runs, app_views=args)
+
 
     def test_check_drive(self):
         self.graph()
@@ -111,6 +184,11 @@ class OpticalDrive(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt" and os.getenv("PREVIEW_TEST_QEMU"), "opt-in Windows QEMU")
     def test_paused_q35(self):
+        self.paused(None)
+        with patch("preview_drive.STATE_BYTES", 8192):
+            self.paused(self.prepared())
+
+    def paused(self, views):
         self.addCleanup(sys.path.__setitem__, slice(None), sys.path.copy())
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from integration.native_windows import Session
@@ -120,16 +198,23 @@ class OpticalDrive(unittest.TestCase):
                 "-machine", "q35", "-accel", "tcg", "-S", "-display", "none", "-nic", "none",
                 "-monitor", "none", "-qmp", "stdio", "-drive",
                 f"media=cdrom,format=vmdk,if=ide,index=2,readonly=on,file={self.path}"]
-        with locked_file(self.a), locked_file(self.b), locked_file(self.path), \
-                subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 creationflags=subprocess.CREATE_NO_WINDOW) as vm:
+        with ExitStack() as stack:
+            for path in (self.a, self.b, self.path):
+                stack.enter_context(locked_file(path))
+            if views:
+                args.extend(views)
+                for data in views[1::4]:
+                    stack.enter_context(locked_file(Path(json.loads(data)["file"]["filename"])))
+            vm = stack.enter_context(subprocess.Popen(
+                args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                creationflags=subprocess.CREATE_NO_WINDOW))
             timer = threading.Timer(15, vm.kill)
             timer.start()
             try:
                 self.assertIn("QMP", json.loads(vm.stdout.readline()))
                 session = Session(vm, None)
                 session.request("qmp_capabilities")
-                check_drive(session, self.path, 8192, self.runs)
+                check_drive(session, self.path, 8192, self.runs, app_views=views)
                 session.request("quit")
                 self.assertEqual(vm.wait(5), 0)
             finally:

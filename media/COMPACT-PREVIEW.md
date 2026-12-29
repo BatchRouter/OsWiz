@@ -39,6 +39,29 @@ Choose **Preview without saving**. The output field is ignored.
 actual screens to identify progress. **Stop session** returns to ShellWiz.
 Close QEMU to release the input files. Ctrl+Alt+G releases the mouse.
 
+## Preview Windows apps with an existing lab
+
+Use **Preview Windows apps…** in the builder to try a new desktop or
+Intel boot image with a [prepared Windows lab](VM-LIBRARY.md#preview-windows-apps).
+The kit needs a local VM library, trusted preview firmware, the pinned
+tools ISO and a desktop supporting apps and Intel media on its own DVD.
+Allow 12 GiB of available RAM and commit capacity for the 9.5 GiB VM.
+
+1. Select the same Tiny11 DVD used to prepare the lab, either in the
+   previous disc or as part of a new pair. Leave setup answers out.
+2. Select the original build from the matching labs. Check its full ISO
+   digest and choose **Start preview**. Nothing is selected by default.
+3. Choose a Windows app in ShellWiz. Windows automatically signs in as
+   Administrator in a temporary offline session. The Intel console is
+   view only. Choose **Shut down Windows** before closing QEMU.
+
+This mode never deploys Windows, saves an ISO or commits Windows changes.
+The installer pair stays on one logical DVD. The prepared disk, firmware
+variables and tools remain separate, read-only host files. The launcher
+checks the original enrollment and file identities, verifies the Tiny11
+and tools digests and checks all four QEMU devices while paused. Enrollment
+does not authenticate every byte of the prepared disk. Use a trusted lab.
+
 ## Save the DVD from a successful session
 
 Choose a new **.iso** on a local drive with room for the entire logical
@@ -78,6 +101,18 @@ python -B media/windows/quick_preview.py @base --check-only `
   --tiny11-iso $tinyDvd --tiny11-report $report `
   --intel-iso $intelIso --intel-sha256 $intelHash
 ```
+
+To verify a prepared lab, set `OSWIZ_TOOLS_SHA256` to the trusted tools
+digest. Supply the original registered build digest in `$build` and the
+directory containing `firmware` and `Advanced` in `$kit`.
+
+```powershell
+python -B media/windows/quick_preview.py @base --check-only `
+  --source $previousIso --source-sha256 $previousHash `
+  --prepared-apps $build --vm-library $library --app-kit $kit
+```
+
+Replace `--check-only` with `--boot` for the interactive app preview.
 
 ## Optional Sierra startup log
 

@@ -1,5 +1,5 @@
 """Host-only state for a single persistent SetupWiz Windows VM."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -131,8 +131,10 @@ class State:
 
 @contextmanager
 def session(path, *, resume, variables, iso_sha256, dvd_sha256, code_sha256,
-            preview_tools_sha256=None):
+            preview_tools_sha256=None, read_only_preview=False):
     """Hold until QEMU exits. All arguments must come from the trusted host."""
+    if read_only_preview and (not resume or preview_tools_sha256 is None):
+        raise ValueError("Read-only preview locks require a previously enrolled lab disk")
     path = Path(path)
     if (not path.is_absolute() or not path.name or ".." in path.parts or not str(path).isprintable()
             or (os.name == "nt" and (not re.fullmatch("[A-Za-z]:", path.drive)
@@ -157,7 +159,7 @@ def session(path, *, resume, variables, iso_sha256, dvd_sha256, code_sha256,
     if not resume:
         _write(lock, b"")
     _check(lock, 0)
-    with _exclusive(lock):
+    with _exclusive(lock), ExitStack() as held:
         state = State(path / "test.raw", path / "vars.fd", resumed=resume)
         if not resume:
             _disk(state.disk)
@@ -170,6 +172,15 @@ def session(path, *, resume, variables, iso_sha256, dvd_sha256, code_sha256,
             for file in (state.disk, state.variables):
                 with _exclusive(file):
                     pass
+            if read_only_preview:
+                # Check enrollment against the identities held through QEMU exit.
+                # Never introduce an open/close gap between this check and launch.
+                from preview_locks import locked_file
+                for key, file, size in (("disk", state.disk, DISK_BYTES),
+                                        ("variables", state.variables, len(variables))):
+                    pinned = held.enter_context(locked_file(file))
+                    if pinned != file or _check(pinned, size) != metadata[key]:
+                        raise ValueError("Unexpected change to the prepared preview file")
         expected = (json.dumps(metadata, sort_keys=True) + "\n").encode()
         record = path / "state.json"
         if not resume and preview_tools_sha256 is not None:

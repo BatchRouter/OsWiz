@@ -5,6 +5,29 @@ import Darwin
 import Glibc
 #endif
 
+// Local diagnostics only. A display update cannot establish guest readiness.
+struct DisplayTrace {
+    enum Phase: String { case attached, started, reconfigured }
+    private let origin: UInt64
+
+    init?(setting: String?, now: UInt64) {
+        guard setting == "1" else { return nil }
+        origin = now
+    }
+
+    func line(_ phase: Phase, size: CGSize?, now: UInt64) -> String {
+        let milliseconds = (max(origin, now) - origin) / 1_000_000
+        let pixels: String
+        if let size, let width = Int(exactly: size.width), let height = Int(exactly: size.height),
+           width > 0, height > 0 {
+            pixels = "\(width)x\(height)"
+        } else {
+            pixels = "unavailable"
+        }
+        return "oswiz-display +\(milliseconds)ms \(phase.rawValue) pixels=\(pixels)\n"
+    }
+}
+
 // Emit only fixed text. Framework errors, local paths and guest identifiers
 // belong in local diagnostics, never in the installer's event stream.
 struct MacEvent: Encodable {

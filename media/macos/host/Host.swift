@@ -17,6 +17,29 @@ func fail(_ error: Error, fraction: Double = 0) -> Never {
     exit(1)
 }
 
+// The VM uses the main queue. Retain the observer for the single boot session.
+private final class BootDisplayObserver: NSObject, VZGraphicsDisplayObserver {
+    private let trace: DisplayTrace
+    private weak var screen: VZGraphicsDisplay?
+
+    init(_ trace: DisplayTrace, machine: VZVirtualMachine) {
+        self.trace = trace
+        super.init()
+        screen = machine.graphicsDevices.first?.displays.first
+        screen?.addObserver(self)
+        sample(.attached)
+    }
+
+    func displayDidEndReconfiguration(_ display: VZGraphicsDisplay) {
+        sample(.reconfigured)
+    }
+
+    func sample(_ phase: DisplayTrace.Phase) {
+        let line = trace.line(phase, size: screen?.sizeInPixels, now: DispatchTime.now().uptimeNanoseconds)
+        try? FileHandle.standardError.write(contentsOf: Data(line.utf8))
+    }
+}
+
 @main
 @MainActor
 final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMachineDelegate {
@@ -28,6 +51,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
     private var lastFraction: Double?
     private var vm: VZVirtualMachine?
     private var window: NSWindow?
+    private var displayObserver: BootDisplayObserver?
     private var video: Task<Void, Never>?
     private var appListener: AppListener?
 
@@ -178,9 +202,10 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
         let setup = !recovery && ProcessInfo.processInfo.environment["OSWIZ_MAC_FIRST_BOOT"] == "1"
         let options = VZMacOSVirtualMachineStartOptions()
         options.startUpFromMacOSRecovery = recovery
-        machine.start(options: options) { [relay] error in
+        machine.start(options: options) { [relay, displayObserver] error in
             if let error { fail(error) }
             MacEvent(setup ? .setup : .running).report()
+            displayObserver?.sample(.started)
             print("\(title) VM started. NAT adapter \(identity.address).")
             if let relay {
                 let action = relay.mode == .buttons ? "vsock-buttons" : "vsock"
@@ -192,6 +217,11 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMa
     }
 
     private func display(_ machine: VZVirtualMachine, title: String, installing: Bool) {
+        if !installing, let trace = DisplayTrace(
+            setting: ProcessInfo.processInfo.environment["OSWIZ_MAC_DISPLAY_TRACE"],
+            now: DispatchTime.now().uptimeNanoseconds) {
+            displayObserver = BootDisplayObserver(trace, machine: machine)
+        }
         let frame = NSRect(x: 0, y: 0, width: 1120, height: 700)
         let view = VZVirtualMachineView(frame: frame)
         view.virtualMachine = machine

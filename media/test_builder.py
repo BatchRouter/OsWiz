@@ -1,5 +1,6 @@
 """Check the local GUI's command construction without running a VM or installer."""
 from argparse import Namespace
+import json
 import os
 from pathlib import Path
 import sys
@@ -8,6 +9,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 import builder
+import vm_library
 
 
 class BuilderTests(unittest.TestCase):
@@ -97,6 +99,96 @@ class BuilderTests(unittest.TestCase):
                 builder.preview_command(args, save=True)
             self.assertEqual(builder.preview_command(args), disposable)
 
+    def test_prepared_command_requires_tools_and_never_saves_or_prepares(self):
+        args = self.compact_inputs()
+        original = "7"*64
+        args.vm_library = args.output.parent / "library"
+        with patch.dict(os.environ, OSWIZ_TOOLS_SHA256="bad"):
+            self.assertFalse(builder.prepared_enabled(args.vm_library))
+            with self.assertRaisesRegex(ValueError, "trusted tools"):
+                builder.preview_command(args, prepared_apps=original)
+        with patch.dict(os.environ, OSWIZ_TOOLS_SHA256="a"*64):
+            self.assertFalse(builder.prepared_enabled(None))
+            self.assertTrue(builder.prepared_enabled(args.vm_library))
+            for name in ("recovery.efi", "OpenHfsPlus.efi"):
+                (args.output.parent / name).touch()
+            cmd = builder.preview_command(args, prepared_apps=original, diagnostics=True)
+            for flag, value in (("--prepared-apps", original), ("--vm-library", str(args.vm_library)),
+                                ("--app-kit", str(builder.HERE.parent))):
+                self.assertEqual(cmd[cmd.index(flag)+1], value)
+            for flag in ("--boot", "--intel-iso", "--tiny11-iso", "--sierra-diagnostics"):
+                self.assertIn(flag, cmd)
+            for flag in ("--save-after-preview", "--prepare", "--state", "--resume"):
+                self.assertNotIn(flag, cmd)
+            for save in (True, False):
+                self.assertNotIn("--prepared-apps", builder.preview_command(args, save=save))
+            with self.assertRaisesRegex(ValueError, "cannot save"):
+                builder.preview_command(args, save=True, prepared_apps=original)
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                builder.preview_command(args, prepared_apps=original[:12])
+        self.assertFalse(args.vm_library.exists())
+
+    def test_prepared_candidates_require_exact_ready_state_tools_and_dvd(self):
+        args = self.compact_inputs()
+        root = args.vm_library = vm_library.library(args.output.parent / "library", create=True)
+        tools, dvd = "a"*64, "b"*64
+        args.tiny11_report.write_text("{}")
+        state = vm_library.setup_state
+        def enroll(key, prefix, disc=dvd, pin=tools):
+            build = vm_library.Build(str(args.base_iso), key*64, disc, None)
+            record = dict(image=build.image, iso=build.iso, dvd=disc, ipsw=None)
+            state._write(root / (build.iso + ".json"), json.dumps(record).encode())
+            directory = root / (prefix + build.iso + "-" + tools)
+            state._mkdir(directory)
+            marker = dict(version=1, iso_sha256=build.iso, dvd_sha256=disc, audit_preview_tools_sha256=pin)
+            state._write(directory / "state.json", json.dumps(marker).encode())
+            return build
+        ready = enroll("1", "Ready-Preview-")
+        enroll("2", "Ready-Preview-", disc="c"*64)
+        enroll("3", "Ready-Preview-", pin="d"*64)
+        enroll("4", "Preview-")
+        state._mkdir(root / ("VM-" + "4"*64))
+        before = set(root.rglob("*"))
+        with patch.dict(os.environ, OSWIZ_TOOLS_SHA256=tools), \
+                patch("windows.slim.tiny11.report_info", return_value=(dvd, {})):
+            self.assertEqual(builder.prepared_builds(args), [ready])
+            args.refresh, args.source, args.source_sha256 = True, args.base_iso, ready.iso
+            with patch.object(builder, "Disc") as disc:
+                disc.return_value.__enter__.return_value.section.side_effect = [(None, dvd), (None, "9"*64)]
+                self.assertEqual(builder.prepared_builds(args), [ready])
+            with patch.dict(os.environ, OSWIZ_TOOLS_SHA256="e"*64):
+                args.refresh = False
+                self.assertEqual(builder.prepared_builds(args), [])
+        self.assertEqual(set(root.rglob("*")), before)
+
+    def test_prepared_dialog_requires_explicit_selection_and_confirmation(self):
+        tk, parent = Mock(), Mock()
+        build = vm_library.Build(str(self.args.base_iso), "1"*64, "2"*64, None)
+        menu = tk.ttk.Combobox.return_value
+        def choose():
+            menu.current.return_value = 0
+            menu.bind.call_args.args[1](None)
+        def confirm(_dialog):
+            choose()
+            button = next(item.kwargs for item in reversed(tk.ttk.Button.call_args_list)
+                          if item.kwargs["text"] == "Start preview")
+            self.assertEqual(button["state"], "disabled")
+            button["command"]()
+        with patch.dict(sys.modules, tkinter=tk):
+            with self.assertRaisesRegex(ValueError, "No prepared"):
+                builder.choose_prepared(parent, [])
+            self.assertIsNone(builder.choose_prepared(parent, [build]))
+            menu.current.assert_not_called()
+            self.assertEqual(tk.ttk.Combobox.call_args.kwargs["values"], [build.label()])
+            self.assertEqual(tk.ttk.Combobox.call_args.kwargs["state"], "readonly")
+            parent.wait_window.side_effect = confirm
+            self.assertEqual(builder.choose_prepared(parent, [build]), build.iso)
+            self.assertIn(build.iso, tk.StringVar.return_value.set.call_args.args[0])
+            notice = tk.ttk.Label.call_args.kwargs["text"]
+            for text in ("real Windows apps", "Linux", "matching Tiny11", "Administrator",
+                         "temporary offline", "discarded", "view only"):
+                self.assertIn(text, notice)
+
     def test_refresh_preview_reuses_source_and_diagnostics_are_opt_in(self):
         args = self.compact_inputs()
         args.refresh, args.source, args.source_sha256 = True, args.tiny11_iso, "d"*64
@@ -134,11 +226,14 @@ class BuilderTests(unittest.TestCase):
         tk.BooleanVar.side_effect = tk.StringVar.side_effect = variable
         with patch.dict(sys.modules, tkinter=tk), patch.object(builder.subprocess, "Popen") as run, \
                 patch.object(builder, "command", return_value=["build"]) as build:
-            builder.window(args)
+            with patch.dict(os.environ, OSWIZ_TOOLS_SHA256=""):
+                builder.window(args)
+            self.assertNotIn("Preview Windows apps…", controls)
             self.assertFalse(any("diagnostic" in label for label in controls))
             for name in ("recovery.efi", "OpenHfsPlus.efi"):
                 (args.output.parent / name).touch()
-            builder.window(args)
+            with patch.dict(os.environ, OSWIZ_TOOLS_SHA256="a"*64):
+                builder.window(args)
             diag = next(control for label, control in controls.items() if "diagnostic" in label)
             diag.options["variable"].get.return_value = True
             status = next(var for label, var in variables.items() if str(label).startswith("Creating an ISO"))
@@ -164,6 +259,21 @@ class BuilderTests(unittest.TestCase):
             controls["Create ISO"].options["command"]()
             build.assert_called_once_with(args)
             run.assert_called_with(["build"])
+            apps = controls["Preview Windows apps…"].options["command"]
+            run.reset_mock()
+            proc.poll.side_effect = [0]
+            with patch.dict(os.environ, OSWIZ_TOOLS_SHA256="a"*64), \
+                    patch.object(builder, "prepared_builds", return_value=[]) as matches, \
+                    patch.object(builder, "choose_prepared", side_effect=[None, "9"*64]):
+                apps()
+                run.assert_not_called()
+                apps()
+                self.assertEqual(matches.call_count, 2)
+            cmd = run.call_args.args[0]
+            self.assertEqual(cmd[cmd.index("--prepared-apps")+1], "9"*64)
+            self.assertIn("--sierra-diagnostics", cmd)
+            self.assertNotIn("--save-after-preview", cmd)
+            self.assertIn("discarded", status.set.call_args.args[0])
             tk.messagebox.showerror.assert_not_called()
 
     def test_partial(self):

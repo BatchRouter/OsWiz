@@ -249,6 +249,24 @@ guest filesystem integrity or the availability of Screen Sharing.
 framework start prints the NAT adapter's MAC address. Wait for the guest
 login screen or Setup Assistant before interacting with the OS.
 
+### Trace the guest display during boot
+
+```sh
+OSWIZ_MAC_DISPLAY_TRACE=1 "$tool" boot "$vm"
+```
+
+Resize the native window twice and compare the reported pixel sizes with
+the guest display settings. Local stderr shows elapsed milliseconds since
+observer setup, the initial display size (`attached`), the size at successful
+VM start (`started`) and each [completed display reconfiguration](https://developer.apple.com/documentation/virtualization/vzgraphicsdisplayobserver/displaydidendreconfiguration%28_%3A%29)
+(`reconfigured`). The latter means frame updates arrived at the requested
+configuration. The dimensions can repeat. The window uses points, which
+can differ from guest pixels. A missing size prints `unavailable`.
+
+The trace is off by default and only runs on boot. It captures no pixels
+and sends no installer events. Check the visible login or setup screen
+and its response to input separately.
+
 ## Transfer guest tools offline
 
 If you started with `--guest-tools`, go straight to step 1 below.

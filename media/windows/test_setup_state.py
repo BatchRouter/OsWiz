@@ -39,6 +39,29 @@ class StateTests(unittest.TestCase):
             self.assertEqual({p.name for p in self.path.iterdir()}, {"test.raw", "vars.fd", "state.json", "lock"})
         self.create.assert_called_once()
 
+    def test_read_only_preview_requires_an_enrolled_preview(self):
+        for resume, tools in ((True, None), (False, "e" * 64)):
+            with self.assertRaisesRegex(ValueError, "previously enrolled"), self.open(
+                    resume, read_only_preview=True, preview_tools_sha256=tools):
+                self.fail("read-only session created an installation")
+        self.assertFalse(self.path.exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows sharing locks")
+    def test_read_only_preview_holds_both_files_until_exit(self):
+        opts = dict(preview_tools_sha256="e" * 64)
+        with self.open(False, **opts):
+            pass
+        with self.assertRaises(ValueError), self.open(read_only_preview=True, preview_tools_sha256="f" * 64):
+            self.fail("accepted unregistered tools")
+        with self.open(read_only_preview=True, **opts) as state:
+            for path in (state.disk, state.variables):
+                self.assertTrue(path.read_bytes())
+                with self.assertRaises(OSError), path.open("r+b"):
+                    self.fail("writable media while the VM could be running")
+        for path in (state.disk, state.variables):
+            with path.open("r+b"):
+                pass
+
     def test_exclusion_and_release_on_exception(self):
         with self.assertRaisesRegex(RuntimeError, "guest stopped"):
             with self.open(False):

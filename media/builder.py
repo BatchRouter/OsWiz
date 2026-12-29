@@ -1,8 +1,10 @@
 """Build a private OsWiz ISO using a trusted desktop base on Linux or Windows/WSL."""
 import argparse
+import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 
@@ -122,13 +124,101 @@ def diagnostic_tools():
         raise ValueError("Sierra diagnostics need the local recovery loader and HFS driver")
 
 
-def preview_command(args, *, save=False, diagnostics=False):
+def prepared_enabled(library):
+    if not library:
+        return False
+    import vm_library
+    try:
+        vm_library.kit_pin("TOOLS")
+    except ValueError:
+        return False
+    return True
+
+
+def prepared_builds(args):
+    """Filter by declared DVD identity only. The worker verifies the locked media and disk."""
+    import vm_library
+    from windows.slim.tiny11 import report_info
+
+    if args.refresh:
+        vm_library.check_source(args.source.absolute())
+        with Disc(args.source) as cd:
+            dvd = cd.section(vm_library.WINDOWS[0])[1]
+            intel = cd.section(vm_library.INTEL)[1]
+            cd.unchanged()
+    else:
+        report = vm_library.local(args.tiny11_report.absolute())
+        info = report.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 16 << 20:
+            raise ValueError("Expected a regular local Tiny11 job report")
+        dvd, _ = report_info(json.loads(report.read_text(encoding="utf-8-sig")), args.tiny11_iso.lstat().st_size)
+        intel = digest(args.intel_sha256)
+    # A compact DVD has no registered identity. Include the source build itself if ready.
+    target = argparse.Namespace(iso=None, dvd=dvd, intel=intel)
+    return vm_library.compatible_previews(args.vm_library, vm_library.entries(args.vm_library), target)
+
+
+def choose_prepared(parent, builds):
+    import tkinter as tk
+    from tkinter import ttk
+    if not builds:
+        raise ValueError("No prepared Windows lab matches this Tiny11 DVD and the current tools. "
+                         "No installation will be created.")
+    dialog = tk.Toplevel(parent)
+    dialog.title("Preview Windows apps")
+    dialog.transient(parent)
+    panel = ttk.Frame(dialog, padding=18)
+    panel.pack(fill="both", expand=True)
+    ttk.Label(panel, text="Choose the original build of a prepared Windows lab").pack(anchor="w")
+    menu = ttk.Combobox(panel, state="readonly", width=76, values=[b.label() for b in builds])
+    menu.pack(fill="x", pady=8)
+    identity = tk.StringVar(master=dialog)
+    ttk.Label(panel, textvariable=identity).pack(anchor="w")
+    ttk.Label(panel, wraplength=530, justify="left", text=(
+        "Run real Windows apps inside OsWiz Linux with the exact matching Tiny11 DVD. "
+        "Windows signs in automatically as Administrator in a temporary offline session. "
+        "All Windows changes are discarded. The Intel installer is view only.")).pack(anchor="w", pady=12)
+    selected = None
+
+    def confirm():
+        nonlocal selected
+        index = menu.current()
+        if 0 <= index < len(builds):
+            selected = builds[index].iso
+            dialog.destroy()
+
+    launch = ttk.Button(panel, text="Start preview", command=confirm, state="disabled")
+    launch.pack(side="right")
+    ttk.Button(panel, text="Cancel", command=dialog.destroy).pack(side="right", padx=8)
+
+    def show_build(_event):
+        index = menu.current()
+        if 0 <= index < len(builds):
+            identity.set("ISO SHA-256   " + builds[index].iso)
+            launch.state(["!disabled"])
+
+    menu.bind("<<ComboboxSelected>>", show_build)
+    dialog.wait_visibility()
+    dialog.grab_set()
+    menu.focus_set()
+    parent.wait_window(dialog)
+    return selected
+
+
+def preview_command(args, *, save=False, diagnostics=False, prepared_apps=None):
     """Boot the compact DVD. Only the explicit save action may export it."""
     if os.name != "nt":
         raise ValueError("The compact VM preview requires Windows and WHPX")
     result = [sys.executable, "-B", "-u", str(HERE / "windows" / "quick_preview.py"),
               "--boot", "--base-iso", str(args.base_iso.absolute()),
               "--base-sha256", digest(args.base_sha256)]
+    if prepared_apps is not None:
+        if save:
+            raise ValueError("A prepared Windows app preview cannot save an ISO")
+        if not prepared_enabled(getattr(args, "vm_library", None)):
+            raise ValueError("Configure the VM library and trusted tools for prepared apps")
+        result.extend(["--prepared-apps", digest(prepared_apps), "--vm-library",
+                       str(args.vm_library.absolute()), "--app-kit", str(HERE.parent)])
     if save:
         out = args.output
         if not out or out.suffix.lower() != ".iso" or not out.parent.is_dir() or os.path.lexists(out):
@@ -257,7 +347,7 @@ def window(args):
                   wraplength=480).grid(row=16, column=0, columnspan=2, sticky="w", pady=(8, 0))
         ttk.Checkbutton(panel, text="Request button access on the next Mac connection here",
                         variable=mac_buttons).grid(row=17, column=0, columnspan=2, sticky="w", pady=(4, 0))
-    def start(preview=False, save=False):
+    def start(preview=False, save=False, apps=False):
         try:
             for key, var in entries.items():
                 text = var.get().strip()
@@ -273,11 +363,18 @@ def window(args):
                     args.macos = args.macos_sha256 = None
             args.stock, args.require_all = stock.get(), require.get()
             argv = preview_command(args, save=save, diagnostics=diagnostics.get()) if preview else command(args)
+            if apps:
+                # Check the form before opening a source or offering any lab disk.
+                selected = choose_prepared(root, prepared_builds(args))
+                if selected is None:
+                    return
+                argv = preview_command(args, diagnostics=diagnostics.get(), prepared_apps=selected)
             proc = subprocess.Popen(argv)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             messagebox.showerror("Check your media", str(error))
             return
-        status.set("Previewing and saving the same ISO after a successful session…" if save else
+        status.set("Verifying the prepared Windows lab and Intel installer…" if apps else
+                   "Previewing and saving the same ISO after a successful session…" if save else
                    "Verifying media and opening a read-only VM…" if preview else
                    "Verifying and building… See the terminal for progress.")
         for action in actions:
@@ -298,6 +395,8 @@ def window(args):
                 status.set("Preview ended before the checks completed. No ISO was saved.")
             elif proc.returncode:
                 status.set("Check the terminal for the media or preview error.")
+            elif apps:
+                status.set("Preview closed. Windows changes were discarded.")
             elif preview and not save:
                 status.set("Preview closed. No ISO or VM disk was saved.")
             elif "--vm-library" in argv:
@@ -330,6 +429,12 @@ def window(args):
                                          "(included in the saved preview ISO)", variable=diagnostics)
             diagnostic.grid(row=20, column=0, columnspan=3, sticky="w", pady=(8, 0))
             actions.append(diagnostic)
+        if prepared_enabled(library):
+            apps = ttk.Button(panel, text="Preview Windows apps…", command=lambda: start(True, apps=True))
+            apps.grid(row=21, column=2, sticky="e", pady=(8, 0))
+            actions.append(apps)
+            ttk.Label(panel, text="Choose a prepared Windows lab to run beside the Intel installer in Linux.",
+                      wraplength=480).grid(row=21, column=0, columnspan=2, sticky="w", pady=(8, 0))
     root.mainloop()
 
 

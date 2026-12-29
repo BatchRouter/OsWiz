@@ -9,6 +9,26 @@ struct PortableTests {
     }
 
     static func run(_ root: URL) throws {
+        let initial = CGSize(width: 1600, height: 1000)
+        let resized = CGSize(width: 2240, height: 1400)
+        guard DisplayTrace(setting: nil, now: 0) == nil,
+              DisplayTrace(setting: "true", now: 0) == nil,
+              let trace = DisplayTrace(setting: "1", now: 10_000_000),
+              trace.line(.attached, size: initial, now: 10_000_000) ==
+                "oswiz-display +0ms attached pixels=1600x1000\n",
+              trace.line(.started, size: initial, now: 15_900_000) ==
+                "oswiz-display +5ms started pixels=1600x1000\n",
+              trace.line(.reconfigured, size: resized, now: 30_000_000) ==
+                "oswiz-display +20ms reconfigured pixels=2240x1400\n",
+              trace.line(.reconfigured, size: resized, now: 32_000_000) ==
+                "oswiz-display +22ms reconfigured pixels=2240x1400\n",
+              trace.line(.attached, size: nil, now: 0) ==
+                "oswiz-display +0ms attached pixels=unavailable\n",
+              trace.line(.started, size: .zero, now: 11_000_000) ==
+                "oswiz-display +1ms started pixels=unavailable\n"
+        else { throw HostError("Invalid local display diagnostics") }
+        print("PASS opt-in display timing, repeated resize and missing display")
+
         try reject("unknown packet type") { _ = try FeedPacket.encode(0, Data([1])) }
         try reject("oversized event") { _ = try FeedPacket.encode(77, Data(count: 513)) }
         try reject("oversized PNG") { _ = try FeedPacket.encode(80, Data(count: (4 << 20) + 1)) }
