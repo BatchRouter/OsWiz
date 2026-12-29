@@ -60,7 +60,7 @@ USB and helper disc without reaching the first checkpoint in ten minutes.
 Keep the RAM option off in regular kits until deployment and first boot
 have been verified. The prepared-disk preview remains available.
 
-During deployment and Windows app startup, GuestWiz polls
+During deployment and the first Windows startup on that RAM disk, GuestWiz polls
 [`query-status`](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html#command-QMP-query-status)
 every three seconds while the control channel responds. A stopped CPU
 can leave a responsive monitor and a static frame. Check for
@@ -69,6 +69,13 @@ installation. The panel reports the failure and ShellWiz remains usable.
 Once the helper sends READY, normal shutdown and disk verification take
 over. The separate deployment deadlines still cover running guests
 that never reach the next checkpoint.
+
+The prepared-disk path retains its existing startup checks. In two
+nested tests with the additional three-second polling, Windows itself
+showed a blue screen while QEMU still reported a running VM. The
+original launcher and a build limited to polling fresh installs both
+reached Notepad and accepted keyboard input on the same prepared disk.
+The comparison does not identify the cause of the Windows crash.
 
 Check for `OW_LINUX_FRESH_DVD`, `OW_LINUX_DVD_VERIFIED`, the eight
 `OW_LINUX_DEPLOY` notices, `OW_LINUX_FRESH_GPT` and a separate

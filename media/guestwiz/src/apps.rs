@@ -228,7 +228,7 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener, fresh: bool) -> io::R
                 _ => {}
             }
         }
-        if !linked && !stopping && Instant::now() >= health_at {
+        if fresh && !linked && !stopping && Instant::now() >= health_at {
             vm.check_execution()?;
             health_at = Instant::now() + Duration::from_secs(3);
         }
