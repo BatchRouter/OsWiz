@@ -205,6 +205,76 @@ jobs:
         shell: powershell
         run: .\media\windows\slim\Test-Offline.ps1 -TempRoot $env:RUNNER_TEMP
 
+  x11-guest:
+    if: inputs.profile == 'mac-link'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    outputs:
+      kernel: ${{ steps.guest.outputs.kernel }}
+      initrd: ${{ steps.guest.outputs.initrd }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Boot the Linux viewer and require the exact XTest return packet
+        id: guest
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y --no-install-recommends gcc libc6-dev libx11-dev libxtst-dev xvfb \
+            x11-xkb-utils xkb-data busybox-static kmod zstd cpio gzip qemu-system-x86 seabios
+          lab=media/integration/macwindows/live
+          bash "$lab/build.sh" "$RUNNER_TEMP/guest"
+          python3 -B "$lab/verify.py" "$RUNNER_TEMP/guest" --synthetic
+          cd "$RUNNER_TEMP/guest"
+          echo "kernel=$(sha256sum vmlinuz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "initrd=$(sha256sum initrd.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: oswiz-x11-probe
+          path: |
+            ${{ runner.temp }}/guest/vmlinuz
+            ${{ runner.temp }}/guest/initrd.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  mac-linux:
+    needs: x11-guest
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: oswiz-x11-probe
+          path: ${{ runner.temp }}/guest
+      - name: Return a Linux X11 click to a live AppKit window over VirtIO
+        env:
+          KERNEL_SHA: ${{ needs.x11-guest.outputs.kernel }}
+          INITRD_SHA: ${{ needs.x11-guest.outputs.initrd }}
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          test "$(uname -m)" = arm64
+          cd "$RUNNER_TEMP/guest"
+          echo "$KERNEL_SHA  vmlinuz" | shasum -a 256 -c -
+          echo "$INITRD_SHA  initrd.gz" | shasum -a 256 -c -
+          command -v qemu-system-x86_64 || brew install --force-bottle qemu
+          qemu-system-x86_64 --version
+          cd "$GITHUB_WORKSPACE/media/macos/windows"
+          xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O \
+            -target arm64-apple-macosx14.4 -D OSWIZ_APPKIT_TEST \
+            -framework ScreenCaptureKit -framework AppKit -framework CoreMedia \
+            -framework CoreVideo -framework ApplicationServices \
+            WindowLink.swift Windows.swift Capture.swift LiveCaptureTest.swift -o "$RUNNER_TEMP/live-test"
+          python3 -B ../../integration/macwindows/live/verify.py "$RUNNER_TEMP/guest" --owned-panels "$RUNNER_TEMP/live-test"
+
   make-video:
     if: inputs.profile == 'playback'
     runs-on: ubuntu-24.04

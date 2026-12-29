@@ -1,0 +1,31 @@
+#!/bin/sh
+# PID 1 of the disposable X11 test guest. This image has no disks or NIC.
+set -eu
+[ "$$" = 1 ] || exit 1
+export PATH=/bin:/usr/bin HOME=/tmp LANG=C DISPLAY=:91 OSWIZ_X11_TEST=owned-panels
+finish() {
+    echo OW_X11_FAILED
+    poweroff -f
+}
+trap finish EXIT
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+exec </dev/null >/dev/ttyS0 2>&1
+echo OW_X11_INIT
+mkdir -p /dev/shm
+mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+mkdir -m 1777 /tmp/.X11-unix
+mkdir -m 700 /run/test
+chown 65534:65534 /run/test
+/modules.sh
+for i in $(seq 1 200); do
+    if [ -c /dev/vport0p1 ]; then break; fi
+    sleep 0.05
+done
+[ "$(cat /sys/class/virtio-ports/vport0p1/name)" = "ow.mac" ]
+echo OW_X11_PORT
+/bin/relay
+echo OW_X11_COMPLETE
+trap - EXIT
+poweroff -f
