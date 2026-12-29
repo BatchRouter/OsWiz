@@ -99,7 +99,8 @@ class PreflightTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Insufficient space"):
                     preflight.inspect(path, expected, 1, extract=destination)
             self.assertFalse(destination.exists())
-            result = preflight.inspect(path, expected, 1, extract=destination)
+            with patch.object(stage_udf.shutil, "disk_usage", return_value=SimpleNamespace(free=1 << 30)):
+                result = preflight.inspect(path, expected, 1, extract=destination)
             tree = Path(result["source_dir"])
             self.assertEqual(tree, destination / "media")
             self.assertEqual(result["install_sha256"], sha256(payload).hexdigest())

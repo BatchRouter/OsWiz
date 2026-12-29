@@ -58,11 +58,25 @@ class StagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Fragmented"):
             stage.check_extents(record, 2052)
 
+    def test_reserve_includes_file_contents_and_allocation(self):
+        required = (512 << 20) + 4096 + 4
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "new"
+            with patch.object(stage.shutil, "disk_usage", return_value=SimpleNamespace(free=required - 1)):
+                with self.assertRaisesRegex(ValueError, "Insufficient space"), stage.staging(dest) as root:
+                    stage.extract(DVD(), root, "/install.esd")
+            self.assertFalse(dest.exists())
+            with patch.object(stage.shutil, "disk_usage", return_value=SimpleNamespace(free=required)):
+                with stage.staging(dest) as root:
+                    result = stage.extract(DVD(), root, "/install.esd")
+                    self.assertEqual(result["staged_bytes"], 4)
+
+    @patch.object(stage.shutil, "disk_usage", new=lambda _: SimpleNamespace(free=1 << 30))
     def test_cleanup_on_short_extra_or_altered_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "new"
             for data in (b"abc", b"abcde"):
-                with self.assertRaises(ValueError), stage.staging(dest) as root:
+                with self.assertRaisesRegex(ValueError, "Short|Extra"), stage.staging(dest) as root:
                     stage.extract(DVD(content=data), root, "/install.esd")
                 self.assertFalse(dest.exists())
             original = Path.open
@@ -75,6 +89,7 @@ class StagingTests(unittest.TestCase):
                     stage.extract(DVD(), root, "/install.esd")
             self.assertFalse(dest.exists())
 
+    @patch.object(stage.shutil, "disk_usage", new=lambda _: SimpleNamespace(free=1 << 30))
     def test_unrelated_data_survives_interruption(self):
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "new"
