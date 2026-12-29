@@ -8,6 +8,7 @@ optical previews, temporary Windows installation and prepared app sessions.
 
 | Question | Evidence and next decision |
 | --- | --- |
+| Can we retest a new desktop without saving another multi-gigabyte ISO? | [Compact optical preview](../../media/COMPACT-PREVIEW.md) describes the verified layout, the two real guests and the limits of the boot test. |
 | Why do the two previews sometimes stop? | [Nested KVM faults](nested-kvm-fault.md) decodes the failing fetch and compares processor count, acceleration and CPU placement. |
 | How far did Sierra actually boot? | [Darwin diagnostics](darwin-boot-diagnostics.md) compares nine serial captures with XNU source and explains why a moving pointer is insufficient evidence of Recovery. |
 | Which Mac media can reach an installer? | [Mac platform options](mac-platform-options.md) distinguishes Intel EFI, OpenCore and Apple silicon restore images. It lists separate tests for restore, boot and app windows. |

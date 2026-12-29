@@ -1,5 +1,9 @@
 # OsWiz boot media
 
+[Preview without saving](COMPACT-PREVIEW.md) tests Tiny11 and Intel EFI
+media on the Linux desktop in a single 1080p Windows-hosted VM. It can
+reuse a previous combined ISO without writing another full copy.
+
 [Create an ISO and boot SetupWiz](setupwiz/README.md). The Linux installer
 runs inside ShellWiz. It displays Windows Setup, with optional controls and
 a [restartable Windows disk](windows/setup_state.md). The WHPX lab runs

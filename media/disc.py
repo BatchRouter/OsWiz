@@ -100,7 +100,9 @@ class Archive(io.RawIOBase):
         if not count:
             return b""
         offset = self.region.start + self.pos
-        if hasattr(os, "pread"):
+        if hasattr(self.stream, "read_at"):
+            data = self.stream.read_at(offset, count)
+        elif hasattr(os, "pread"):
             data = os.pread(self.stream.fileno(), count, offset)
         else:
             # Windows lacks pread. The inspector owns this one stream for
@@ -133,24 +135,28 @@ class Disc:
             self.identity = os.fstat(self.stream.fileno())
             if not stat.S_ISREG(self.identity.st_mode) or not os.path.samestat(before, self.identity):
                 raise ValueError("Expected an optical image file")
-            pvd = self.read(Extent(16 * SECTOR, SECTOR), SECTOR)
-            if (pvd[:7] != b"\x01CD001\x01" or pvd[40:72].rstrip() != b"OSWIZ"
-                    or both(pvd, 128, 2) != SECTOR):
-                raise ValueError("Expected an OsWiz CD")
-            self.limit = both(pvd, 80) * SECTOR
-            if self.limit > self.identity.st_size:
-                raise ValueError("Truncated optical image")
-            _, self.root = record(pvd[156:156 + pvd[156]], self.limit)
-            manifest = self.read(self.locate("manifest.json"), MAX_MANIFEST)
-            self.meta = json.loads(manifest, object_pairs_hook=unique)
-            profiles = ("ShellWiz", "ShellWiz-UEFI-probe", "ShellWiz-UEFI-load", "ShellWiz-UEFI-start") if allow_probe else ("ShellWiz",)
-            if (not isinstance(self.meta, dict) or self.meta.get("format") != 1
-                    or self.meta.get("boot") != ["GRUB BIOS", "KernelWiz", "Linux"]
-                    or self.meta.get("profile") not in profiles or not isinstance(self.meta.get("files"), dict)):
-                raise ValueError("Expected an OsWiz desktop manifest")
+            self._read_volume(allow_probe)
         except BaseException:
             self.stream.close()
             raise
+
+    def _read_volume(self, allow_probe=False):
+        """Parse either a pinned ISO or an internally assembled, checked optical stream."""
+        pvd = self.read(Extent(16 * SECTOR, SECTOR), SECTOR)
+        if (pvd[:7] != b"\x01CD001\x01" or pvd[40:72].rstrip() != b"OSWIZ"
+                or both(pvd, 128, 2) != SECTOR):
+            raise ValueError("Expected an OsWiz CD")
+        self.limit = both(pvd, 80) * SECTOR
+        if self.limit > self.identity.st_size:
+            raise ValueError("Truncated optical image")
+        _, self.root = record(pvd[156:156 + pvd[156]], self.limit)
+        manifest = self.read(self.locate("manifest.json"), MAX_MANIFEST)
+        self.meta = json.loads(manifest, object_pairs_hook=unique)
+        profiles = ("ShellWiz", "ShellWiz-UEFI-probe", "ShellWiz-UEFI-load", "ShellWiz-UEFI-start") if allow_probe else ("ShellWiz",)
+        if (not isinstance(self.meta, dict) or self.meta.get("format") != 1
+                or self.meta.get("boot") != ["GRUB BIOS", "KernelWiz", "Linux"]
+                or self.meta.get("profile") not in profiles or not isinstance(self.meta.get("files"), dict)):
+            raise ValueError("Expected an OsWiz desktop manifest")
 
     def __enter__(self):
         return self

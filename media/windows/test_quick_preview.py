@@ -1,0 +1,142 @@
+"""No installation, virtualization or external files needed."""
+from contextlib import contextmanager, nullcontext, redirect_stderr
+import io
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import quick_preview as preview
+import direct_desktop as direct
+
+
+class CompactPreview(unittest.TestCase):
+    def setUp(self):
+        self.base = ["--base-iso", "base.iso", "--base-sha256", "a" * 64]
+        self.source = ["--source", "previous.iso", "--source-sha256", "b" * 64]
+        self.pair = ["--tiny11-iso", "win.iso", "--tiny11-report", "report.json",
+                     "--intel-iso", "intel.iso", "--intel-sha256", "c" * 64]
+
+    def test_exactly_one_mode_and_one_complete_source(self):
+        for argv in [[], ["--check-only"], self.source, self.pair,
+                     ["--boot", "--check-only", *self.source], ["--boot", *self.pair[:-2]],
+                     ["--boot", *self.source, *self.pair], ["--boot", *self.source[:-2]]]:
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                preview.arguments(self.base + argv)
+        for option in (self.pair, self.source):
+            args = preview.arguments([*self.base, "--check-only", *option])
+            self.assertTrue(args.check_only)
+            self.assertFalse(args.boot)
+
+    def test_input_pin_fails_closed_and_unlocks(self):
+        events = []
+
+        @contextmanager
+        def lock(path):
+            events.append("lock")
+            try:
+                yield path
+            finally:
+                events.append("release")
+
+        args = preview.arguments(self.base + self.source + ["--boot"])
+        with (patch.object(preview, "locked_file", lock),
+              patch.object(preview, "Disc", return_value=nullcontext(Mock())),
+              patch.object(preview, "pin", side_effect=ValueError("digest")),
+              patch.object(preview, "author") as write, self.assertRaisesRegex(ValueError, "digest")):
+            with preview.prepare(args, Path.cwd()):
+                self.fail("unexpected preview")
+        self.assertEqual(events, ["lock", "release"])
+        write.assert_not_called()
+
+    def test_check_memory_before_launch(self):
+        for ram, commit in ((9, 20), (20, 9), (10, 10)):
+            def fill(status):
+                status._obj[2] = ram << 30
+                status._obj[4] = commit << 30
+                return True
+
+            win = SimpleNamespace(kernel32=SimpleNamespace(GlobalMemoryStatusEx=fill))
+            with patch.object(preview.ctypes, "windll", win, create=True):
+                if min(ram, commit) < 10:
+                    with self.assertRaisesRegex(ValueError, "10 GiB"):
+                        preview.check_memory()
+                else:
+                    preview.check_memory()
+
+    def test_check_only_never_opens_a_machine_and_boot_holds_inputs(self):
+        events = []
+
+        @contextmanager
+        def prepare(args, folder):
+            events.append("locked")
+            try:
+                yield Mock(), folder / "preview.vmdk"
+            finally:
+                events.append("released")
+
+        with (patch.object(preview.sys, "platform", "win32"),
+              patch.object(preview.shutil, "which", return_value="qemu"),
+              patch.object(preview.tempfile, "TemporaryDirectory", return_value=nullcontext(".")),
+              patch.object(preview.setup_state, "_mkdir"), patch.object(preview.setup_state, "_private", return_value=True),
+              patch.object(preview, "prepare", prepare), patch.object(direct, "process") as process,
+              patch.object(preview, "check_memory") as memory,
+              patch.object(preview.setup_host, "wait_shell", side_effect=lambda _: events.append("active"))):
+            # A CI checkout can exceed the AF_UNIX limit. Keep the synthetic
+            # private directory short without opening a socket or touching it.
+            with patch.object(Path, "absolute", return_value=Path(Path.cwd().anchor)):
+                preview.run(preview.arguments(self.base + self.pair + ["--check-only"]))
+                process.assert_not_called()
+                memory.assert_not_called()
+                self.assertEqual(events, ["locked", "released"])
+                desktop = Mock()
+                desktop.transcript.return_value = ""
+                process.return_value = nullcontext((desktop, None))
+                preview.run(preview.arguments(self.base + self.source + ["--boot"]))
+                self.assertEqual(events[-3:], ["locked", "active", "released"])
+                memory.assert_called_once_with()
+                options = process.call_args.kwargs
+                self.assertEqual(options.pop("preview_drive").name, "preview.vmdk")
+                self.assertEqual(options, dict(installer=True, local_display=True, boot_disc=True))
+                for marker in ("OW_LINUX_MANAGER_FAILED", "OW_LINUX_PREVIEW_LOST Windows InvalidData"):
+                    desktop.transcript.return_value = marker
+                    with self.assertRaises(RuntimeError):
+                        preview.run(preview.arguments(self.base + self.source + ["--boot"]))
+                    self.assertEqual(events[-1], "released")
+
+    def test_only_one_optical_drive_and_no_ports(self):
+        cd = object.__new__(preview.LogicalDisc)
+        cd.meta = {"desktop_mode": "kernelwiz-handoff-v1", "guest_media": "ahci-v1"}
+        cd.section = lambda _: (SimpleNamespace(start=2, length=16), None)
+        cd.stream = io.BytesIO(b"--OSWIZL2\x08" + bytes(8))
+        path = Path.cwd() / "preview.vmdk"
+        kwargs = dict(installer=True, boot_disc=True, local_display=True, preview_drive=path)
+        cmd, ports = direct.command("qemu", cd, **kwargs)
+        self.assertFalse(ports)
+        self.assertIn("-S", cmd)
+        self.assertEqual(cmd.count("-drive"), 1)
+        self.assertTrue(cmd[cmd.index("-drive") + 1].endswith("readonly=on,file=" + str(path)))
+        self.assertEqual(cmd[cmd.index("-nic") + 1], "none")
+        self.assertNotIn("-blockdev", cmd)
+        for change in (dict(installer=False), dict(boot_disc=False), dict(local_display=False), dict(fresh=()),
+                       dict(mac_apps=True), dict(local_apps=()), dict(local_sierra=()), dict(local_pair=()),
+                       dict(preview_drive=Path("preview.vmdk"))):
+            with self.assertRaisesRegex(ValueError, "diskless"):
+                direct.command("qemu", cd, **{**kwargs, **change})
+
+    def test_bad_block_graph_never_resumes_cpus(self):
+        session = Mock()
+        cd = Mock()
+        folder = Path.cwd()
+        log = Mock()
+        log.makefile.return_value = nullcontext(io.BytesIO())
+        with (patch.object(direct, "command", return_value=(["qemu"], [])),
+              patch.object(direct.whpx, "process", return_value=nullcontext((session, Mock()))),
+              patch.object(direct.setup_host, "cable", return_value=nullcontext(log)),
+              patch.object(direct, "Desktop"), patch.object(direct.threading, "Thread"),
+              patch.object(preview.preview_drive, "check_drive", side_effect=ValueError("drive")),
+              self.assertRaisesRegex(ValueError, "drive")):
+            with direct.process("qemu", cd, folder, folder / "log", installer=True, boot_disc=True,
+                                local_display=True, preview_drive=folder / "preview.vmdk"):
+                self.fail("unexpected resume")
+        session.request.assert_not_called()

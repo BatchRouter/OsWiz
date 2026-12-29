@@ -96,7 +96,7 @@ impl Kind {
         }
     }
 
-    fn args(self, ready: bool, boot_disc: bool, paired_windows: bool) -> Vec<String> {
+    fn args(self, ready: bool, boot_disc: bool, paired_apps: bool) -> Vec<String> {
         let kvm = self.use_kvm(ready);
         let cpu = match self {
             Self::Sierra | Self::SierraConsole => "Penryn",
@@ -133,7 +133,8 @@ impl Kind {
             "-smp",
             if kvm
                 && (self == Self::Deploy
-                    || (paired_windows && matches!(self, Self::Apps | Self::Windows)))
+                    || (boot_disc && self == Self::Windows)
+                    || (paired_apps && self == Self::Apps))
             {
                 "1"
             } else if kvm && self == Self::Windows {
@@ -533,15 +534,16 @@ impl Machine {
         control.set_read_timeout(Some(Duration::from_secs(timeout)))?;
         control.set_write_timeout(Some(Duration::from_secs(2)))?;
         let local_recovery = kind == Kind::Apps && Path::new(super::SIERRA_START).exists();
-        let efi_preview = kind == Kind::Windows && views.is_some_and(|v| v.generic_efi);
         if local_recovery && kvm {
             println!("OW_LINUX_APP_PAIRED_CPUS 1");
         }
-        if efi_preview && kvm {
+        // Nested WinPE failed after drawing Setup with four CPUs alongside
+        // both Sierra Recovery and generic EFI media on the boot DVD.
+        if kind == Kind::Windows && views.is_some() && kvm {
             println!("OW_LINUX_WINDOWS_PAIRED_CPUS 1");
         }
         let child = Command::new("/opt/guestwiz/loader")
-            .args(kind.args(kvm, views.is_some(), local_recovery || efi_preview))
+            .args(kind.args(kvm, views.is_some(), local_recovery))
             .current_dir(dir)
             .env_clear()
             .env("QEMU_MODULE_DIR", "/opt/guestwiz/lib")
@@ -861,10 +863,10 @@ mod tests {
             let mut accelerated = kind.args(true, false, false);
             assert_eq!(kind.args(false, false, true), soft);
             let mut paired = kind.args(true, false, true);
-            if matches!(kind, Kind::Apps | Kind::Windows) {
+            if kind == Kind::Apps {
                 let i = paired.iter().position(|v| v == "-smp").unwrap() + 1;
                 assert_eq!(paired[i], "1");
-                paired[i] = if kind == Kind::Windows { "4" } else { "2" }.into();
+                paired[i] = "2".into();
             }
             assert_eq!(paired, accelerated);
             if matches!(kind, Kind::Sierra | Kind::SierraConsole) {
@@ -880,6 +882,19 @@ mod tests {
             }
             assert_eq!(accelerated, soft);
         }
+    }
+
+    #[test]
+    fn kvm_windows_on_the_boot_dvd_uses_one_cpu_for_both_intel_profiles() {
+        for generic in [true, false] {
+            let view = Some((Profile::Installers, generic));
+            assert!(projection_matches(Kind::Windows, view));
+            let args = Kind::Windows.args(true, view.is_some(), false);
+            assert!(args.windows(2).any(|p| p == ["-smp", "1"]));
+            assert!(args.windows(2).any(|p| p == ["-accel", "kvm"]));
+        }
+        let soft = Kind::Windows.args(false, true, false);
+        assert!(soft.windows(2).any(|p| p == ["-smp", "2"]));
     }
 
     #[test]

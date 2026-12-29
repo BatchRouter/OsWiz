@@ -193,9 +193,10 @@ separate desktop CD still use these three read-only virtio views for Sierra.
 
 The manager checks the device types, read-only flags, serials and size
 bounds before changing access in devtmpfs. Each child has its own
-unprivileged uid, RAM-only firmware variables, two software CPUs or
-four [accelerated Windows CPUs](#accelerate-windows-inside-linux),
-2 GiB of guest memory and a private QMP connection. The Windows DVD
+unprivileged uid, RAM-only firmware variables, 2 GiB of guest memory
+and a private QMP connection. Software emulation uses two CPUs.
+[Accelerated Windows](#accelerate-windows-inside-linux) uses one CPU
+for both boot DVD pairings and four with the earlier virtio views. The Windows DVD
 receives a short series of F9 boot keys. Both guests have no installation
 disk or network interface. The protocol is the existing SetupWiz
 `OWS1` profile 130. Only the exact preview request, frame acknowledgements
@@ -226,6 +227,11 @@ VM. The default launcher connects the VMWiz display port. A build with
 the [local VGA console](../desktop/README.md#standard-qemu-window) can
 also run in QEMU's own window. Both paths use a 1920 × 1080 desktop.
 The previews fit inside SetupWiz.
+
+The [compact preview](../COMPACT-PREVIEW.md) also uses this profile.
+Look for `OW_LINUX_WINDOWS_PAIRED_CPUS 1` when Windows uses KVM
+alongside generic Intel EFI or Sierra on the boot DVD. This reduces
+concurrent work. A Windows VM process still exited early in one trial.
 
 1. Follow [Build a private desktop](#build-a-private-desktop) below. Use
    the same pinned Ubuntu package as the optional KVM instructions.
@@ -488,7 +494,7 @@ All block devices are read-only at the outer boundary. The inner
 Windows app VM has 4 GiB of RAM and normally two virtual CPUs. The
 prepared KVM session paired with local Sierra uses one Windows CPU.
 Look for `OW_LINUX_APP_PAIRED_CPUS 1` in this profile.
-Only the accelerated Windows installer uses four virtual CPUs. GuestWiz validates
+GuestWiz validates
 the app protocol on private Unix sockets inside Linux. It accepts a
 fixed launcher greeting, four window slots, bounded image updates,
 input to eligible windows and close or resize requests. A read-only

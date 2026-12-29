@@ -7,6 +7,43 @@ confirmed graphical Recovery session, usable Mac desktop, persistent
 installation or Mac app handoff.
 For the separate Apple silicon IPSW path see [Mac host](README.md).
 
+## Observe boot milestones on Windows
+
+For a standalone diskless Sierra preview from the source checkout, use
+the same verified private image, firmware and digests as the
+[Intel preview](INTEL.md). In PowerShell from the repository root, run
+
+```powershell
+python -B media/windows/intel_preview.py --iso $output --iso-sha256 $combinedPin `
+    --dvd-sha256 $dvdPin --intel-sha256 $efiPin --ovmf $firmware --sierra-milestones
+```
+
+The switch requires the verified nested Sierra recovery volume. It cannot
+be combined with `--with-windows` or `--linux-guests`. Without it, the
+standalone guest serial port stays disabled.
+
+The observer reads a [1 MiB QEMU memory buffer](https://www.qemu.org/docs/master/system/invocation.html)
+using [binary-safe QMP reads](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html#command-ringbuf-read).
+It prints each fixed label once with elapsed seconds since monitoring began.
+It saves no serial file. The times indicate when the host observed a
+message. Missing markers are inconclusive because the buffer may wrap,
+the guest may stop or the loader may have serial diagnostics disabled.
+
+The [ordinary loader](recovery-loader/src/main.rs) writes an
+`efi_exit_event` marker from its ExitBootServices callback. This is a
+firmware milestone only. The switch leaves boot arguments unchanged.
+In a 100-second headless Windows test with the pinned Sierra volume,
+the standalone TCG guest and live observer reported this event at
+9.8 seconds. No other tracked marker appeared. The QEMU process
+exited cleanly. The graphical viewer was outside this test.
+
+The earlier diagnostic profile described below can also emit `darwin_16`,
+`base_system_mount`, `launchd`, `display_client` and independent
+`dsmos_wait` and `dsmos_arrival` observations. These are string matches.
+Confirm interactive Recovery separately by inspecting the guest controls.
+For an existing private serial file, the [offline checker](recovery_trace.py)
+still reports marker order and DSMOS counts.
+
 ## What the graphics trace established
 
 A 490-second diagnostic used the same two read-only optical devices, two

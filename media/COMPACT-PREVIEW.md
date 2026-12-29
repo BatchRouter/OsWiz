@@ -1,0 +1,86 @@
+# Preview without saving
+
+Try a new OsWiz desktop with your Tiny11 and Intel EFI installers before
+saving another large ISO. The builder opens one 1920 × 1080 QEMU window.
+KernelWiz hands off to Linux, which runs ShellWiz, SetupWiz and both guest
+processes. This test has no installation disk, shared folder or guest
+network. SetupWiz shows the two screens read-only.
+
+## Start a preview
+
+Use a Windows kit with WHPX, QEMU with SDL, Python 3.11 or newer,
+pycdlib and a trusted [desktop with DVD discovery](guestwiz/README.md#read-the-installers-from-the-boot-dvd)
+and local VGA. Set `QEMU` to the trusted QEMU executable or have it on
+your path. Allow 10 GiB available RAM and commit capacity. Use short
+absolute ASCII paths on a fixed local drive, including a private temporary
+directory. Keep all source files in place. Close other programs writing
+to them.
+
+- **Existing disc** — Open the builder with `--refresh`. Select the
+  previous combined Tiny11 and Intel EFI ISO and enter its original
+  whole-image SHA-256. Leave both replacement fields blank. This also works
+  with the tested Sierra Recovery profile inside a previous combined disc.
+- **New pair** — Open the builder normally. Select the regular Tiny11
+  DVD and its matching Tiny11 Builder report. Leave the standard Windows
+  fields blank. Select an [Intel EFI ISO](macos/INTEL.md) in the Mac field
+  and enter its trusted digest. Use **Create ISO** for conversion of the
+  supported Sierra DMG or packaging an Apple silicon IPSW. An IPSW needs a
+  compatible Mac for restore.
+
+Choose **Preview without saving**. The output field is ignored.
+**Video connected** records the first frame from each guest. Read the
+actual screens to identify progress. **Stop session** returns to ShellWiz.
+Close QEMU to release the input files. Ctrl+Alt+G releases the mouse.
+Use [Create ISO](VM-LIBRARY.md) separately to make a portable disc.
+Only a saved combined ISO can be registered in the VM library.
+
+## Command line
+
+Run from the repository root in PowerShell. Use absolute paths and
+digests from a trusted source. Set `$desktop` and `$desktopHash` to
+the new standalone desktop and its expected SHA-256. The examples only
+verify media. Replace `--check-only` with `--boot` to start the preview.
+
+```powershell
+$base = @("--base-iso", $desktop, "--base-sha256", $desktopHash)
+python -B media/windows/quick_preview.py @base --check-only `
+  --source $previousIso --source-sha256 $previousHash
+
+python -B media/windows/quick_preview.py @base --check-only `
+  --tiny11-iso $tinyDvd --tiny11-report $report `
+  --intel-iso $intelIso --intel-sha256 $intelHash
+```
+
+## Verification and limits
+
+The normal ISO writer produces the GRUB boot image, directories, manifest
+and file bytes. The preview writer compares each mapped payload sector
+against the locked local source. It saves only the other bytes in a
+temporary layout, capped at 16 MiB. A generated flat VMDK descriptor
+maps the ranges as one optical device. It is private to the launch.
+The preview accepts no external descriptor.
+
+The ordinary disc parser verifies the resulting logical DVD. The
+launcher checks the descriptor bytes, including offsets, and checks
+the entire read-only block graph over QMP before releasing the CPUs.
+An unexpected device, unsupported graph or changed source stops launch.
+Linux independently checks the selected installers before mapping them
+into the guests. The input locks last until QEMU exits. Optical timestamps
+can differ across builds. The printed preview digest belongs to this run.
+
+A synthetic test mirrored one authoring pass and compared the logical DVD
+with the entire physical output byte for byte. The Windows lab tested an
+existing Tiny11 and Sierra Recovery ISO with a new desktop. The logical
+volume was 6,166,652,928 bytes. Its layout and descriptor used 568,320
+bytes combined. This excludes the original images, runtime logs and VM RAM.
+A separate test verified the individual Tiny11 and synthetic Intel EFI
+inputs. The fixture establishes media handling only.
+
+Nested KVM is experimental. A four-CPU Windows trial reached Setup and
+then blue-screened. With one CPU the Linux QEMU process for Windows exited
+early in one trial. A repeat showed the Windows language screen alongside
+Sierra boot output at 134 seconds and again at 318 seconds from launch.
+Both guests then exited cleanly on request.
+Neither a static dialog nor a boot log establishes a
+responsive installer. See the [research notes](../docs/research/README.md).
+Keep guest images, local hashes, descriptors, logs and screenshots private.

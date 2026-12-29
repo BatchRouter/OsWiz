@@ -6,6 +6,26 @@ for a new build or **Resume VM** for an existing disk. The builder launches
 the QEMU host tools. [SetupWiz](setupwiz/README.md) runs inside the
 KernelWiz Linux guest alongside ShellWiz.
 
+## Try your media before saving
+
+On Windows, choose [Preview without saving](COMPACT-PREVIEW.md)
+in the builder to test a Tiny11 and Intel EFI pair in a diskless
+1080p VM. You can also try the current desktop with the two
+installers from an existing combined image. This leaves the library
+unchanged.
+
+## Open a combined ISO you already have
+
+Choose **Test in VM → Open existing combined ISO…** even if the
+library is empty. Select a combined OsWiz ISO containing the reviewed
+English Tiny11 profile. Enter the trusted SHA-256 for the entire ISO
+from the build record. Verification runs in the background. The
+picker checks the whole image and its payloads, then selects the build.
+
+Keep the original ISO at that path. Registration stores a small private
+record without copying the ISO or starting a VM. Selecting an existing
+registration preserves its saved state. Choose a launch action separately.
+
 ## Try a new Windows installation in memory
 
 The experimental **Install Tiny11 in RAM…** action is available on a

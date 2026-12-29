@@ -1,5 +1,6 @@
 """Private, per-build VM selection for the Windows OsWiz media kit."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 import json
 import os
@@ -176,14 +177,25 @@ def kit_pin(name):
         raise ValueError("Configure the trusted kit digest in " + key) from exc
 
 
-def preview_source(build):
-    path = Path(build.image)
+def check_source(path):
+    if local(path).suffix.lower() != ".iso":
+        raise ValueError("Select a combined OsWiz ISO")
     for parent in reversed(path.parents):
         setup_state._check(parent, directory=True, parent=True)
     if not os.path.lexists(path):
         raise ValueError("The original combined ISO is unavailable")
     setup_state._check(path, path.lstat().st_size, parent=True)
+
+
+def preview_source(build):
+    check_source(Path(build.image))
     return build.image
+
+
+def import_product(root, image, expected):
+    """Apply the launcher's local-file checks before reading an external ISO."""
+    check_source(image)
+    return record_product(root, image, expected)
 
 
 def preview_state(root, build, tools):
@@ -486,22 +498,28 @@ def view_mac_only(parent, button, *, buttons=False):
 
 def picker(parent, root, preferred=None, *, standalone=False):
     import tkinter as tk
-    from tkinter import messagebox, ttk
+    from tkinter import filedialog, messagebox, simpledialog, ttk
     builds = entries(root)
-    if not builds:
-        messagebox.showinfo("OsWiz VMs", "Build an English Tiny11 ISO first. No VM has been started.", parent=parent)
-        return
     window = tk.Toplevel(parent)
     window.title("Test an OsWiz build")
     if not standalone:
         window.transient(parent)
-    box = ttk.Frame(window, padding=22)
-    box.pack(fill="both", expand=True)
+    panel = ttk.Frame(window, padding=22)
+    panel.pack(fill="both", expand=True)
+    header = ttk.Frame(panel)
+    header.pack(fill="x")
+    ttk.Label(header, text="Choose a build", font=("TkDefaultFont", 16, "bold")).pack(side="left")
+    add = ttk.Button(header, text="Open existing combined ISO…", command=lambda: open_iso())
+    add.pack(side="right", padx=(24, 0))
+    status = ttk.Label(panel, wraplength=480)
+    status.pack(anchor="w")
+    box = ttk.Frame(panel)
     box.columnconfigure(0, weight=1)
-    ttk.Label(box, text="Choose a build", font=("TkDefaultFont", 16, "bold")).grid(sticky="w")
     menu = ttk.Combobox(box, values=[b.label() for b in builds], state="readonly", width=72)
     menu.grid(sticky="ew", pady=(14, 4))
-    menu.current(next((n for n, b in enumerate(builds) if preferred and Path(b.image) == preferred), 0))
+    if builds:
+        menu.current(next((n for n, b in enumerate(builds) if preferred and Path(b.image) == preferred), 0))
+        box.pack(fill="both", expand=True)
     preview_row = ttk.Frame(box)
     preview_row.grid(sticky="w", pady=(10, 0))
     preview_button = ttk.Button(preview_row, text="Preview Windows apps", command=lambda: start(preview=True))
@@ -596,10 +614,55 @@ def picker(parent, root, preferred=None, *, standalone=False):
     buttons = ttk.Frame(box)
     buttons.grid(sticky="e")
     running = False
+    empty = "No builds yet. Open a combined OsWiz ISO containing English Tiny11."
+
+    def open_iso():
+        nonlocal running
+        if running:
+            return
+        path = filedialog.askopenfilename(parent=window, title="Open existing combined ISO",
+                                          filetypes=[("OsWiz ISO", "*.iso")])
+        if not path:
+            return
+        pin = simpledialog.askstring("Verify combined ISO",
+                                     "Enter the trusted SHA-256 of the entire combined ISO.\n"
+                                     "Keep the original file in place. No VM will start.", parent=window)
+        if pin is None:
+            return
+        running = True
+        add.state(["disabled"])
+        menu.state(["disabled"])
+        status.configure(text="Verifying the complete ISO and its contents. This can take several minutes.")
+        worker = ThreadPoolExecutor(max_workers=1)
+        result = worker.submit(import_product, root, Path(path), pin.strip())
+        worker.shutdown(wait=False)
+
+        def finish():
+            nonlocal running
+            if not result.done():
+                window.after(150, finish)
+                return
+            running = False
+            add.state(["!disabled"])
+            menu.state(["!disabled", "readonly"])
+            status.configure(text="" if builds else empty)
+            try:
+                imported = result.result()
+            except Exception as exc:
+                messagebox.showerror("Could not open combined ISO", str(exc), parent=window)
+                return
+            builds[:] = [imported, *(b for b in builds if b.iso != imported.iso)]
+            menu.configure(values=[b.label() for b in builds])
+            menu.current(0)
+            status.configure(text="Verified. Choose an action to start a VM.")
+            box.pack(fill="both", expand=True)
+            select()
+        window.after(150, finish)
+
     def start(apps=False, mac=False, preview=False, intel=False, both=False, on_demand=False,
               sierra=False, linux_guests=False, linux_apps=False, fresh=False):
         nonlocal running
-        if running:
+        if running or not builds:
             return
         build = builds[menu.current()]
         request = mac and (apps or preview) and mac_buttons.get()
@@ -691,6 +754,7 @@ def picker(parent, root, preferred=None, *, standalone=False):
             messagebox.showerror("Could not start the VM", str(exc), parent=window)
             return
         running = True
+        add.state(["disabled"])
         menu.state(["disabled"])
         if source_box is not None:
             source_box.state(["disabled"])
@@ -716,6 +780,7 @@ def picker(parent, root, preferred=None, *, standalone=False):
                 window.after(750, poll)
                 return
             running = False
+            add.state(["!disabled"])
             menu.state(["!disabled", "readonly"])
             select()
             if vm.returncode:
@@ -781,9 +846,14 @@ def picker(parent, root, preferred=None, *, standalone=False):
             mode += " The Mac restore image needs a separate Apple silicon host."
         elif build.intel:
             mode += " Test Intel ISO and Test both discs boot read-only media. No macOS install is performed."
+            if handoff is not None:
+                mode += " Sierra + Windows apps requires Sierra recovery. A generic EFI disc cannot use that action."
         details.set(f"{build.image}\n\n{mode}\n\nVM folder   {build.state(root)}")
     menu.bind("<<ComboboxSelected>>", select)
-    select()
+    if builds:
+        select()
+    else:
+        status.configure(text=empty)
     return window
 
 

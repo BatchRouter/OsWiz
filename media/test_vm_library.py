@@ -44,6 +44,91 @@ class LibraryTests(unittest.TestCase):
     def register(self):
         return lib.record_product(self.root, self.path, self.key)
 
+    def import_picker(self):
+        tk = Mock()
+        tk.ttk.Combobox.return_value.current.return_value = 0
+        tk.filedialog.askopenfilename.return_value = str(self.path)
+        tk.simpledialog.askstring.return_value = " " + self.key.upper() + " "
+        self.enterContext(patch.dict(sys.modules, tkinter=tk))
+        launch = self.enterContext(patch.object(lib.subprocess, "Popen"))
+        window = lib.picker(Mock(), self.root)
+        action = next(c.kwargs["command"] for c in tk.ttk.Button.call_args_list
+                      if c.kwargs.get("text") == "Open existing combined ISO…")
+        return tk, window, action, launch
+
+    def test_import_from_empty_picker_verifies_selects_and_never_launches(self):
+        tk, window, action, launch = self.import_picker()
+        menu = tk.ttk.Combobox.return_value
+        menu.current.assert_not_called()
+        with patch.object(lib, "record_product", wraps=lib.record_product) as register:
+            action()
+            action()  # Ignore another request until the UI processes verification.
+            self.finish_import(window)
+            register.assert_called_once_with(self.root, self.path, self.key.upper())
+        item, = lib.entries(self.root)
+        self.assertEqual(item.image, str(self.path))
+        self.assertEqual(item.iso, self.key)
+        menu.current.assert_any_call(0)
+        menu.configure.assert_called_with(values=[item.label()])
+        record = self.root / (self.key + ".json")
+        before = record.stat().st_mtime_ns
+        action()
+        self.finish_import(window)
+        self.assertEqual(list(self.root.iterdir()), [record])
+        self.assertEqual(record.stat().st_mtime_ns, before)
+        menu.configure.assert_called_with(values=[item.label()])
+        tk.messagebox.showerror.assert_not_called()
+        launch.assert_not_called()
+
+    def finish_import(self, window):
+        # Drive only the Tk timer callbacks. The worker reads a synthetic ISO.
+        import time
+        deadline = time.monotonic() + 5
+        while window.after.called:
+            callback = window.after.call_args.args[1]
+            window.after.reset_mock()
+            callback()
+            self.assertLess(time.monotonic(), deadline)
+            if window.after.called:
+                time.sleep(.005)
+
+    def test_import_cancel_and_wrong_pin_keep_empty_picker_usable(self):
+        tk, window, action, launch = self.import_picker()
+        tk.filedialog.askopenfilename.side_effect = ["", str(self.path), str(self.path), str(self.path)]
+        tk.simpledialog.askstring.side_effect = [None, "0"*64, self.key]
+        action()
+        tk.simpledialog.askstring.assert_not_called()
+        action()
+        window.after.assert_not_called()
+        action()
+        self.finish_import(window)
+        self.assertIn("SHA-256 mismatch", tk.messagebox.showerror.call_args.args[1])
+        self.assertFalse(self.root.exists())
+        action()
+        self.finish_import(window)
+        self.assertEqual(lib.entries(self.root)[0].iso, self.key)
+        launch.assert_not_called()
+
+    def test_import_preserves_original_registration_and_selection_on_conflict(self):
+        item = self.register()
+        tk, window, action, launch = self.import_picker()
+        other = self.path.with_name("another.iso")
+        other.write_bytes(self.image)
+        tk.filedialog.askopenfilename.return_value = str(other)
+        action()
+        self.finish_import(window)
+        self.assertIn("already registered", tk.messagebox.showerror.call_args.args[1])
+        tk.ttk.Combobox.return_value.configure.assert_not_called()
+        self.assertEqual(lib.entries(self.root), [item])
+        launch.assert_not_called()
+
+    def test_import_refuses_corrupt_payload_even_with_matching_outer_hash(self):
+        self.meta["files"]["windows/setup.iso"]["sha256"] = "0"*64
+        self.publish()
+        with self.assertRaisesRegex(ValueError, "Unexpected digest for windows/setup.iso"):
+            lib.import_product(self.root, self.path, self.key)
+        self.assertFalse(self.root.exists())
+
     def test_build_and_first_launch_use_pinned_optical_media(self):
         self.assertEqual(lib.entries(self.root), [])
         with patch.object(lib.subprocess, "Popen") as process:
@@ -688,6 +773,7 @@ class LibraryTests(unittest.TestCase):
                 patch.dict(os.environ, OSWIZ_HANDOFF_PREVIEW="1", OSWIZ_LINUX_GUESTS="1",
                            OSWIZ_LOCAL_DISPLAY="1"):
             lib.picker(Mock(), self.root)
+            self.assertIn("requires Sierra recovery", tk.StringVar.return_value.set.call_args.args[0])
             chosen = next(b.kwargs["command"] for b in tk.ttk.Button.call_args_list
                           if b.kwargs.get("text") == "Boot both in Linux")
             chosen()

@@ -31,6 +31,38 @@ class BuilderTests(unittest.TestCase):
         self.assertNotIn("--stock", argv)
         self.assertFalse(self.args.output.exists())
 
+    def test_compact_preview_ignores_output_and_never_registers(self):
+        args = self.args
+        args.refresh = False
+        args.tiny11_iso, args.tiny11_report = args.windows, args.output.with_suffix(".json")
+        args.tiny11_report.touch()
+        args.windows = args.windows_sha256 = None
+        args.vm_library = args.output.parent
+        with patch.object(builder, "os", wraps=os) as platform:
+            platform.name = "nt"
+            with self.assertRaisesRegex(ValueError, "Intel EFI"):
+                builder.preview_command(args)
+            args.intel_iso, args.intel_sha256 = args.macos, args.macos_sha256
+            args.macos = args.macos_sha256 = None
+            with self.assertRaisesRegex(ValueError, "Intel EFI"):
+                builder.preview_command(args)
+            args.intel_iso = args.intel_iso.with_suffix(".iso")
+            args.intel_iso.touch()
+            argv = builder.preview_command(args)
+            self.assertIn("--boot", argv)
+            self.assertIn("--intel-iso", argv)
+            self.assertIn("--tiny11-report", argv)
+            self.assertNotIn("--output", argv)
+            self.assertNotIn("--vm-library", argv)
+            args.refresh, args.source, args.source_sha256 = True, args.tiny11_iso, "d" * 64
+            with self.assertRaisesRegex(ValueError, "replacement"):
+                builder.preview_command(args)
+            args.intel_iso = args.intel_sha256 = args.tiny11_iso = args.tiny11_report = None
+            argv = builder.preview_command(args)
+            self.assertEqual(argv[-4:], ["--source", str(args.source), "--source-sha256", "d" * 64])
+            self.assertNotIn("--tiny11-iso", argv)
+            self.assertFalse(args.output.exists())
+
     def test_partial(self):
         self.args.macos = self.args.macos_sha256 = None
         with self.assertRaises(ValueError):

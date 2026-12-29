@@ -83,6 +83,18 @@ def transfer(stream, offset, target, region):
 
 def native_layout(base, meta, dvd, restore, output):
     """Rebuild the BIOS desktop CD with contiguous level 3 installer extents."""
+    def write(image):
+        with output.open("xb") as target:
+            image.write_fp(target, blocksize=4 << 20)
+            target.flush()
+            os.fsync(target.fileno())
+        return Disc(output)
+
+    master_layout(base, meta, dvd, restore, write)
+
+
+def master_layout(base, meta, dvd, restore, write):
+    """Share one layout and GRUB validation between export and the private VM preview."""
     import pycdlib
     from pycdlib.pycdlibexception import PyCdlibException
 
@@ -118,13 +130,10 @@ def native_layout(base, meta, dvd, restore, output):
                 image.add_directory(iso_path="/" + folder.upper(), rr_name=folder)
                 image.add_fp(stream, meta["files"][name]["bytes"],
                              iso_path="/" + name.upper() + ";1", rr_name=filename)
-            with output.open("xb") as target:
-                image.write_fp(target, blocksize=4 << 20)
-                target.flush()
-                os.fsync(target.fileno())
+            product_context = write(image)
         finally:
             image.close()
-        with Disc(output) as product:
+        with product_context as product:
             check = pycdlib.PyCdlib()
             product.stream.seek(0)
             check.open_fp(product.stream)

@@ -138,10 +138,17 @@ def optical_drive(cd, index):
 
 
 def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None, local_apps=None,
-            local_sierra=None, boot_disc=False, local_display=False, fresh=None):
+            local_sierra=None, boot_disc=False, local_display=False, fresh=None, preview_drive=None):
     # Caller has already verified the full CD and original enrollment digest.
     if cd.meta.get("desktop_mode") != "kernelwiz-handoff-v1":
         raise ValueError("Expected a KernelWiz handoff CD")
+    if preview_drive is not None:
+        from compact_disc import LogicalDisc
+        if (not isinstance(cd, LogicalDisc) or not installer or not boot_disc or not local_display
+                or mac_apps or any(x is not None for x in (fresh, local_pair, local_apps, local_sierra))
+                or preview_drive.name != "preview.vmdk" or not preview_drive.is_absolute()
+                or "," in str(preview_drive)):
+            raise ValueError("Compact storage is restricted to the diskless installer preview")
     region, _ = cd.section("boot/guest.bin")
     cd.stream.seek(region.start)
     if region.length < 16 or cd.stream.read(8) != b"OSWIZL2\x08":
@@ -185,7 +192,8 @@ def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None, local
            "-display", "sdl" if local_display else "none", "-monitor", "none", "-S", "-device", "VGA",
            "-chardev", "socket,id=log,server=on,wait=off,path=log.sock", "-serial", "chardev:log",
            "-boot", "order=d,strict=on", "-drive",
-           optical_drive(cd, 2)]
+           optical_drive(cd, 2) if preview_drive is None else
+           f"media=cdrom,format=vmdk,if=ide,index=2,readonly=on,file={preview_drive}"]
     if local_display:
         cmd += ["-name", "OsWiz 1080p"]
     if names:
@@ -251,10 +259,10 @@ def verify(text, mac_apps, *, installer=False, local_pair=False, local_display=F
 
 @contextmanager
 def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_pair=None, local_apps=None,
-            local_sierra=None, boot_disc=False, local_display=False, fresh=None):
+            local_sierra=None, boot_disc=False, local_display=False, fresh=None, preview_drive=None):
     cmd, names = command(qemu, cd, mac_apps=mac_apps, installer=installer, local_pair=local_pair,
                          local_apps=local_apps, local_sierra=local_sierra, boot_disc=boot_disc,
-                         local_display=local_display, fresh=fresh)
+                         local_display=local_display, fresh=fresh, preview_drive=preview_drive)
     dvd = recovery_disc(cd, local_sierra)
     if dvd is not None:
         title = "Intel EFI media" if local_sierra[2] is None else "Sierra"
@@ -279,6 +287,11 @@ def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_
         view = None if local_display else threading.Thread(target=desktop.view, args=(viewer,), daemon=True)
         reader.start()
         try:
+            if preview_drive is not None:
+                from preview_drive import check_drive
+                check_drive(session, preview_drive, cd.stream.size, cd.runs)
+                cd.unchanged()
+                print("Verified one read-only compact DVD before CPU start.", flush=True)
             session.request("cont")
             end = time.monotonic() + 90
             while not desktop.ready.wait(.1):

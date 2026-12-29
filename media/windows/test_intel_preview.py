@@ -1,5 +1,6 @@
 """Diskless Intel previews use synthetic frames and mocked QMP sessions here."""
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, redirect_stdout, redirect_stderr
+import base64
 import io
 import json
 from pathlib import Path
@@ -208,6 +209,95 @@ class IntelTests(unittest.TestCase):
                     self.assertEqual(devices, common if recovery is None else common + sierra)
                     self.assertNotIn("-usbdevice", cmd)
                     self.assertNotIn("-object", cmd)
+
+    def test_milestones_require_standalone_verified_recovery_before_boot(self):
+        flags = ["--iso", "test.iso", "--iso-sha256", "d"*64, "--intel-sha256", "a"*64,
+                 "--dvd-sha256", "b"*64]
+        host = flags + ["--ovmf", "firmware"]
+        self.assertFalse(lab.arguments(host).sierra_milestones)
+        with redirect_stderr(io.StringIO()):
+            for paired in (host + ["--with-windows"], flags + ["--linux-guests"]):
+                with self.assertRaises(SystemExit):
+                    lab.arguments(paired + ["--sierra-milestones"])
+        args = lab.arguments(host + ["--sierra-milestones"])
+        with (patch.object(lab.sys, "platform", "win32"), patch.object(lab.shutil, "which", return_value="qemu"),
+              patch.object(lab.whpx, "Disc", return_value=nullcontext(Mock())),
+              patch.object(lab, "media", return_value=("efi", "windows")),
+              patch.object(lab, "recovery_volume", return_value=None),
+              patch.object(lab.whpx, "process") as start, patch.object(lab.setup_state, "_mkdir") as mkdir,
+              self.assertRaisesRegex(ValueError, "verified standalone Sierra")):
+            lab.run(args)
+        mkdir.assert_not_called()
+        start.assert_not_called()
+
+    def test_milestones_use_only_an_opt_in_memory_ring(self):
+        size = lab.recovery_iso.DISC_SIZE
+        region = lab.Extent(1 << 20, size + (5 << 20))
+        dvd = lab.Extent(region.start + (2 << 20), size)
+        for recovery in (None, dvd):
+            cmd = lab.disc_command("qemu", self.path, region, recovery=recovery)
+            self.assertEqual(cmd[cmd.index("-serial")+1], "none")
+            self.assertNotIn("-chardev", cmd)
+        for opts in ({}, {"compact": True, "recovery": dvd}):
+            with self.assertRaisesRegex(ValueError, "standalone"):
+                lab.disc_command("qemu", self.path, region, milestones=True, **opts)
+        cmd = lab.disc_command("qemu", self.path, region, recovery=dvd, milestones=True)
+        self.assertEqual(cmd.count("-serial"), 1)
+        self.assertEqual(cmd[cmd.index("-serial")+1], "chardev:sierra")
+        self.assertEqual(cmd.count("-chardev"), 1)
+        self.assertEqual(cmd[cmd.index("-chardev")+1], "ringbuf,id=sierra,size=1048576")
+
+    def test_milestones_report_only_fixed_labels(self):
+        chunks = [b"", b"private\xff\x00\nKWL_private\x1b[31mDarwin Ker", b"nel Version 16.7 private",
+                  b"Darwin Kernel Version 16.7 DSMOS has arr"]
+        self.guest.request.side_effect = [base64.b64encode(chunk).decode() for chunk in chunks]
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out), patch.object(lab.time, "monotonic", side_effect=[1, 3]):
+            observer = lab.SierraMilestones()
+            for _ in chunks:
+                observer.poll(self.guest)
+        self.guest.request.assert_called_with("ringbuf-read", device="sierra", size=65536, format="base64")
+        self.assertIn("inconclusive", out.getvalue())
+        self.assertNotIn("private", out.getvalue())
+        self.assertEqual(out.getvalue().splitlines()[1:], ["Sierra +2.0s observed darwin_16"])
+
+    def test_standalone_display_loop_polls_only_when_requested(self):
+        cd = Mock(meta={"desktop_mode": "kernelwiz-handoff-v1"})
+        args = SimpleNamespace(iso=self.path, ovmf=self.root, with_windows=False, linux_guests=False)
+        region = lab.Extent(1 << 20, lab.recovery_iso.DISC_SIZE + (5 << 20))
+        dvd = lab.Extent(region.start + (2 << 20), lab.recovery_iso.DISC_SIZE)
+        for enabled in (False, True):
+            args.sierra_milestones = enabled
+            self.desktop.vm.poll.side_effect = [None, 0, 0]
+            self.guest.request.reset_mock()
+            self.guest.request.side_effect = [base64.b64encode(b"OSWIZ_EFI EXIT_BOOT_SERVICES").decode()]
+            out = io.StringIO()
+            with (redirect_stdout(out), patch.object(lab.sys, "platform", "win32"),
+                  patch.object(lab.shutil, "which", return_value="qemu"),
+                  patch.object(lab.whpx, "Disc", return_value=nullcontext(cd)),
+                  patch.object(lab, "media", return_value=(region, "windows")),
+                  patch.object(lab, "recovery_volume", return_value=dvd),
+                  patch.object(lab.setup_state, "_mkdir"), patch.object(lab.setup_state, "_private", return_value=True),
+                  patch.object(lab.whpx.uefi, "firmware", return_value=b"firmware"),
+                  patch("direct_desktop.process", return_value=nullcontext((self.desktop, Mock()))),
+                  patch.object(lab, "guest", return_value=nullcontext(self.guest)) as launch,
+                  patch.object(lab, "Display") as display, patch.object(lab.time, "sleep")):
+                lab.run(args)
+            display.return_value.tick.assert_called_once_with()
+            self.assertEqual(launch.call_args.kwargs["milestones"], enabled)
+            self.assertEqual(self.guest.request.call_count, int(enabled))
+            self.assertEqual("observed efi_exit_event" in out.getvalue(), enabled)
+
+    def test_milestone_errors_do_not_echo_guest_data(self):
+        for bad in (None, {"private": 1}, "private!", "private"*14000,
+                    base64.b64encode(b"x"*65537).decode(), RuntimeError("private")):
+            self.guest.request.side_effect = [bad]
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(out), self.assertRaises(RuntimeError) as error:
+                lab.SierraMilestones().poll(self.guest)
+            self.assertTrue(error.exception.__suppress_context__)
+            self.assertEqual(str(error.exception), "Sierra serial observation unavailable")
+            self.assertNotIn("private", out.getvalue())
 
     def test_sierra_has_two_read_only_optical_ranges_and_its_own_cpu(self):
         size = lab.recovery_iso.DISC_SIZE

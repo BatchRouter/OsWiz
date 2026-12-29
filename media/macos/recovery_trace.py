@@ -1,4 +1,4 @@
-"""Summarize Sierra serial captures offline without printing guest content."""
+"""Recognize Sierra serial markers without printing guest content."""
 import json
 import sys
 from pathlib import Path
@@ -6,6 +6,7 @@ from pathlib import Path
 
 LIMIT = 16 << 20
 MARKERS = {
+    "efi_exit_event": b"OSWIZ_EFI EXIT_BOOT_SERVICES",
     "loader_cache_error": b"Error loading kernel cache",
     "darwin_16": b"Darwin Kernel Version 16.",
     "base_system_mount": b"mounted OS X Base System",
@@ -16,6 +17,24 @@ MARKERS = {
     "dsmos_wait": b"Waiting for DSMOS...",
     "dsmos_arrival": b"DSMOS has arrived",
 }
+
+
+class MarkerStream:
+    """Keep only the overlap needed for split markers and a fixed set of labels."""
+    overlap = max(map(len, MARKERS.values())) - 1
+
+    def __init__(self):
+        self.tail = b""
+        self.seen = set()
+
+    def feed(self, chunk):
+        data = self.tail + chunk
+        self.tail = data[-self.overlap:]
+        hits = sorted((data.find(marker), name) for name, marker in MARKERS.items()
+                      if name not in self.seen)
+        new = [name for pos, name in hits if pos >= 0]
+        self.seen.update(new)
+        return new
 
 
 def summarize(stream):

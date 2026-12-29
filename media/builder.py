@@ -116,6 +116,29 @@ def command(args):
     return cmd
 
 
+def preview_command(args):
+    """Build only a disposable optical preview. Never pass an output or saved VM."""
+    if os.name != "nt":
+        raise ValueError("The compact VM preview requires Windows and WHPX")
+    result = [sys.executable, "-B", "-u", str(HERE / "windows" / "quick_preview.py"),
+              "--boot", "--base-iso", str(args.base_iso.absolute()),
+              "--base-sha256", digest(args.base_sha256)]
+    tiny = validate_tiny11(args, args.windows)
+    if args.refresh:
+        if not args.source or tiny or args.windows or args.macos or getattr(args, "intel_iso", None):
+            raise ValueError("Choose an existing Tiny11 and Intel EFI ISO and leave replacement fields blank")
+        return result + ["--source", str(args.source.absolute()), "--source-sha256", digest(args.source_sha256)]
+    intel = getattr(args, "intel_iso", None)
+    if (not tiny or not intel or intel.suffix.lower() != ".iso" or args.macos or args.macos_sha256
+            or getattr(args, "source", None) or getattr(args, "source_sha256", None)):
+        raise ValueError("Choose a Tiny11 DVD, its report and an Intel EFI ISO for this preview. "
+                         "For Sierra DMG or Apple silicon IPSW, use Create ISO.")
+    return result + ["--tiny11-iso", str(args.tiny11_iso.absolute()),
+                     "--tiny11-report", str(args.tiny11_report.absolute()),
+                     "--intel-iso", str(intel.absolute()),
+                     "--intel-sha256", digest(getattr(args, "intel_sha256", None))]
+
+
 def window(args):
     import tkinter as tk
     from tkinter import filedialog, ttk, messagebox
@@ -186,7 +209,7 @@ def window(args):
     field(7, "Tiny11 Builder report", "tiny11_report", "json")
     field(8, "New output ISO", "output", "iso")
     ttk.Label(panel, text=note, wraplength=670).grid(row=12, column=0, columnspan=3, sticky="w", pady=14)
-    status = tk.StringVar(value="This tool only creates a file. It won’t install anything on this PC.")
+    status = tk.StringVar(value="Creating an ISO or previewing a disc won’t install anything on this PC.")
     ttk.Label(panel, textvariable=status, wraplength=490).grid(row=13, column=0, columnspan=2, sticky="w")
     bar = ttk.Progressbar(panel, mode="indeterminate")
     bar.grid(row=14, column=0, columnspan=3, sticky="ew", pady=(12, 0))
@@ -214,7 +237,7 @@ def window(args):
                   wraplength=480).grid(row=16, column=0, columnspan=2, sticky="w", pady=(8, 0))
         ttk.Checkbutton(panel, text="Request button access on the next Mac connection here",
                         variable=mac_buttons).grid(row=17, column=0, columnspan=2, sticky="w", pady=(4, 0))
-    def start():
+    def start(preview=False):
         try:
             for key, var in entries.items():
                 text = var.get().strip()
@@ -229,15 +252,19 @@ def window(args):
                     args.intel_iso, args.intel_sha256 = args.macos, args.macos_sha256
                     args.macos = args.macos_sha256 = None
             args.stock, args.require_all = stock.get(), require.get()
-            argv = command(args)
+            argv = preview_command(args) if preview else command(args)
             proc = subprocess.Popen(argv)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             messagebox.showerror("Check your media", str(error))
             return
-        status.set("Verifying and building… See the terminal for progress.")
+        status.set("Verifying media and opening a read-only VM…" if preview else
+                   "Verifying and building… See the terminal for progress.")
         button.state(["disabled"])
+        if quick is not None:
+            quick.state(["disabled"])
         bar.start()
-        root.protocol("WM_DELETE_WINDOW", lambda: messagebox.showinfo("Building", "Wait for the builder to finish."))
+        root.protocol("WM_DELETE_WINDOW", lambda: messagebox.showinfo(
+            "OsWiz", "Close the preview first." if preview else "Wait for the builder to finish."))
         def poll():
             nonlocal preferred
             if proc.poll() is None:
@@ -245,9 +272,13 @@ def window(args):
                 return
             bar.stop()
             button.state(["!disabled"])
+            if quick is not None:
+                quick.state(["!disabled"])
             root.protocol("WM_DELETE_WINDOW", root.destroy)
             if proc.returncode:
-                status.set("Check the terminal for the build or VM registration error.")
+                status.set("Check the terminal for the media or preview error.")
+            elif preview:
+                status.set("Preview closed. No ISO or VM disk was saved.")
             elif "--vm-library" in argv:
                 preferred = args.output.absolute()
                 status.set(f"Saved {args.output.name}. Choose Test in VM to open SetupWiz.")
@@ -256,6 +287,14 @@ def window(args):
         poll()
     button = ttk.Button(panel, text="Create ISO", command=start)
     button.grid(row=13, column=2, sticky="e")
+    quick = None
+    if os.name == "nt" and (HERE / "windows" / "quick_preview.py").is_file():
+        hint = ("Try the original Tiny11 and Intel EFI discs with this desktop. No output ISO needed."
+                if args.refresh else
+                "Try Tiny11 and an Intel EFI ISO in a read-only VM. No output ISO needed.")
+        ttk.Label(panel, text=hint, wraplength=480).grid(row=18, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        quick = ttk.Button(panel, text="Preview without saving", command=lambda: start(True))
+        quick.grid(row=18, column=2, sticky="e", pady=(8, 0))
     root.mainloop()
 
 

@@ -1,5 +1,6 @@
 """Diskless Intel EFI disc test in ShellWiz, optionally alongside Tiny11 Setup."""
 import argparse
+import base64
 from contextlib import contextmanager, nullcontext, suppress
 import json
 import os
@@ -33,6 +34,8 @@ def arguments(argv=None):
         parser.add_argument("--" + name + "-sha256", required=True)
     parser.add_argument("--with-windows", action="store_true",
                         help="Also boot the read-only Tiny11 DVD and show SetupWiz")
+    parser.add_argument("--sierra-milestones", action="store_true",
+                        help="Report fixed serial markers for standalone Sierra without saving guest output")
     parser.add_argument("--linux-guests", action="store_true",
                         help="Use GuestWiz inside the handoff desktop to start both diskless guests")
     parser.add_argument("--local-display", action="store_true",
@@ -40,6 +43,8 @@ def arguments(argv=None):
     parser.add_argument("--desktop-iso", type=Path, help="Optional separate GuestWiz boot CD")
     parser.add_argument("--desktop-sha256")
     args = parser.parse_args(argv)
+    if args.sierra_milestones and (args.with_windows or args.linux_guests):
+        parser.error("--sierra-milestones requires standalone host-managed Sierra")
     if args.local_display and not args.linux_guests:
         parser.error("--local-display requires --linux-guests")
     if args.linux_guests:
@@ -93,10 +98,12 @@ def recovery_source(base, recovery, dvd_sha256, *, linux_apps=False):
         cd.unchanged()
 
 
-def disc_command(qemu, outer, region, *, compact=False, recovery=None):
+def disc_command(qemu, outer, region, *, compact=False, recovery=None, milestones=False):
     # No writable disk, network, machine settings or OVMF from the ISO.
     # QEMU opens just this read-only raw extent without auto-detecting its format.
     cmd = whpx.machine(qemu)
+    if milestones and (recovery is None or compact):
+        raise ValueError("Milestones require standalone Sierra recovery")
     if compact or recovery is not None:
         cmd[cmd.index("-m") + 1] = "2048"
         cmd[cmd.index("-smp") + 1] = "2"
@@ -117,17 +124,47 @@ def disc_command(qemu, outer, region, *, compact=False, recovery=None):
         cmd += ["-device", "ich9-usb-uhci1,id=uhci,addr=1d.0",
                 "-device", "usb-kbd,bus=uhci.0,usb_version=1",
                 "-device", "usb-tablet,bus=uhci.0,usb_version=1"]
+        if milestones:
+            serial = cmd.index("-serial")
+            cmd[serial:serial+2] = ["-chardev", "ringbuf,id=sierra,size=1048576",
+                                    "-serial", "chardev:sierra"]
     return cmd + [
         "-boot", "order=d,strict=on", "-display", "none"]
 
 
+class SierraMilestones:
+    """Read one bounded QMP response per display tick on the same thread."""
+    chunk = 65536
+
+    def __init__(self):
+        from macos.recovery_trace import MarkerStream
+        self.stream = MarkerStream()
+        self.start = time.monotonic()
+        print("Sierra serial observations only. Missing markers are inconclusive. "
+              "Interactive Recovery requires a separate check.", flush=True)
+
+    def poll(self, vm):
+        try:
+            reply = vm.request("ringbuf-read", device="sierra", size=self.chunk, format="base64")
+            if not isinstance(reply, str) or len(reply) > 4 * ((self.chunk + 2) // 3):
+                raise ValueError()
+            data = base64.b64decode(reply, validate=True)
+            if len(data) > self.chunk:
+                raise ValueError()
+        except (OSError, EOFError, RuntimeError, ValueError, subprocess.SubprocessError):
+            raise RuntimeError("Sierra serial observation unavailable") from None
+        for marker in self.stream.feed(data):
+            print(f"Sierra +{time.monotonic() - self.start:.1f}s observed {marker}", flush=True)
+
+
 @contextmanager
-def guest(qemu, cd, folder, flash, name, region, *, compact=False, recovery=None):
+def guest(qemu, cd, folder, flash, name, region, *, compact=False, recovery=None, milestones=False):
     folder.mkdir(mode=0o700)
     split = whpx.uefi.READER_FIRMWARE[0][1]
     (folder / "vars.fd").write_bytes(flash[:split])
     (folder / "code.fd").write_bytes(flash[split:])
-    command = disc_command(qemu, cd.path, region, compact=compact, recovery=recovery)
+    command = disc_command(qemu, cd.path, region, compact=compact, recovery=recovery,
+                           milestones=milestones)
     cd.unchanged()
     with whpx.process(command, folder, folder / "unused.log", name) as (session, timer):
         cd.unchanged()
@@ -343,6 +380,9 @@ def run(args):
     with whpx.Disc(args.iso) as cd, tempfile.TemporaryDirectory(prefix="ow-efi-") as tmp:
         intel, windows = media(cd, args)
         recovery = recovery_volume(cd, intel)
+        milestones = getattr(args, "sierra_milestones", False)
+        if milestones and (recovery is None or args.with_windows or args.linux_guests):
+            raise ValueError("--sierra-milestones requires verified standalone Sierra recovery")
         folder = Path(tmp) / "vm"
         setup_state._mkdir(folder)
         if not setup_state._private(folder, True) or len(str(folder / "windows.sock").encode()) >= 108:
@@ -383,9 +423,12 @@ def run(args):
                     else:
                         channel.settimeout(120)
                         with guest(qemu, cd, folder / "intel", flash, "Intel EFI disc", intel,
-                                   recovery=recovery) as vm:
+                                   recovery=recovery, milestones=milestones) as vm:
+                            observer = SierraMilestones() if milestones else None
                             display = Display(desktop, vm, channel, folder / "intel.ppm")
                             while desktop.vm.poll() is None:
+                                if observer is not None:
+                                    observer.poll(vm)
                                 display.tick()
                                 time.sleep(.2)
                 except (OSError, EOFError, RuntimeError, subprocess.SubprocessError):

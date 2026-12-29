@@ -13,6 +13,28 @@ from macos import recovery_trace as trace
 
 
 class RecoveryTraceTests(unittest.TestCase):
+    def test_stream_every_split_and_duplicate(self):
+        for name, marker in trace.MARKERS.items():
+            for cut in range(len(marker)+1):
+                with self.subTest(name=name, cut=cut):
+                    stream = trace.MarkerStream()
+                    result = stream.feed(b"\xff\0private" + marker[:cut])
+                    result += stream.feed(b"")
+                    result += stream.feed(marker[cut:] + marker)
+                    self.assertEqual(result, [name])
+                    self.assertLessEqual(len(stream.tail), stream.overlap)
+                    self.assertEqual(stream.feed(marker), [])
+
+    def test_stream_and_offline_agree_on_order_with_truncated_end(self):
+        data = (b"\x00OSWIZ_EFI EXIT_BOOT_SERVICES\r\nDarwin Kernel Version 16.7.0"
+                b"\xffWaiting for DSMOS...Waiting for DSMOS...DSMOS has arr")
+        for width in (1, 9, len(data)):
+            stream = trace.MarkerStream()
+            labels = [label for i in range(0, len(data), width)
+                      for label in stream.feed(data[i:i+width])]
+            self.assertEqual(labels, ["efi_exit_event", "darwin_16", "dsmos_wait"])
+            self.assertEqual(labels, trace.summarize(io.BytesIO(data))["first_seen_in_order"])
+
     def test_wait_and_arrival_are_independent(self):
         wait, arrival = b"Waiting for DSMOS...", b"DSMOS has arrived"
         for data, order, counts in [

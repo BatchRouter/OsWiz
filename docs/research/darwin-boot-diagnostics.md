@@ -7,6 +7,11 @@ pointer movement. It did not demonstrate interactive Recovery. This review
 compares source code with nine existing private serial captures. No new
 Sierra guest was run for this review.
 
+Follow-up testing of the [live marker reader](../../media/macos/RECOVERY.md#observe-boot-milestones-on-windows)
+detected the EFI exit callback on a real standalone Sierra boot. Its
+ordinary loader does not enable full Darwin serial diagnostics. Keep
+that test separate from the nine older diagnostic captures.
+
 The [offline checker](../../media/macos/recovery_trace.py) found two
 kernel cache errors, one capture with Darwin alone, one reaching the
 mounted base system and launchd, and five reaching a framebuffer client
@@ -77,9 +82,10 @@ attaches, compare the inner screen with the forwarded image at the same time.
 [Windows preview](../../media/windows/intel_preview.py) now both specify
 ICH9 UHCI with a virtual USB 1 keyboard and tablet for Sierra. The
 [command test](../../media/windows/test_intel_preview.py) checks the device
-list only. Guest input on the updated Windows path remains unverified.
+list. Guest input on the updated Windows path remains unverified.
 The [common Windows machine](../../media/windows/whpx.py) disables serial
-output. Keep diagnostic capture separate and public viewers read-only.
+output by default. Scanning known markers requires an explicit option
+on the standalone Sierra path. Public viewers stay read-only.
 
 ## Proposed checks in order
 
