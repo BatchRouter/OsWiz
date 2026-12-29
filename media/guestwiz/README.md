@@ -207,6 +207,12 @@ returns to the pair. Taking control ends the automatic boot keys. The
 Windows capture interval drops from one second to 150 ms while that view
 is open. Actual frame rates also depend on guest load and acknowledgements.
 
+GuestWiz keeps the last complete screen per guest. It compares the next
+dump in 128 KiB chunks, then replaces changed content in place. A resize,
+manual reset or interrupted read forces the next complete frame to be sent.
+Unchanged frames still require a QEMU dump but skip PNG encoding and delivery.
+See the [isolated read benchmark](../../docs/research/guest-display-performance.md#measuring-the-frame-reader).
+
 On a Sierra boot DVD, a private 1 MiB serial ring feeds a bounded matcher.
 GuestWiz normally polls once a second. It drains up to four 8 KiB chunks
 in a turn and schedules another poll in 100 ms if all four were full.

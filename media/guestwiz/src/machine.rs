@@ -1,5 +1,9 @@
 //! Fixed guests. No file names, commands or machine options come from a peer.
-use super::{invalid, optical::Profile};
+use super::{
+    capture::{Capture, MAX_FRAME},
+    invalid,
+    optical::Profile,
+};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -15,7 +19,6 @@ use std::time::{Duration, Instant};
 const ROOT: &str = "/opt/guestwiz";
 const SETUP_BIOS: &str = "/opt/guestwiz/share/bios-256k.bin";
 const PPM: &str = "frame.ppm";
-const MAX_FRAME: u64 = 4096 * 3072 * 3 + 128;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -363,7 +366,7 @@ pub struct Machine {
     child: Child,
     qmp: BufReader<UnixStream>,
     kind: Kind,
-    last: Vec<u8>,
+    capture: Capture,
     kvm: bool,
 }
 
@@ -580,7 +583,7 @@ impl Machine {
             child,
             qmp: BufReader::new(control),
             kind,
-            last: Vec::new(),
+            capture: Capture::default(),
             kvm,
         };
         if vm.read()?.get("QMP").is_none() {
@@ -742,7 +745,7 @@ impl Machine {
     }
 
     pub fn reset_capture(&mut self) {
-        self.last.clear();
+        self.capture.reset();
     }
 
     pub fn capture(&mut self) -> io::Result<Option<Vec<u8>>> {
@@ -762,13 +765,7 @@ impl Machine {
             return invalid("invalid screendump");
         }
         fs::remove_file(path)?;
-        let mut buf = Vec::new();
-        f.take(MAX_FRAME + 1).read_to_end(&mut buf)?;
-        if self.last == buf {
-            return Ok(None);
-        }
-        self.last = buf;
-        Ok(Some(&self.last))
+        self.capture.read(f, info.len())
     }
 
     pub fn alive(&mut self) -> io::Result<bool> {

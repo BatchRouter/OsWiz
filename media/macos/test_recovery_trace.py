@@ -13,6 +13,16 @@ from macos import recovery_trace as trace
 
 
 class RecoveryTraceTests(unittest.TestCase):
+    def test_graphics_session_and_exit_only_publish_labels(self):
+        data = (b"IOConsoleUsers: gIOScreenLockState 0\nIOFramebufferUserClient::attach\n"
+                b"IOFramebufferSharedUserClient::attach\nIOConsoleUsers: time(235) private\n"
+                b"pid 1 exited -- description private\n")
+        observed = trace.summarize(io.BytesIO(data))
+        self.assertEqual(observed["first_seen_in_order"],
+                         ["display_client", "display_shared", "console_update", "init_exit"])
+        self.assertNotIn("private", json.dumps(observed))
+        self.assertNotIn("235", json.dumps(observed))
+
     def test_root_selection_and_vm_initialization_need_complete_fields(self):
         data = (b"vm_page_bootstrap: WARNING -- strange page hash\nBSD root: en0\n"
                 b"vm_page_bootstrap: 32313 free pages and 12 wired pages\r\n"

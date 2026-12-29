@@ -17,6 +17,23 @@ current state of a process or prove a graphical desktop.
 | `base_system_mount`, then `launchd` | The recovery filesystem reported a mount and launchd emitted a message. | A usable Recovery window needs visible controls and an input response. |
 | `busy_first`, `busy_extended_ok`, `busy_second` | [IOService waitQuiet](https://github.com/apple-oss-distributions/xnu/blob/xnu-3789.70.16/iokit/Kernel/IOService.cpp#L3537-L3622) reported a first timeout, extended success or second timeout for a 240-second request. | These labels are first sightings only. They cannot identify a caller or pair concurrent waits. |
 
+## After launchd
+
+The `display_client` label records an attachment attempt. The
+[server sets its connection during start](https://github.com/apple-oss-distributions/IOGraphics/blob/IOGraphics-515.3/IOGraphicsFamily/IOFramebufferUserClient.cpp#L57-L65).
+In this [IOGraphics implementation](https://github.com/apple-oss-distributions/IOGraphics/blob/IOGraphics-515.3/IOGraphicsFamily/IOFramebuffer.cpp#L2162-L2206)
+a new shared client needs a server connection. A later `display_shared`
+therefore provides stronger evidence of progress. Neither observation
+certifies that a frame was drawn. Attachment tracing can be absent.
+
+The [console update path](https://github.com/apple-oss-distributions/xnu/blob/xnu-3789.70.16/iokit/Kernel/IOService.cpp#L4699-L4723)
+can print a specific line when passed an array of sessions. Only the
+`console_update` event is reported. The general screen-lock log is ignored.
+Neither indicates that someone signed in. The independent `init_exit`
+event indicates [XNU reported PID 1 exiting](https://github.com/apple-oss-distributions/xnu/blob/xnu-3789.70.16/bsd/kern/kern_exit.c#L465-L472).
+Always check the actual screen for recognizable controls. The diskless
+Intel preview is view-only, so a response to input requires a separate test.
+
 ## Comparing two runs
 
 - Keep the installer payloads, loader, guest devices, Windows activity,

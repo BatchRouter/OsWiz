@@ -2,8 +2,39 @@
 
 Start with the real KernelWiz boot and local VGA. Compare the private viewer on
 the same image before changing graphics devices. Both paths already support
-1920 × 1080. This is a source review and experiment plan. No frame rates or
-CPU timings have been measured here.
+1920 × 1080. The isolated file reader can be tested independently below.
+End-to-end frame rate and input latency still need measurement.
+
+## Measuring the frame reader
+
+The [paired preview reader](../../media/guestwiz/src/capture.rs) keeps
+one frame and up to 128 KiB of scratch space per VM. After a difference
+it copies the first changed chunk and reads the remainder directly into
+the cached image. An incomplete read or changed length during a read
+invalidates the image. An unchanged frame skips delivery. No sampling
+interval, input command, frame acknowledgement or QMP format changes.
+
+Run this Linux benchmark in a private local checkout with at least
+16 MiB free in `/dev/shm`. The two files hold synthetic P6 images.
+They are opened exclusively and unlinked before any bytes are written.
+
+```sh
+cd media/guestwiz
+lab=$(mktemp -d)
+rustc --edition 2024 -O bench_capture.rs -o "$lab/bench"
+"$lab/bench"
+```
+
+The [harness](../../media/guestwiz/bench_capture.rs) compares the former
+whole-file allocation and equality check with the current reader. Each
+pair uses the same rewound file. Order reverses every two pairs. Each
+scenario uses 12 warm-up pairs and 100 measured pairs. Median and 95th
+percentile times are in microseconds. The test checks the entire emitted
+image and suppression decision outside the timed section. It exercises
+static screens and changes at the first and last pixel. It excludes QEMU
+capture, metadata, opening and removing the dump, encoding, transport,
+rendering and input. Compare both methods on the same host under similar
+load. An improvement here cannot establish the desktop frame rate.
 
 ## What moves the pixels
 

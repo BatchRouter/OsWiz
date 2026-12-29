@@ -1,5 +1,6 @@
 //! Single-use SetupWiz service inside the Linux initramfs.
 mod apps;
+mod capture;
 mod controls;
 mod deploy;
 mod frame;
@@ -170,7 +171,10 @@ fn marker_message(label: &str) -> &'static str {
         "launchd" => "Sierra reported launchd activity.",
         "uhci" => "Sierra reported USB controller initialization.",
         "hid" => "Sierra reported an input driver attaching.",
-        "display_client" => "Sierra reported a framebuffer client. A desktop is still unconfirmed.",
+        "display_client" => "Sierra reported a framebuffer connection attempt.",
+        "display_shared" => "Sierra reported a shared display client. Check the Intel EFI screen.",
+        "console_update" => "Sierra reported an update to its console session.",
+        "init_exit" => "Sierra reported that its first user process exited.",
         "busy_first" => "Sierra reported a device wait timeout. Checking for later progress.",
         "busy_extended_ok" => "Sierra reported that an extended device wait succeeded.",
         "busy_second" => "Sierra reported a second device wait timeout.",
