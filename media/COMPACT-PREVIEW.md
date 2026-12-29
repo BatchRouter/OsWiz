@@ -19,7 +19,9 @@ and local VGA. Set `QEMU` to the trusted QEMU executable or have it on
 your path. Allow 10 GiB available RAM and commit capacity. Use short
 absolute ASCII paths on a fixed local drive, including a private temporary
 directory. Keep all source files in place. Close other programs writing
-to them.
+to them. To use the same ISO library as CI, run
+`python -m pip install --only-binary=:all: --require-hashes -r media/requirements-preview.txt`
+in your build environment from the repository root.
 
 - **Existing disc** — Open the builder with `--refresh`. Select the
   previous combined Tiny11 and Intel EFI ISO and enter its original

@@ -1,6 +1,7 @@
 """No installation, virtualization or external files needed."""
 from contextlib import contextmanager, nullcontext, redirect_stderr
 import hashlib
+import importlib.util
 import io
 from pathlib import Path
 import tempfile
@@ -35,6 +36,7 @@ class CompactPreview(unittest.TestCase):
             self.assertTrue(preview.arguments([*self.base, "--check-only", *option,
                                               "--sierra-diagnostics"]).sierra_diagnostics)
 
+    @unittest.skipUnless(importlib.util.find_spec("pycdlib"), "optional local builder")
     def test_diagnostics_reuse_only_the_verified_gpt_with_a_new_catalog(self):
         recovery = preview.recovery_iso
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
