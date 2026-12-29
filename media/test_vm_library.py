@@ -79,6 +79,17 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("--iso-sha256")+1], self.key)
             self.assertNotIn("--state", cmd)
             self.assertNotIn("--control", cmd)
+        with patch.dict(os.environ, OSWIZ_HANDOFF_SHA256="4"*64, OSWIZ_INSTALLER_ONLY_SHA256=""):
+            cmd = lib.intel_command(self.root, self.key, windows=True, linux_guests=True)
+            self.assertIn("--linux-guests", cmd)
+            for flag in ("--desktop-iso", "--with-windows", "--state", "--ovmf"):
+                self.assertNotIn(flag, cmd)
+            with self.assertRaises(ValueError):
+                lib.intel_command(self.root, self.key, linux_guests=True)
+            with patch.dict(os.environ, OSWIZ_INSTALLER_ONLY_SHA256=self.key):
+                cmd = lib.intel_command(self.root, self.key, windows=True, linux_guests=True)
+                self.assertEqual(cmd[cmd.index("--desktop-sha256")+1], "4"*64)
+                self.assertIn("--desktop-iso", cmd)
         self.assertEqual(list(self.root.iterdir()), [record])
         with self.assertRaises(ValueError):
             lib.Build(item.image, item.iso, item.dvd, "e"*64, item.intel)
@@ -428,6 +439,33 @@ class LibraryTests(unittest.TestCase):
                 self.assertEqual(cmd[cmd.index(flag)+1], self.key)
             self.assertFalse(Path(cmd[cmd.index("--state")+1]).exists())
 
+    def test_linux_guest_picker_confirms_without_creating_a_disk(self):
+        lib.library(self.root, create=True)
+        build = lib.Build(str(self.path), self.key, "d"*64, None, "e"*64)
+        lib.setup_state._write(self.root / (self.key + ".intel.json"), json.dumps(vars(build)).encode())
+        tk = Mock()
+        tk.ttk.Combobox.return_value.current.return_value = 0
+        tk.BooleanVar.side_effect = lambda **kw: Mock(get=Mock(return_value=kw["value"]))
+        confirm = tk.messagebox.askyesno
+        confirm.side_effect = [False, True]
+        with patch.dict(sys.modules, tkinter=tk), patch.object(lib.subprocess, "Popen") as launch, \
+                patch.dict(os.environ, OSWIZ_HANDOFF_PREVIEW="1", OSWIZ_LINUX_GUESTS="1"):
+            lib.picker(Mock(), self.root)
+            chosen = next(b.kwargs["command"] for b in tk.ttk.Button.call_args_list
+                          if b.kwargs.get("text") == "Boot both in Linux")
+            chosen()
+            self.assertIn("8 GiB", confirm.call_args.args[1])
+            self.assertEqual(confirm.call_args.kwargs["default"], "no")
+            launch.assert_not_called()
+            launch.return_value.poll.return_value = None
+            chosen()
+            chosen()
+            launch.assert_called_once()
+            cmd = launch.call_args.args[0]
+            self.assertIn("--linux-guests", cmd)
+            self.assertNotIn("--state", cmd)
+            self.assertFalse(build.state(self.root).exists())
+
     def test_local_recovery_keeps_original_disk_identity_and_dvd(self):
         build = self.register()
         flags = dict(handoff=True, preload=True, intel_recovery="f"*64)
@@ -447,6 +485,11 @@ class LibraryTests(unittest.TestCase):
                              ("recovery-sha256", source.iso), ("intel-sha256", source.intel),
                              ("dvd-sha256", build.dvd), ("iso-sha256", "4"*64)):
                 self.assertEqual(cmd[cmd.index("--" + key)+1], pin)
+            self.assertNotIn("--boot-standalone", cmd)
+            with patch.dict(os.environ, OSWIZ_INSTALLER_ONLY_SHA256=source.iso):
+                self.assertIn("--boot-standalone", lib.preview_command(self.root, self.key, **flags))
+            with patch.dict(os.environ, OSWIZ_INSTALLER_ONLY_SHA256=build.iso):
+                self.assertNotIn("--boot-standalone", lib.preview_command(self.root, self.key, **flags))
             for extra in (dict(mac=True), dict(handoff=False, fast=True), dict(intel_recovery=self.key)):
                 with self.assertRaises(ValueError):
                     lib.preview_command(self.root, self.key, **(flags | extra))

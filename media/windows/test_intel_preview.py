@@ -43,6 +43,17 @@ class IntelTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "same pinned"), lab.recovery_source(base, opts, "d"*64):
                 self.fail()
             volume.assert_not_called()
+            opts.boot_standalone = True
+            volume.return_value = "hfs"
+            with lab.recovery_source(base, opts, "d"*64) as parts:
+                self.assertEqual(parts, (cd, "efi", "hfs"))
+            base.meta["files"]["boot/kernel.bin"] = 3
+            with self.assertRaisesRegex(ValueError, "same pinned"), lab.recovery_source(base, opts, "d"*64):
+                self.fail()
+            del base.meta["files"]["boot/kernel.bin"]
+            opts.boot_standalone = False
+            volume.return_value = None
+            cd.unchanged.reset_mock()
             cd.meta["files"]["boot/guest.bin"] = 1
             with self.assertRaisesRegex(ValueError, "Sierra"), lab.recovery_source(base, opts, "d"*64):
                 self.fail()
@@ -87,6 +98,31 @@ class IntelTests(unittest.TestCase):
             self.assertTrue(block["read-only"] and block["file"]["read-only"])
             for name in ("-netdev", "-vnc", "-hda", "-virtfs"):
                 self.assertNotIn(name, cmd)
+
+    def test_linux_pair_has_its_own_firmware_and_requires_both_pins_for_split_boot(self):
+        flags = ["--iso", "test.iso", "--iso-sha256", "d"*64, "--intel-sha256", "a"*64,
+                 "--dvd-sha256", "b"*64, "--linux-guests"]
+        self.assertTrue(lab.arguments(flags).linux_guests)
+        with patch.object(lab.sys, "stderr", io.StringIO()):
+            for bad in (["--ovmf", "host"], ["--with-windows"], ["--desktop-iso", "boot.iso"],
+                        ["--desktop-sha256", "a"*64], ["--desktop-iso", "boot.iso", "--desktop-sha256", ""]):
+                with self.assertRaises(SystemExit):
+                    lab.arguments(flags+bad)
+        args = lab.arguments(flags+["--desktop-iso", "boot.iso", "--desktop-sha256", "a"*64])
+        self.assertEqual(args.desktop_iso, Path("boot.iso"))
+
+    def test_full_hd_console_positions_are_based_on_linux_screen(self):
+        self.desktop.transcript.return_value = "OW_DIRECT_DISPLAY 1920x1080\n"
+        display = lab.Display(self.desktop, self.guest, self.channel, self.path, beside_apps=True)
+        self.payload = b"P6\n1280 800\n255\n"+bytes(1280*800*3)
+        with patch.object(lab.bridge, "wait_for"):
+            display.tick()
+            self.desktop.transcript.return_value += "KWL_SURFACE_FRAME id=1\n"
+            display.deadline = 0
+            display.tick()
+        positions = [lab.bridge.HEADER.unpack_from(call.args[0])[4:8]
+                     for call in self.channel.sendall.call_args_list]
+        self.assertEqual(positions, [(24, 768, 320, 200), (1256, 290, 640, 400)])
 
     def test_sierra_has_two_read_only_optical_ranges_and_its_own_cpu(self):
         size = lab.recovery_iso.DISC_SIZE

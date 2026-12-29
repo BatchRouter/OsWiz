@@ -11,6 +11,10 @@ profile. You can run that profile with the same app picker.
 | `--fast --preload` | Same GPU desktop | Starts an existing offline preview as ShellWiz opens |
 | Standard boot without either flag | KernelWiz with the original startup sequence | Starts Windows automatically |
 
+The current WSL2 desktop requests a 1920 × 1080 framebuffer. Ship the
+updated VMWiz executable and its SHA-256 with this guest script. The
+viewer preserves the aspect ratio when the client area is smaller.
+
 The performance preview skips the KernelWiz boot. The GPU accelerates
 the Linux applications. TigerVNC still copies changed pixels to the local
 viewer. Windows uses a virtual VGA adapter and four WHPX virtual CPUs.

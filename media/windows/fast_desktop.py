@@ -74,7 +74,7 @@ class Desktop:
         source = self.vm.stderr if source is None else source
         for raw in iter(source.readline, b""):
             line = raw.decode("utf-8", "replace")
-            if line.startswith(("OpenGL renderer string:", "OW_FAST_", "OW_DIRECT_", "KW_HANDOFF_")):
+            if line.startswith(("OpenGL renderer string:", "OW_FAST_", "OW_DIRECT_", "OW_LINUX_", "KW_HANDOFF_")):
                 print(line.strip(), flush=True)
             if line.startswith("KWL_MAC_WINDOW "):
                 # The sender waits for one receipt before sending another
@@ -82,7 +82,7 @@ class Desktop:
                 with self._lock:
                     self._mac_ack = line
                     self._lock.notify_all()
-            elif line.startswith(("KWL_", "OW_FAST_", "OW_DIRECT_")) or not self.ready.is_set():
+            elif line.startswith(("KWL_", "OW_FAST_", "OW_DIRECT_", "OW_LINUX_")) or not self.ready.is_set():
                 with self._lock:
                     if len(self._log) < (1 << 20):
                         self._log += line

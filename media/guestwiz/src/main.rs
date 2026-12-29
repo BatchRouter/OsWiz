@@ -1,0 +1,198 @@
+//! Single-use, diskless SetupWiz service inside the Linux initramfs.
+mod frame;
+mod machine;
+
+use machine::{Kind, Machine};
+use serde_json::json;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::time::{Duration, Instant};
+
+fn invalid<T>(message: &'static str) -> io::Result<T> {
+    Err(io::Error::new(io::ErrorKind::InvalidData, message))
+}
+
+fn packet(stream: &mut impl Write, tag: u8, body: &[u8]) -> io::Result<()> {
+    if body.len() > 8 << 20 {
+        return invalid("frame too large");
+    }
+    stream.write_all(&[tag])?;
+    stream.write_all(&(body.len() as u32).to_le_bytes())?;
+    stream.write_all(body)
+}
+
+fn stage(stream: &mut impl Write, step: i32, message: &str) -> io::Result<()> {
+    packet(
+        stream,
+        b'S',
+        json!({"step":step,"message":message})
+            .to_string()
+            .as_bytes(),
+    )
+}
+
+const PREVIEW: &[u8] = b"{\"mode\":\"preview\"}\n";
+fn authorize(stream: &mut (impl Read + Write)) -> io::Result<()> {
+    stream.write_all(b"OWS1\x82")?;
+    let mut request = [0; PREVIEW.len()];
+    stream.read_exact(&mut request)?;
+    if request != PREVIEW {
+        return invalid("expected a diskless preview request");
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Channel {
+    pending: Option<Instant>,
+    seen: bool,
+}
+impl Channel {
+    fn send(&mut self, vm: &mut Machine, panel: &mut UnixStream, tag: u8) -> io::Result<()> {
+        if let Some(sent) = self.pending {
+            if sent.elapsed() > Duration::from_secs(15) {
+                return invalid("display did not acknowledge a frame");
+            }
+        } else if let Some(png) = vm.capture()? {
+            packet(panel, tag, &png)?;
+            self.pending = Some(Instant::now());
+        }
+        Ok(())
+    }
+    fn ack(&mut self) -> io::Result<()> {
+        if self.pending.take().is_none() {
+            return invalid("unexpected display acknowledgement");
+        }
+        self.seen = true;
+        Ok(())
+    }
+}
+
+fn preview(panel: &mut UnixStream) -> io::Result<()> {
+    stage(panel, 1, "OsWiz Linux is checking the read-only drives")?;
+    machine::check_discs()?;
+    stage(panel, 2, "Starting Sierra recovery inside OsWiz")?;
+    let mut mac = Machine::start(Kind::Sierra)?;
+    stage(panel, 3, "Starting Tiny11 inside OsWiz")?;
+    let mut windows = Machine::start(Kind::Windows)?;
+    let start = Instant::now();
+    let mut capture_at = start;
+    let mut key_at = start + Duration::from_secs(1);
+    let mut ready = false;
+    let (mut win_view, mut mac_view) = (Channel::default(), Channel::default());
+    panel.set_read_timeout(Some(Duration::from_millis(100)))?;
+    loop {
+        if !mac.alive()? || !windows.alive()? {
+            return invalid("one of the guests stopped");
+        }
+        let mut data = [0; 8];
+        match panel.read(&mut data) {
+            Ok(0) => return Ok(()),
+            Ok(n) => {
+                for event in &data[..n] {
+                    match event {
+                        b'X' => return Ok(()),
+                        b'F' => win_view.ack()?,
+                        b'a' => mac_view.ack()?,
+                        _ => return invalid("unexpected read-only control"),
+                    }
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
+            Err(e) => return Err(e),
+        }
+        if !ready && win_view.seen && mac_view.seen {
+            stage(
+                panel,
+                4,
+                "Both displays connected. Linux manages both guests in this read-only test.",
+            )?;
+            println!("OW_LINUX_DUAL_VIDEO");
+            ready = true;
+        }
+        let now = Instant::now();
+        if now >= key_at && start.elapsed() <= Duration::from_secs(20) {
+            windows.boot_key()?;
+            key_at = now + Duration::from_secs(1);
+        }
+        if now >= capture_at {
+            win_view.send(&mut windows, panel, b'P')?;
+            mac_view.send(&mut mac, panel, b'A')?;
+            capture_at = now + Duration::from_secs(1);
+        }
+    }
+}
+
+fn main() -> io::Result<()> {
+    if !fs::read_to_string("/proc/cmdline")?
+        .split_whitespace()
+        .any(|a| a == "oswiz.mode=handoff")
+        || !std::path::Path::new("/etc/kw-desktop").is_file()
+    {
+        return invalid("requires the OsWiz handoff desktop");
+    }
+    let socket = "/run/wiz/windows.sock";
+    let listener = UnixListener::bind(socket)?;
+    println!("OW_LINUX_MANAGER_READY");
+    let (mut panel, _) = listener.accept()?;
+    drop(listener);
+    fs::remove_file(socket)?;
+    panel.set_write_timeout(Some(Duration::from_secs(5)))?;
+    panel.set_read_timeout(Some(Duration::from_secs(30)))?;
+    authorize(&mut panel)?;
+    println!("OW_LINUX_PREVIEW_REQUEST");
+    let result = preview(&mut panel);
+    if result.is_err() {
+        let _ = stage(
+            &mut panel,
+            -1,
+            "OsWiz stopped the preview. Check the Linux guest log.",
+        );
+    }
+    let _ = packet(&mut panel, b'E', &[]);
+    println!("OW_LINUX_PREVIEW_ENDED");
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_a_preview_can_start() {
+        for data in [
+            PREVIEW,
+            b"{\"mode\":\"resume\"}\n",
+            b"{\"mode\":\"install\"}\n",
+            b"\n",
+        ] {
+            let (mut client, mut server) = UnixStream::pair().unwrap();
+            client.write_all(data).unwrap();
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+            assert_eq!(authorize(&mut server).is_ok(), data == PREVIEW);
+            let mut hello = [0; 5];
+            client.read_exact(&mut hello).unwrap();
+            assert_eq!(&hello, b"OWS1\x82");
+        }
+    }
+    #[test]
+    fn independent_acknowledgements() {
+        let mut channel = Channel::default();
+        assert!(channel.ack().is_err());
+        channel.pending = Some(Instant::now());
+        channel.ack().unwrap();
+        assert!(channel.seen);
+        assert!(channel.ack().is_err());
+    }
+    #[test]
+    fn panel_wire_format() {
+        let mut v = vec![];
+        packet(&mut v, b'A', b"test").unwrap();
+        assert_eq!(&v, b"A\x04\0\0\0test");
+        assert!(packet(&mut v, b'P', &vec![0; (8 << 20) + 1]).is_err());
+    }
+}

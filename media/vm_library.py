@@ -265,6 +265,10 @@ def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=F
             raise ValueError("Select an Intel recovery build with the same Tiny11 DVD")
         args += ["--recovery-iso", preview_source(source), "--recovery-sha256", source.iso,
                  "--intel-sha256", source.intel]
+        # A kit can retain one older verified image for its installers while
+        # booting an updated desktop. Bind this exception to that exact disc.
+        if source.iso == os.environ.get("OSWIZ_INSTALLER_ONLY_SHA256"):
+            args.append("--boot-standalone")
     if os.path.lexists(state):
         setup_state._check(state, directory=True)
         marker = state / "state.json"
@@ -332,13 +336,22 @@ def command(root, key, *, apps=False, mac=False, mac_console=False, temporary=Fa
     return args
 
 
-def intel_command(root, key, *, windows=False):
+def intel_command(root, key, *, windows=False, linux_guests=False):
     build = read(root, key)
     if not build.intel:
         raise ValueError("Select a build containing an Intel EFI ISO")
     args = [sys.executable, "-B", "-u", str(KIT / "media/windows/intel_preview.py"),
             "--iso", preview_source(build), "--iso-sha256", build.iso, "--dvd-sha256", build.dvd,
-            "--intel-sha256", build.intel, "--ovmf", str(KIT / "firmware")]
+            "--intel-sha256", build.intel]
+    if linux_guests:
+        if not windows:
+            raise ValueError("GuestWiz starts both read-only guests")
+        args.append("--linux-guests")
+        if build.iso == os.environ.get("OSWIZ_INSTALLER_ONLY_SHA256"):
+            args += ["--desktop-iso", str(KIT / "Advanced/KernelWiz-Handoff.iso"),
+                     "--desktop-sha256", kit_pin("HANDOFF")]
+        return args
+    args += ["--ovmf", str(KIT / "firmware")]
     return args + (["--with-windows"] if windows else [])
 
 
@@ -456,6 +469,11 @@ def picker(parent, root, preferred=None, *, standalone=False):
                               command=lambda: start(preview=True, sierra=True))
         combined.pack(side="left")
         intel_actions.append(combined)
+        if os.environ.get("OSWIZ_LINUX_GUESTS") == "1":
+            local = ttk.Button(intel_row, text="Boot both in Linux",
+                               command=lambda: start(intel=True, both=True, linux_guests=True))
+            local.pack(side="left", padx=(8, 0))
+            intel_actions.append(local)
     ttk.Label(box, text="Previews discard Windows changes. Mac windows open view only by default.").grid(
         sticky="w", pady=(6, 0))
     mac_buttons = tk.BooleanVar(master=window, value=False)
@@ -476,7 +494,8 @@ def picker(parent, root, preferred=None, *, standalone=False):
     buttons = ttk.Frame(box)
     buttons.grid(sticky="e")
     running = False
-    def start(apps=False, mac=False, preview=False, intel=False, both=False, on_demand=False, sierra=False):
+    def start(apps=False, mac=False, preview=False, intel=False, both=False, on_demand=False,
+              sierra=False, linux_guests=False):
         nonlocal running
         if running:
             return
@@ -485,8 +504,14 @@ def picker(parent, root, preferred=None, *, standalone=False):
         mac_buttons.set(False)
         try:
             if intel:
-                cmd = intel_command(root, build.iso, windows=both)
+                if linux_guests and (handoff is None or not handoff.get() or (gpu and gpu.get())):
+                    raise ValueError("Enable KernelWiz handoff and select a GuestWiz build with Sierra recovery.")
+                cmd = intel_command(root, build.iso, windows=both, linux_guests=linux_guests)
                 message = ("Boot the Intel EFI disc and Tiny11 DVD" if both else "Boot the Intel EFI disc")
+                if linux_guests:
+                    message = ("GuestWiz needs a compatible desktop and Sierra recovery. Allow 8 GiB of RAM. "
+                               "Software emulation can take several minutes.\n\n"
+                               "Start Sierra recovery and Tiny11 inside OsWiz Linux")
                 if not messagebox.askyesno("Diskless boot test", message + " in offline test VMs?\n\n"
                         "Only use media you trust. No installation disk or networking is attached. "
                         "The display is read only. EFI startup does not establish macOS compatibility.",

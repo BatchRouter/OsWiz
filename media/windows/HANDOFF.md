@@ -18,7 +18,29 @@ The preview uses a temporary offline Windows Audit Mode Administrator session. U
 | Installer or dual optical test | Yes | Yes | No | Unused |
 | Single Intel EFI test | Yes | No | No | Read-only EFI display |
 
-The host orchestrates the VMs. The CD needs the matching launcher and ports for a usable display. Generic VirtualBox boot, bare-metal installation, Windows graphics passthrough and game compatibility are unverified. For Linux GPU rendering the separate [WSL2 preview](FAST.md) skips this boot sequence.
+The host orchestrates the VMs in these modes. The CD needs the matching launcher and ports for a usable display. Generic VirtualBox boot, bare-metal installation, Windows graphics passthrough and game compatibility are unverified. For Linux GPU rendering the separate [WSL2 preview](FAST.md) skips this boot sequence.
+
+### Full HD desktop
+
+New handoff builds start Xtigervnc at **1920 × 1080**. Rebuild both the
+desktop CD and VMWiz. On a large enough screen the initial client area
+is exactly 1920 × 1080 pixels. On a smaller desktop VMWiz fits the
+guest within the available work area. Resizing uses the same proportions
+and coordinate transform for painting and mouse events. Empty margins
+stay outside the guest. The viewer still accepts older 1152 × 720 and
+1440 × 900 images. The original resident monitor has a fixed framebuffer.
+
+An existing Sierra disc can supply the two installers to an updated
+standalone handoff desktop. Set `OSWIZ_INSTALLER_ONLY_SHA256` to the
+trusted digest of that whole combined image in the kit launcher. Only
+that build receives `--boot-standalone` in the Windows app preview. Both
+discs must pass their original pins. The KernelWiz and GRUB files must
+match, and all Windows disk, DVD and tools checks still apply. The boot
+payload on the older disc is never executed. Leave the variable unset
+for the usual single-image boot.
+
+For a separate test where the Linux guest owns both read-only VMs, see
+[GuestWiz](../guestwiz/README.md).
 
 ## Build a standalone CD
 

@@ -45,10 +45,14 @@ def arguments(argv=None):
         parser.add_argument("--" + option, type=Path)
     parser.add_argument("--helper-sha256")
     parser.add_argument("--recovery-iso", type=Path)
+    parser.add_argument("--boot-standalone", action="store_true",
+                        help="Boot the pinned handoff desktop and use the combined disc for installers only")
     parser.add_argument("--recovery-sha256")
     parser.add_argument("--intel-sha256")
     args = parser.parse_args(argv)
     recovery = (args.recovery_iso, args.recovery_sha256, args.intel_sha256)
+    if args.boot_standalone and not all(recovery):
+        parser.error("--boot-standalone requires a verified recovery image")
     if any(v is not None for v in recovery) and (
             not all(recovery) or not args.handoff or args.mac_apps):
         parser.error("Local recovery needs a pinned ISO and Intel image with the handoff preview")
@@ -202,7 +206,7 @@ def launch(args, *, button_link=None):
         fast=args.fast, handoff=args.handoff)
     if args.recovery_iso is not None:
         recovery = SimpleNamespace(iso=args.recovery_iso, iso_sha256=args.recovery_sha256,
-                                   intel_sha256=args.intel_sha256)
+                                   intel_sha256=args.intel_sha256, boot_standalone=args.boot_standalone)
         installed_apps.run(session, preview=True, demand=Demand(args), recovery=recovery)
     elif args.on_demand or args.preload:
         installed_apps.run(session, preview=True, button_link=button_link, demand=Demand(args))

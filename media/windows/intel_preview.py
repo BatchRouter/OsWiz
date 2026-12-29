@@ -28,12 +28,22 @@ from refresh import layout
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--iso", type=Path, required=True)
-    parser.add_argument("--ovmf", type=Path, required=True)
+    parser.add_argument("--ovmf", type=Path, help="Pinned firmware folder for host-managed guests")
     for name in ("iso", "dvd", "intel"):
         parser.add_argument("--" + name + "-sha256", required=True)
     parser.add_argument("--with-windows", action="store_true",
                         help="Also boot the read-only Tiny11 DVD and show SetupWiz")
-    return parser.parse_args(argv)
+    parser.add_argument("--linux-guests", action="store_true",
+                        help="Use GuestWiz inside the handoff desktop to start both diskless guests")
+    parser.add_argument("--desktop-iso", type=Path, help="Optional separate GuestWiz boot CD")
+    parser.add_argument("--desktop-sha256")
+    args = parser.parse_args(argv)
+    if args.linux_guests:
+        if args.ovmf or args.with_windows or bool(args.desktop_iso) != bool(args.desktop_sha256):
+            parser.error("Linux manages both guests and uses embedded firmware. Pin any separate desktop CD.")
+    elif not args.ovmf or args.desktop_iso or args.desktop_sha256:
+        parser.error("Host-managed playback requires --ovmf and uses the desktop on the combined ISO")
+    return args
 
 
 def media(cd, args):
@@ -63,9 +73,11 @@ def recovery_source(base, recovery, dvd_sha256):
                            dvd_sha256=dvd_sha256)
     with whpx.Disc(recovery.iso) as cd:
         intel, _ = media(cd, pins)
+        separate = getattr(recovery, "boot_standalone", False) is True
         if (base.meta.get("desktop_mode") != "kernelwiz-handoff-v1"
                 or cd.meta.get("desktop_mode") != base.meta["desktop_mode"]
-                or any(cd.meta["files"].get(key) != value for key, value in base.meta["files"].items())):
+                or any(cd.meta["files"].get(key) != value for key, value in base.meta["files"].items()
+                       if not (separate and key == "boot/guest.bin"))):
             raise ValueError("Recovery build must contain the same pinned handoff desktop")
         volume = recovery_volume(cd, intel)
         if volume is None:
@@ -150,6 +162,7 @@ class Display:
         self.cancel = cancel
         self.beside_apps = beside_apps
         self.expanded = False
+        self.full_hd = "OW_DIRECT_DISPLAY 1920x1080" in desktop.transcript().splitlines()
         self.desktop, self.intel, self.channel = desktop, intel, channel
         self.path, self.waiting = path, False
         self.sequence, self.deadline, self.last = 0, 0, None
@@ -191,15 +204,16 @@ class Display:
         # Use patches at unchanged resolution so the user can move the window
         # locally without the next frame moving it back to its starting point.
         op = 2 if not expand and self.last and self.last[:2] == frame[:2] else 1
-        x, y = (1152-w)//2, (668-h)//2
+        sw, sh = (1920, 1080) if self.full_hd else (1152, 720)
+        x, y = (sw-w)//2, (sh-52-h)//2
         if self.beside_apps:
             # Keep the app list, progress and shutdown button visible.
             # Allow for a 52-pixel header and minimum window width of 360.
             self.expanded |= expand
             if self.expanded:
-                x, y = 1128 - max(w, 360), (620-h)//2
+                x, y = sw - 24 - max(w, 360), (sh-100-h)//2
             else:
-                x, y = 24, 608-h
+                x, y = 24, sh-112-h
         pid = os.getpid()
         magic = b"WZE1" if self.sequence == 1 else b"WZM1"
         packet = bridge.HEADER.pack(magic, pid, 1, self.sequence, x, y, w, h, 0, 0, w, h, op)
@@ -279,6 +293,29 @@ def show_both(qemu, cd, folder, flash, region, desktop, intel, *, recovery=None,
                 setup_host.watch(options, monitor, desktop, windows, folder, display, False)
 
 
+def linux_preview(args, qemu, cd, folder, windows, intel, recovery):
+    """The host starts one machine and connects only to its ShellWiz display."""
+    import direct_desktop
+    if recovery is None or cd.meta.get("desktop_mode") != "kernelwiz-handoff-v1":
+        raise ValueError("GuestWiz requires the verified Sierra recovery and Tiny11 handoff profile")
+    with (whpx.Disc(args.desktop_iso) if args.desktop_iso else nullcontext(cd)) as boot:
+        if boot is not cd:
+            layout(boot.meta, True)
+            whpx.verified_desktop(boot, SimpleNamespace(iso_sha256=args.desktop_sha256))
+            if any(boot.meta["files"][key] != cd.meta["files"][key]
+                   for key in ("boot/kernel.bin", "boot/grub/grub.cfg")):
+                raise ValueError("The boot CD must use the same KernelWiz and GRUB configuration")
+        print("GuestWiz runs both read-only previews inside Linux. The guest CPUs use software emulation.",
+              flush=True)
+        with direct_desktop.process(qemu, boot, folder, folder / "desktop.log", installer=True,
+                                    local_pair=(cd, windows, intel, recovery)) as (desktop, _):
+            setup_host.wait_shell(desktop)
+            cd.unchanged()
+            boot.unchanged()
+            if "OW_LINUX_MANAGER_FAILED" in desktop.transcript():
+                raise RuntimeError("The Linux guest manager did not finish normally")
+
+
 def run(args):
     if sys.platform != "win32":
         raise ValueError("The local Intel EFI test requires Windows with WHPX")
@@ -289,11 +326,13 @@ def run(args):
     with whpx.Disc(args.iso) as cd, tempfile.TemporaryDirectory(prefix="ow-efi-") as tmp:
         intel, windows = media(cd, args)
         recovery = recovery_volume(cd, intel)
-        flash = whpx.uefi.firmware(args.ovmf, reader="preview")
         folder = Path(tmp) / "vm"
         setup_state._mkdir(folder)
         if not setup_state._private(folder, True) or len(str(folder / "windows.sock").encode()) >= 108:
             raise ValueError("Use a short, private local temporary directory")
+        if getattr(args, "linux_guests", False):
+            return linux_preview(args, qemu, cd, folder, windows, intel, recovery)
+        flash = whpx.uefi.firmware(args.ovmf, reader="preview")
         link = Path("windows.sock") if args.with_windows else None
         mac_link = None if args.with_windows else Path("macos.sock")
         handoff = cd.meta.get("desktop_mode") == "kernelwiz-handoff-v1"

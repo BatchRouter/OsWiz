@@ -84,6 +84,11 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(source.iso, Path("combined.iso"))
             self.assertEqual(source.iso_sha256, "5"*64)
             self.assertEqual(source.intel_sha256, "6"*64)
+            self.assertFalse(source.boot_standalone)
+        with patch.object(preview.sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+            preview.arguments(self.argv + ["--handoff", "--preload", "--boot-standalone"])
+        preview.run(preview.arguments(self.argv + ["--handoff", "--preload", "--boot-standalone"] + opts))
+        self.assertTrue(self.launch.call_args.kwargs["recovery"].boot_standalone)
 
     def test_first_combined_boot_waits_for_one_panel_request_and_binds_the_source(self):
         opts = ["--handoff", "--recovery-iso", "original.iso", "--recovery-sha256", "b"*64,

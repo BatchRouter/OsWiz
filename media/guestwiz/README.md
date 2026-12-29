@@ -1,0 +1,98 @@
+# GuestWiz inside OsWiz
+
+This experimental Rust service runs in the RAM-only OsWiz desktop.
+Choose **Boot both in Linux** on a Sierra build in the VM picker.
+KernelWiz hands control to Linux. ShellWiz opens SetupWiz, which requests
+one diskless preview. GuestWiz starts two local QEMU processes, sends
+their displays to SetupWiz, and owns both child lifetimes. Choose
+**Stop session** to return to the desktop.
+
+## What crosses the VM boundary
+
+The Windows launcher validates the combined image and its payloads,
+including the nested recovery volume. It starts one WHPX q35 machine
+with six vCPUs and 7680 MiB of RAM. Only the display port and serial
+log connect to the host. The three virtio block devices are read-only
+views into the same combined image.
+
+| Device | Serial | Content | Guest user |
+| --- | --- | --- | --- |
+| vda | ow-tiny11 | Tiny11 setup DVD | 1101 |
+| vdb | ow-sierra | Intel EFI boot disc | 1102 |
+| vdc | ow-base | Partitioned Sierra recovery volume | 1102 |
+
+The manager checks the device types, read-only flags, serials and size
+bounds before changing access in devtmpfs. Each child has its own
+unprivileged uid, RAM-only firmware variables, software CPU emulation,
+2 GiB of guest memory and a private QMP connection. The Windows DVD
+receives a short series of F9 boot keys. Both guests have no installation
+disk or network interface. The protocol is the existing SetupWiz
+`OWS1` profile 130. Only the exact preview request, frame acknowledgements
+and stop command are accepted. Each stream has at most one frame awaiting
+acknowledgement. A live panel means the display connected. Check the
+screen to identify the actual boot stage.
+
+The older [Windows app preview](../windows/HANDOFF.md) still uses a
+separate accelerated Windows VM managed on the host. This diskless test
+cannot install an OS, run guest applications or provide GPU passthrough.
+The Intel test uses the [Sierra recovery profile](../macos/RECOVERY.md).
+Private media, QEMU runtime files and captured screens stay outside Git.
+
+## Build a private desktop
+
+Use a trusted Ubuntu 24.04 x86-64 environment, with the matching QEMU
+8.2.2 packages, dependencies, qemu-system-data and SeaBIOS staged
+locally. `PREFIX` is the absolute root containing `usr/bin`,
+`usr/lib/x86_64-linux-gnu` and `usr/share`. Set `BUILD` to an empty
+absolute private directory outside the checkout. The staging script
+runs the trusted binary and ldd. Do not use files from a guest disc.
+Provide the pinned non-SMM OVMF code and variable template from
+[uefi.py](../uefi.py) under `$BUILD/firmware`.
+
+From the repo root, after building the KernelWiz and wiz-ports inputs
+as described in [the handoff guide](../windows/HANDOFF.md), run
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+manifest=media/guestwiz/Cargo.toml
+cargo test --locked --manifest-path "$manifest"
+cargo build --locked --release --manifest-path "$manifest" \
+    --target x86_64-unknown-linux-musl --target-dir "$BUILD/target"
+cp "$BUILD/target/x86_64-unknown-linux-musl/release/guestwiz" "$BUILD/guestwiz"
+bash media/guestwiz/stage.sh "$PREFIX" "$BUILD/runtime"
+python3 -B media/direct.py "$BASE" "$BASE_SHA256" out/media/direct/kernelwiz.bin \
+    out/media/direct/wiz-ports "$BUILD/GuestWiz.iso" --linux-guests "$BUILD"
+```
+
+The input desktop must contain SetupWiz with the two-panel preview
+protocol. The optional overlay adds only the service, the pinned firmware,
+QEMU, its loader, selected libraries and three firmware support files.
+The build checks file structure and size, not the provenance of local
+programs. Use this base and its printed pin with the private media
+builder, regular Tiny11 with its matching report, and Sierra recovery.
+Use only media and binaries you trust.
+
+## Run
+
+Set `OSWIZ_HANDOFF_PREVIEW=1` and `OSWIZ_LINUX_GUESTS=1` in the kit to
+enable the action. The verified kit must include the updated VMWiz and
+`OSWIZ_VIEWER_SHA256`. For a single combined CD the equivalent command is
+
+```powershell
+python -B media/windows/intel_preview.py --linux-guests --iso $Combined `
+  --iso-sha256 $CombinedHash --dvd-sha256 $Tiny11Hash --intel-sha256 $IntelHash
+```
+
+To reuse the installers from a previous verified handoff image, provide
+`--desktop-iso` and `--desktop-sha256` together. The picker does this
+only for the exact combined image identified by
+`OSWIZ_INSTALLER_ONLY_SHA256`. Only the updated desktop boots in this
+mode. KernelWiz and GRUB must still match. No external firmware option
+or host-managed second VM is used.
+
+For a smoke test check `OW_LINUX_MANAGER_READY`, the two distinct
+`OW_LINUX_GUEST_RUNNING` lines and `OW_LINUX_DUAL_VIDEO`. Confirm that
+both panels advance beyond a black frame. Stop through SetupWiz and
+check both `OW_LINUX_GUEST_STOPPED` lines and `OW_LINUX_PREVIEW_ENDED`.
+Verify that ShellWiz remains interactive. Closing the outer window
+ends the entire RAM-only session.

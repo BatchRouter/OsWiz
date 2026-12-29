@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import io
 import json
+import re
 from pathlib import Path
 import stat
 import struct
@@ -51,7 +52,50 @@ def application_files(folder):
         yield "usr/local/" + path, data, stat.S_IFREG | mode
 
 
-def payload(source, ports, session, *, app_overlay=None):
+def linux_overlay(archive, folder):
+    """Include just the local supervisor, pinned firmware and private QEMU dependencies."""
+    import uefi
+    for sub in ("opt", "opt/guestwiz", "opt/guestwiz/lib", "opt/guestwiz/share"):
+        archive.directory(sub)
+    binary = folder / "guestwiz"
+    if not stat.S_ISREG(binary.lstat().st_mode) or binary.stat().st_size > 4 << 20:
+        raise ValueError("Expected a bounded GuestWiz executable")
+    data = binary.read_bytes()
+    if not static_relay(data) or b"OW_LINUX_MANAGER_READY" not in data:
+        raise ValueError("Expected the static GuestWiz Linux supervisor")
+    archive.add("usr/local/bin/guestwiz", data, mode=stat.S_IFREG | 0o755)
+    flash = uefi.firmware(folder / "firmware", reader="preview")
+    split = uefi.READER_FIRMWARE[0][1]
+    archive.add("opt/guestwiz/vars.fd", flash[:split])
+    archive.add("opt/guestwiz/code.fd", flash[split:])
+    runtime = folder / "runtime"
+    required = {"loader", "qemu", "lib/libc.so.6", "lib/accel-tcg-x86_64.so", "share/kvmvapic.bin",
+                "share/linuxboot_dma.bin", "share/vgabios-stdvga.bin"}
+    for name in ("", "lib", "share"):
+        if not stat.S_ISDIR((runtime / name).lstat().st_mode):
+            raise ValueError("Expected real runtime directories")
+    remaining = 96 << 20
+    for path in sorted(runtime.rglob("*")):
+        name = path.relative_to(runtime).as_posix()
+        if name in {"lib", "share"}:
+            continue
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or not 1 <= info.st_size <= remaining
+                or (name not in required and not re.fullmatch(r"lib/lib[\w.+-]+\.so[\w.]*", name, re.ASCII))):
+            raise ValueError("Unexpected QEMU runtime entry")
+        required.discard(name)
+        remaining -= info.st_size
+        data = path.read_bytes()
+        if not name.startswith("share/") and (len(data) < 64 or data[:7] != b"\x7fELF\x02\x01\x01"
+                                               or data[18:20] != b"\x3e\x00"):
+            raise ValueError("Expected x86-64 Linux QEMU and libraries")
+        mode = 0o755 if name in {"loader", "qemu"} else 0o644
+        archive.add("opt/guestwiz/" + name, data, mode=stat.S_IFREG | mode)
+    if required:
+        raise ValueError("Incomplete QEMU runtime")
+
+
+def payload(source, ports, session, *, app_overlay=None, linux_guests=None):
     if len(source) < 16 or len(source) > 320 << 20 or source[:8] != b"OSWIZL2\x04":
         raise ValueError("Expected the standalone nested Linux desktop payload")
     n, r = struct.unpack_from("<II", source, 8)
@@ -70,9 +114,11 @@ def payload(source, ports, session, *, app_overlay=None):
     if app_overlay is not None:
         for path, data, mode in application_files(app_overlay):
             overlay.add(path, data, mode=mode)
+    if linux_guests is not None:
+        linux_overlay(overlay, linux_guests)
     overlay.add("TRAILER!!!", mode=0)
     extra = target.getvalue()
-    if app_overlay is not None:
+    if app_overlay is not None or linux_guests is not None:
         extra = gzip.compress(extra, compresslevel=3, mtime=0)
     extra = b"\0" * padding + extra
     if len(source) + len(extra) > 320 << 20:
@@ -80,7 +126,7 @@ def payload(source, ports, session, *, app_overlay=None):
     return source[:7] + struct.pack("<BII", 8, n, r + len(extra)) + source[16:] + extra
 
 
-def assemble(base, digest, kernel, ports, target, *, app_overlay=None):
+def assemble(base, digest, kernel, ports, target, *, app_overlay=None, linux_guests=None):
     import pycdlib
     from pycdlib.pycdlibexception import PyCdlibException
     if not kernel.startswith(struct.pack("<II", 0x1badb002, 0x10003)) or b"KW_HANDOFF_LINUX" not in kernel:
@@ -94,7 +140,7 @@ def assemble(base, digest, kernel, ports, target, *, app_overlay=None):
             raise ValueError("Use a pinned standalone ShellWiz ISO without guest media")
         script = (ROOT / "media/desktop/session").read_bytes().replace(b"\r\n", b"\n")
         guest = payload(original.read(original.section(GUEST)[0], 320 << 20), ports, script,
-                        app_overlay=app_overlay)
+                        app_overlay=app_overlay, linux_guests=linux_guests)
         meta["desktop_mode"] = MODE
         files = {KERNEL: kernel, GUEST: guest}
         for name, data in files.items():
@@ -143,6 +189,8 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--app-overlay", type=Path, metavar="BUILD_DIR",
                         help="Include trusted local builds of setupwiz, wiz-surfaces and libwiz_header.so")
+    parser.add_argument("--linux-guests", type=Path, metavar="BUILD_DIR",
+                        help="Include the private diskless GuestWiz supervisor and local QEMU runtime")
     args = parser.parse_args()
     print(assemble(args.base, args.sha256.lower(), args.kernelwiz.read_bytes(), args.ports.read_bytes(),
-                   args.output, app_overlay=args.app_overlay))
+                   args.output, app_overlay=args.app_overlay, linux_guests=args.linux_guests))

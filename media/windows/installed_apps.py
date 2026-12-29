@@ -394,11 +394,14 @@ def run(args, *, preview=False, button_link=None, demand=None, recovery=None):
             inside = getattr(args, "inside_oswiz", False)
             if handoff:
                 import direct_desktop
+                boot_cd = cd
                 if recovery is not None:
                     import intel_preview
                     cd, intel, volume = session.enter_context(
                         intel_preview.recovery_source(cd, recovery, args.dvd_sha256))
-                runtime = direct_desktop.process(qemu, cd, folder, serial,
+                    if getattr(recovery, "boot_standalone", False) is not True:
+                        boot_cd = cd
+                runtime = direct_desktop.process(qemu, boot_cd, folder, serial,
                                                  mac_apps=mac_enabled or recovery is not None)
             elif fast:
                 import fast_desktop

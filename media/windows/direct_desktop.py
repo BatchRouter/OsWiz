@@ -1,5 +1,6 @@
 """Boot the pinned handoff CD under WHPX and connect its private virtio ports."""
 from contextlib import contextmanager, ExitStack, suppress
+import json
 import os
 from pathlib import Path
 import socket
@@ -36,7 +37,28 @@ class Desktop(fast_desktop.Desktop):
 CHANNELS = ("display", "windows", "surfaces", "macos")
 
 
-def command(qemu, cd, *, mac_apps=False, installer=False):
+def optical_views(cd, regions):
+    """Expose just three read-only raw slices to Linux, in fixed PCI order."""
+    windows, intel, recovery = regions
+    if (recovery.start < intel.start + 16 * 2048
+            or recovery.start + recovery.length > intel.start + intel.length
+            or not (windows.start + windows.length <= intel.start
+                    or intel.start + intel.length <= windows.start)):
+        raise ValueError("Invalid Linux optical layout")
+    args = []
+    for i, (serial, extent) in enumerate(zip(("ow-tiny11", "ow-sierra", "ow-base"), regions)):
+        if (min(extent.start, extent.length) < 16 * 2048 or extent.start % 2048 or extent.length % 2048
+                or extent.start + extent.length > cd.identity.st_size):
+            raise ValueError("Invalid Linux optical extent")
+        node = {"driver": "raw", "node-name": serial, "read-only": True,
+                "offset": extent.start, "size": extent.length,
+                "file": {"driver": "file", "filename": str(cd.path.absolute()), "read-only": True}}
+        args.extend(["-blockdev", json.dumps(node), "-device",
+                     f"virtio-blk-pci,drive={serial},serial={serial},addr=0x{11+i:x}"])
+    return args
+
+
+def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None):
     # Caller has already verified the full CD and original enrollment digest.
     if cd.meta.get("desktop_mode") != "kernelwiz-handoff-v1":
         raise ValueError("Expected a KernelWiz handoff CD")
@@ -51,6 +73,10 @@ def command(qemu, cd, *, mac_apps=False, installer=False):
         names.append("surfaces")
     if mac_apps:
         names.append("macos")
+    if local_pair is not None:
+        if mac_apps or not installer:
+            raise ValueError("Linux guest management uses only the display port")
+        names = ["display"]
     cmd = [qemu, "-no-user-config", "-nodefaults", "-no-reboot", "-machine", "q35",
            "-accel", "whpx", "-cpu", "host", "-smp", "4", "-m", "2560", "-nic", "none",
            "-display", "none", "-monitor", "none", "-S", "-device", "VGA",
@@ -58,6 +84,11 @@ def command(qemu, cd, *, mac_apps=False, installer=False):
            "-boot", "order=d,strict=on", "-drive",
            "media=cdrom,format=raw,if=ide,index=2,readonly=on,file=" + str(cd.path.absolute()).replace(",", ",,"),
            "-device", "virtio-serial-pci,id=wiz,addr=0xa"]
+    if local_pair is not None:
+        cmd[cmd.index("-m") + 1] = "7680"
+        cmd[cmd.index("-smp") + 1] = "6"
+        source, windows, intel, recovery = local_pair
+        cmd += optical_views(source, (windows, intel, recovery))
     for name in names:
         i = CHANNELS.index(name) + 1
         cmd.extend(["-chardev", f"socket,id={name},server=on,wait=off,path={name}.sock",
@@ -65,7 +96,7 @@ def command(qemu, cd, *, mac_apps=False, installer=False):
     return cmd, names
 
 
-def verify(text, mac_apps, *, installer=False):
+def verify(text, mac_apps, *, installer=False, local_pair=False):
     lines = iter(text.splitlines())
     markers = ["Entering KernelWiz", "OsWiz  /  KernelWiz ", "KW_MEDIA bytes=",
                "KW_HANDOFF_LINUX entry=", "KWL_DESKTOP_INIT", "KWL_X11_READY",
@@ -75,6 +106,8 @@ def verify(text, mac_apps, *, installer=False):
         markers.append("KWL_SURFACE_STARTED")
     if mac_apps:
         markers.append("OW_DIRECT_MAC_READY")
+    if local_pair and "OW_LINUX_MANAGER_READY" not in text.splitlines():
+        raise RuntimeError("The handoff CD has no active Linux guest manager")
     if not (installer and mac_apps):
         markers.append("OW_DIRECT_PANEL_READY")
     markers.append(Desktop.ready_marker)
@@ -84,11 +117,11 @@ def verify(text, mac_apps, *, installer=False):
 
 
 @contextmanager
-def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False):
-    cmd, names = command(qemu, cd, mac_apps=mac_apps, installer=installer)
+def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_pair=None):
+    cmd, names = command(qemu, cd, mac_apps=mac_apps, installer=installer, local_pair=local_pair)
     viewer = whpx.pinned(Path(__file__).resolve().parents[2] / "Advanced/vmwiz.exe",
                          os.environ.get("OSWIZ_VIEWER_SHA256", ""))
-    print("Booting KernelWiz. Linux takes over the VM. WHPX accelerates guest CPUs. "
+    print("Booting KernelWiz. Linux takes over the VM. WHPX accelerates the Linux CPUs. "
           "The desktop uses software rendering.", flush=True)
     with whpx.process(cmd, folder, serial, "KernelWiz handoff", interactive=True) as (session, timer), ExitStack() as stack:
         # Attach all streams before the first instruction, including the serial
@@ -109,7 +142,7 @@ def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False):
                 if (time.monotonic() >= end or not reader.is_alive() or session.vm.poll() is not None
                         or any(s in data for s in ("KW_HANDOFF_REJECT", "KERNELWIZ_PANIC", "KWL_DESKTOP_FAIL"))):
                     raise RuntimeError("KernelWiz handoff failed. " + data[-1200:])
-            verify(desktop.transcript(), mac_apps, installer=installer)
+            verify(desktop.transcript(), mac_apps, installer=installer, local_pair=local_pair is not None)
             cd.unchanged()
             timer.cancel()
             view.start()

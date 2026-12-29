@@ -96,9 +96,16 @@ fn pointer(d: &Display, wnd: HWND, x: i32, y: i32, buttons: u8) {
     if r.right == 0 || r.bottom == 0 {
         return;
     }
+    let view = rfb::View::fit(d.dims, r.right, r.bottom);
+    if !view.contains(x, y)
+        && (buttons & 24 != 0 || (buttons != 0 && d.drag.lock().unwrap().is_none()))
+    {
+        return;
+    }
+    let (px, py) = view.pointer(d.dims, x, y);
     let mut msg = vec![5, buttons];
-    msg.extend(rfb::project(x, r.right, d.dims.0).to_be_bytes());
-    msg.extend(rfb::project(y, r.bottom, d.dims.1).to_be_bytes());
+    msg.extend(px.to_be_bytes());
+    msg.extend(py.to_be_bytes());
     let _ = d.tx.send(msg);
 }
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -117,13 +124,21 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
             WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEMOVE
             | WM_MBUTTONDOWN | WM_MBUTTONUP => {
+                let (x, y) = (lp as i16 as i32, (lp >> 16) as i16 as i32);
+                let mut area = RECT::default();
+                GetClientRect(hwnd, &mut area);
+                let view = rfb::View::fit(d.dims, area.right, area.bottom);
+                if (!view.contains(x, y) || (msg == WM_MOUSEMOVE && rfb::buttons(wp) != 0))
+                    && d.drag.lock().unwrap().is_none()
+                {
+                    return 0;
+                }
                 if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
                     SetCapture(hwnd);
                 }
                 let mask = rfb::buttons(wp);
-                *d.drag.lock().unwrap() =
-                    (mask != 0).then_some((lp as i16 as i32, (lp >> 16) as i16 as i32));
-                pointer(d, hwnd, lp as i16 as i32, (lp >> 16) as i16 as i32, mask);
+                *d.drag.lock().unwrap() = (mask != 0).then_some((x, y));
+                pointer(d, hwnd, x, y, mask);
                 if matches!(msg, WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP) && mask == 0 {
                     ReleaseCapture();
                 }
@@ -169,13 +184,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     let mut area = RECT::default();
                     GetClientRect(hwnd, &mut area);
                     if area.right > 0 && area.bottom > 0 {
+                        let view = rfb::View::fit(d.dims, area.right, area.bottom);
                         let rfb::Damage(x, y, right, bottom) =
-                            region.client(d.dims, (area.right as usize, area.bottom as usize));
+                            region.client(d.dims, (view.width as usize, view.height as usize));
                         let dirty = RECT {
-                            left: x as i32,
-                            top: y as i32,
-                            right: right as i32,
-                            bottom: bottom as i32,
+                            left: view.left + x as i32,
+                            top: view.top + y as i32,
+                            right: view.left + right as i32,
+                            bottom: view.top + bottom as i32,
                         };
                         InvalidateRect(hwnd, &dirty, 0);
                     }
@@ -200,13 +216,43 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     },
                     ..Default::default()
                 };
+                let view = rfb::View::fit(d.dims, r.right, r.bottom);
+                if view.width != r.right || view.height != r.bottom {
+                    let brush = GetStockObject(BLACK_BRUSH);
+                    for bar in [
+                        RECT {
+                            right: r.right,
+                            bottom: view.top,
+                            ..Default::default()
+                        },
+                        RECT {
+                            right: r.right,
+                            top: view.top + view.height,
+                            bottom: r.bottom,
+                            ..Default::default()
+                        },
+                        RECT {
+                            right: view.left,
+                            bottom: r.bottom,
+                            ..Default::default()
+                        },
+                        RECT {
+                            left: view.left + view.width,
+                            right: r.right,
+                            bottom: r.bottom,
+                            ..Default::default()
+                        },
+                    ] {
+                        FillRect(dc, &bar, brush);
+                    }
+                }
                 let pixels = d.pixels.lock().unwrap();
                 StretchDIBits(
                     dc,
-                    0,
-                    0,
-                    r.right,
-                    r.bottom,
+                    view.left,
+                    view.top,
+                    view.width,
+                    view.height,
                     0,
                     0,
                     w,
@@ -348,25 +394,31 @@ fn view(
         } else {
             w!("KernelWiz lab  |  OsWiz  |  VMWiz")
         };
-        let ratio = 1.0_f64
-            .min((GetSystemMetrics(SM_CXSCREEN) - 50) as f64 / dims.0 as f64)
-            .min((GetSystemMetrics(SM_CYSCREEN) - 120) as f64 / dims.1 as f64);
-        let mut rect = RECT {
-            left: 0,
-            top: 0,
-            right: (dims.0 as f64 * ratio) as i32,
-            bottom: (dims.1 as f64 * ratio) as i32,
+        let mut work = RECT {
+            right: GetSystemMetrics(SM_CXSCREEN),
+            bottom: GetSystemMetrics(SM_CYSCREEN),
+            ..Default::default()
         };
-        AdjustWindowRect(&mut rect, WS_OVERLAPPEDWINDOW, 0);
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut work).cast(), 0);
+        let mut frame = RECT::default();
+        AdjustWindowRect(&mut frame, WS_OVERLAPPEDWINDOW, 0);
+        let (fw, fh) = (frame.right - frame.left, frame.bottom - frame.top);
+        let (aw, ah) = (work.right - work.left, work.bottom - work.top);
+        let view = rfb::View::fit(
+            dims,
+            (aw - fw).min(dims.0 as i32),
+            (ah - fh).min(dims.1 as i32),
+        );
+        let (width, height) = (view.width + fw, view.height + fh);
         let hwnd = CreateWindowExW(
             0,
             class,
             title,
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            rect.right - rect.left,
-            rect.bottom - rect.top,
+            work.left + (aw - width) / 2,
+            work.top + (ah - height) / 2,
+            width,
+            height,
             null_mut(),
             null_mut(),
             instance,

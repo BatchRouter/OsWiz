@@ -161,7 +161,7 @@ def run():
     unpack(lambda size: os.read(0, size), sys.argv[1], sys.argv[2], mac_apps=mac_apps)
     configure()
     log("OW_FAST_UNPACKED")
-    server = spawn("Xtigervnc", ":71", "-geometry", "1152x720", "-depth", "24", "-dpi", "96",
+    server = spawn("Xtigervnc", ":71", "-geometry", "1920x1080", "-depth", "24", "-dpi", "96",
                    "-desktop", "ShellWiz", "-rfbport", "-1", "-rfbunixpath", "/run/wiz/display.sock",
                    "-rfbunixmode", "0600", "-SecurityTypes", "None", "-nolisten", "tcp", "-localhost",
                    "-noreset", "-noclipboard", "-AcceptSetDesktopSize=0", "-FrameRate=60", "-fp", "built-ins")

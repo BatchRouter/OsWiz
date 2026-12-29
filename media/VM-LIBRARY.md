@@ -14,8 +14,18 @@ that build and choose **Test Intel ISO** for a ShellWiz window or **Test
 both discs** for two live panels in SetupWiz. Neither test writes an
 installation disk. The Mac app sharing actions use an independent host.
 
+With an updated [GuestWiz](guestwiz/README.md) kit, choose **Boot both in
+Linux** to let the Linux desktop run both read-only guests. This needs the
+Sierra recovery profile, a handoff image built with GuestWiz, and about
+8 GiB of available RAM. Leave the KernelWiz handoff option enabled.
+Choose **Stop session** to stop both guests and return to ShellWiz.
+This lab uses software CPU emulation inside the VM. For individual
+Windows app windows use the hardware-accelerated preview below.
+
 ## Preview Windows apps
 
+New handoff images and the updated VMWiz viewer open ShellWiz at
+1920 × 1080. Older media retain their original resolution.
 Kits with `OSWIZ_HANDOFF_PREVIEW=1` start with **Boot KernelWiz and hand
 off to Linux** checked. This [accelerated boot](windows/HANDOFF.md) uses the
 pinned handoff CD and a separate, temporary Windows session. Choosing WSL2

@@ -4,6 +4,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import direct
 
@@ -40,6 +41,29 @@ class HandoffTest(unittest.TestCase):
             self.assertEqual(initrd[pos:pos+len(body)], body)
             pos = (pos + len(body) + 3) & ~3
         self.assertEqual(pos, size)
+
+    def test_guest_overlay_is_bounded_and_excludes_unexpected_files(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("uefi.firmware", return_value=b"fixture"):
+            folder = Path(tmp)
+            (folder / "guestwiz").write_bytes(self.binary+b"OW_LINUX_MANAGER_READY")
+            runtime = folder / "runtime"
+            for name in ("loader", "qemu", "lib/libc.so.6", "lib/accel-tcg-x86_64.so",
+                         "share/kvmvapic.bin", "share/linuxboot_dma.bin", "share/vgabios-stdvga.bin"):
+                path = runtime / name
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_bytes(self.binary)
+            def overlay():
+                output = direct.payload(self.source, self.binary, self.session, linux_guests=folder)
+                return gzip.decompress(output[len(self.source)+(-len(self.archive) % 4):])
+            self.assertIn(b"opt/guestwiz/qemu\0", overlay())
+            extra = runtime / "lib" / "unknown.txt"
+            extra.write_bytes(b"fixture")
+            with self.assertRaisesRegex(ValueError, "Unexpected"):
+                overlay()
+            extra.unlink()
+            (runtime / "lib/accel-tcg-x86_64.so").unlink()
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                overlay()
 
     def test_optional_panel_requires_the_complete_fixed_file_set(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,5 +1,6 @@
 """Exercise the handoff transport without running a VM or viewer."""
 import io
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -55,6 +56,35 @@ class HandoffTest(unittest.TestCase):
         self.cd.meta.clear()
         with self.assertRaisesRegex(ValueError, "handoff CD"):
             direct.command("qemu", self.cd)
+
+    def test_linux_owns_both_guests_with_only_display_connected(self):
+        def part(start, length):
+            return SimpleNamespace(start=start*2048, length=length*2048)
+        self.cd.identity = SimpleNamespace(st_size=256*2048)
+        windows, intel, volume = part(20, 64), part(100, 100), part(120, 64)
+        pair = (self.cd, windows, intel, volume)
+        cmd, ports = direct.command("qemu", self.cd, installer=True, local_pair=pair)
+        self.assertEqual(ports, ["display"])
+        self.assertEqual(cmd.count("-drive"), 1)
+        self.assertEqual(cmd[cmd.index("-nic")+1], "none")
+        self.assertNotIn("windows.sock", " ".join(cmd))
+        nodes = [json.loads(cmd[i+1]) for i, v in enumerate(cmd) if v == "-blockdev"]
+        self.assertEqual([n["node-name"] for n in nodes], ["ow-tiny11", "ow-sierra", "ow-base"])
+        for node, extent in zip(nodes, pair[1:]):
+            self.assertTrue(node["read-only"] and node["file"]["read-only"])
+            self.assertEqual(node["file"]["filename"], str(self.cd.path.absolute()))
+            self.assertEqual((node["offset"], node["size"]), (extent.start, extent.length))
+        for bad in ((windows, windows, volume), (windows, intel, part(100, 64)),
+                    (windows, intel, part(120, 82)), (part(250, 18), intel, volume)):
+            with self.assertRaises(ValueError):
+                direct.command("qemu", self.cd, installer=True, local_pair=(self.cd, *bad))
+        for flags in ({}, {"mac_apps": True, "installer": True}):
+            with self.assertRaises(ValueError):
+                direct.command("qemu", self.cd, local_pair=pair, **flags)
+        with self.assertRaisesRegex(RuntimeError, "guest manager"):
+            direct.verify("\n".join(self.events), False, installer=True, local_pair=True)
+        direct.verify("\n".join(["OW_LINUX_MANAGER_READY", *self.events]), False, installer=True,
+                      local_pair=True)
 
     def test_ordered_boot_evidence_and_per_frame_receipts(self):
         desktop = direct.Desktop(Mock(), [None]*4)

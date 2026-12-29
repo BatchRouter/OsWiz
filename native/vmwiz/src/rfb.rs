@@ -5,6 +5,42 @@ use std::sync::{Mutex, mpsc::Sender};
 pub type Size = (usize, usize);
 type Frame = Mutex<Vec<u8>>;
 
+/// Keep the same viewport for painting, incremental invalidation and input.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct View {
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl View {
+    pub fn fit((w, h): Size, width: i32, height: i32) -> Self {
+        let (width, height) = (width.max(1), height.max(1));
+        let (w, h) = (w as i64, h as i64);
+        let x = i64::from(width).min(i64::from(height) * w / h).max(1) as i32;
+        let y = i64::from(height).min(i64::from(width) * h / w).max(1) as i32;
+        Self {
+            left: (width - x) / 2,
+            top: (height - y) / 2,
+            width: x,
+            height: y,
+        }
+    }
+
+    pub fn contains(self, x: i32, y: i32) -> bool {
+        (self.left..self.left + self.width).contains(&x)
+            && (self.top..self.top + self.height).contains(&y)
+    }
+
+    pub fn pointer(self, guest: Size, x: i32, y: i32) -> (u16, u16) {
+        (
+            project(x - self.left, self.width, guest.0),
+            project(y - self.top, self.height, guest.1),
+        )
+    }
+}
+
 /// Half-open guest pixel bounds. Union rectangles before posting to Win32.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Damage(pub usize, pub usize, pub usize, pub usize);
@@ -79,7 +115,10 @@ pub fn handshake(r: &mut impl Read, w: &mut impl Write) -> io::Result<Size> {
     require(take::<4>(r)? == [0; 4])?;
     w.write_all(&[1])?;
     let (width, height) = (word(r)?, word(r)?);
-    require(matches!((width, height), (1152, 720) | (1440, 900)))?;
+    require(matches!(
+        (width, height),
+        (1152, 720) | (1440, 900) | (1920, 1080)
+    ))?;
     take::<16>(r)?;
     let name_len = u32::from_be_bytes(take(r)?) as usize;
     skip(r, name_len)?;
@@ -177,6 +216,47 @@ mod tests {
     use super::*;
     const W: usize = 1152;
     const H: usize = 720;
+    #[test]
+    fn full_hd_handshake_requests_every_pixel_and_preserves_old_guests() {
+        for (w, h, ok) in [
+            (1152u16, 720u16, true),
+            (1440, 900, true),
+            (1920, 1080, true),
+            (1920, 1200, false),
+        ] {
+            let mut hello = b"RFB 003.008\n\x01\x01\0\0\0\0".to_vec();
+            hello.extend(w.to_be_bytes());
+            hello.extend(h.to_be_bytes());
+            hello.extend([0; 20]);
+            let mut requests = vec![];
+            let reply = handshake(&mut hello.as_slice(), &mut requests);
+            assert_eq!(reply.is_ok(), ok);
+            if ok {
+                let size = (w as usize, h as usize);
+                assert_eq!(reply.unwrap(), size);
+                assert!(requests.ends_with(&update(false, size)));
+            }
+        }
+    }
+
+    #[test]
+    fn full_hd_letterboxing_and_input_agree() {
+        let guest = (1920, 1080);
+        for (w, h, x, y) in [
+            (1920, 1080, 0, 0),
+            (1600, 1000, 0, 50),
+            (1600, 720, 160, 0),
+            (1280, 720, 0, 0),
+        ] {
+            let view = View::fit(guest, w, h);
+            assert_eq!((view.left, view.top), (x, y));
+            assert_eq!(view.pointer(guest, x, y), (0, 0));
+            assert_eq!(view.pointer(guest, w - 1 - x, h - 1 - y), (1919, 1079));
+            assert!(!view.contains(x - 1, y));
+            assert!(!view.contains(x, h - y));
+            assert_eq!(view.pointer(guest, w, h), (1919, 1079));
+        }
+    }
     #[test]
     fn corners_and_reversals() {
         for n in [1152, 720, 1920, 760] {

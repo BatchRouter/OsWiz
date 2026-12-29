@@ -1,0 +1,313 @@
+//! Fixed, diskless guests. No file names, commands or machine options come from a peer.
+use super::invalid;
+use serde_json::{Value, json};
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt, chown};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const ROOT: &str = "/opt/guestwiz";
+const PPM: &str = "frame.ppm";
+const MAX_FRAME: u64 = 4096 * 3072 * 3 + 128;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Windows,
+    Sierra,
+}
+
+impl Kind {
+    fn home(self) -> &'static str {
+        match self {
+            Self::Windows => "/run/guestwiz-win",
+            Self::Sierra => "/run/guestwiz-mac",
+        }
+    }
+    fn uid(self) -> u32 {
+        match self {
+            Self::Windows => 1101,
+            Self::Sierra => 1102,
+        }
+    }
+    fn discs(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Windows => &[("vda", "ow-tiny11")],
+            Self::Sierra => &[("vdb", "ow-sierra"), ("vdc", "ow-base")],
+        }
+    }
+
+    fn args(self) -> Vec<String> {
+        let cpu = if self == Self::Windows {
+            "max"
+        } else {
+            "Penryn"
+        };
+        let mut args = vec![
+            "--inhibit-cache",
+            "--library-path",
+            "/opt/guestwiz/lib",
+            "/opt/guestwiz/qemu",
+            "-L",
+            "/opt/guestwiz/share",
+            "-no-user-config",
+            "-nodefaults",
+            "-no-reboot",
+            "-nic",
+            "none",
+            "-display",
+            "none",
+            "-monitor",
+            "none",
+            "-serial",
+            "none",
+            "-qmp",
+            "stdio",
+            "-machine",
+            "q35",
+            "-accel",
+            "tcg,thread=multi",
+            "-cpu",
+            cpu,
+            "-smp",
+            "2",
+            "-m",
+            "2048",
+            "-device",
+            "VGA",
+            "-boot",
+            "order=d,strict=on",
+            "-sandbox",
+            "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+            "-drive",
+            "if=pflash,unit=0,format=raw,readonly=on,file=/opt/guestwiz/code.fd",
+            "-drive",
+            "if=pflash,unit=1,format=raw,file=vars.fd",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+        for (i, (dev, _)) in self.discs().iter().enumerate() {
+            let raw = json!({"driver":"raw","node-name":dev,"read-only":true,
+                "file":{"driver":"host_device","filename":format!("/dev/{dev}"),"read-only":true}});
+            args.extend([
+                "-blockdev".into(),
+                raw.to_string(),
+                "-device".into(),
+                format!("ide-cd,bus=ide.{},drive={dev}", i + 2),
+            ]);
+        }
+        args
+    }
+}
+
+fn approved(readonly: &str, serial: &str, expected: &str, sectors: &str) -> bool {
+    readonly.trim_end() == "1"
+        && serial.trim_end() == expected
+        && sectors
+            .trim_end()
+            .parse::<u64>()
+            .is_ok_and(|n| n % 4 == 0 && (128..=64 * 1024 * 1024).contains(&n))
+}
+
+pub fn check_discs() -> io::Result<()> {
+    for kind in [Kind::Windows, Kind::Sierra] {
+        for (name, expected) in kind.discs() {
+            let sys = Path::new("/sys/block").join(name);
+            let dev = Path::new("/dev").join(name);
+            if !fs::symlink_metadata(dev)?.file_type().is_block_device()
+                || !approved(
+                    &fs::read_to_string(sys.join("ro"))?,
+                    &fs::read_to_string(sys.join("serial"))?,
+                    expected,
+                    &fs::read_to_string(sys.join("size"))?,
+                )
+            {
+                return invalid("expected only the read-only OsWiz optical devices");
+            }
+        }
+    }
+    Ok(())
+}
+
+pub struct Machine {
+    child: Child,
+    qmp: BufReader<UnixStream>,
+    kind: Kind,
+    last: Vec<u8>,
+}
+
+impl Machine {
+    pub fn start(kind: Kind) -> io::Result<Self> {
+        let uid = kind.uid();
+        let dir = Path::new(kind.home());
+        fs::DirBuilder::new().mode(0o700).create(dir)?;
+        let vars = dir.join("vars.fd");
+        fs::copy(Path::new(ROOT).join("vars.fd"), &vars)?;
+        fs::set_permissions(&vars, fs::Permissions::from_mode(0o600))?;
+        for file in [dir, vars.as_path()] {
+            chown(file, Some(uid), Some(uid))?;
+        }
+        for (name, _) in kind.discs() {
+            let dev = Path::new("/dev").join(name);
+            fs::set_permissions(&dev, fs::Permissions::from_mode(0o400))?;
+            chown(&dev, Some(uid), Some(uid))?;
+        }
+        let (control, peer) = UnixStream::pair()?;
+        control.set_read_timeout(Some(Duration::from_secs(8)))?;
+        control.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let child = Command::new("/opt/guestwiz/loader")
+            .args(kind.args())
+            .current_dir(dir)
+            .env_clear()
+            .env("QEMU_MODULE_DIR", "/opt/guestwiz/lib")
+            .env("HOME", dir)
+            .env("TMPDIR", dir)
+            .uid(uid)
+            .gid(uid)
+            .stdin(Stdio::from(OwnedFd::from(peer.try_clone()?)))
+            .stdout(Stdio::from(OwnedFd::from(peer)))
+            .spawn()?;
+        let mut vm = Machine {
+            child,
+            qmp: BufReader::new(control),
+            kind,
+            last: Vec::new(),
+        };
+        if vm.read()?.get("QMP").is_none() {
+            return invalid("missing QMP greeting");
+        }
+        vm.request(json!({"execute":"qmp_capabilities"}))?;
+        let status = vm.request(json!({"execute":"query-status"}))?;
+        if status["running"] != true {
+            return invalid("guest is not running");
+        }
+        println!(
+            "OW_LINUX_GUEST_RUNNING {kind:?} pid={} accel=tcg uid={uid}",
+            vm.child.id()
+        );
+        Ok(vm)
+    }
+
+    fn read(&mut self) -> io::Result<Value> {
+        let mut line = Vec::new();
+        (&mut self.qmp).take(65536).read_until(b'\n', &mut line)?;
+        if !line.ends_with(b"\n") {
+            return invalid("missing or oversized QMP response");
+        }
+        Ok(serde_json::from_slice(&line)?)
+    }
+
+    fn request(&mut self, req: Value) -> io::Result<Value> {
+        writeln!(self.qmp.get_mut(), "{req}")?;
+        for _ in 0..32 {
+            let reply = self.read()?;
+            if let Some(value) = reply.get("return") {
+                return Ok(value.clone());
+            }
+            if reply.get("event").is_none() {
+                return invalid("QMP command failed");
+            }
+        }
+        invalid("too many asynchronous QMP events")
+    }
+
+    pub fn boot_key(&mut self) -> io::Result<()> {
+        if self.kind != Kind::Windows {
+            return invalid("only the Windows DVD has a boot key");
+        }
+        self.request(
+            json!({"execute":"send-key","arguments":{"keys":[{"type":"qcode","data":"f9"}]}}),
+        )?;
+        Ok(())
+    }
+
+    pub fn capture(&mut self) -> io::Result<Option<Vec<u8>>> {
+        self.request(json!({"execute":"screendump","arguments":{"filename":PPM,"format":"ppm"}}))?;
+        let path = Path::new(self.kind.home()).join(PPM);
+        // Linux x86-64 O_NOFOLLOW | O_NONBLOCK. The VM's uid owns this directory.
+        let f = OpenOptions::new()
+            .read(true)
+            .custom_flags(0o400000 | 0o4000)
+            .open(&path)?;
+        let info = f.metadata()?;
+        if !info.is_file() || info.len() > MAX_FRAME {
+            return invalid("invalid screendump");
+        }
+        fs::remove_file(path)?;
+        let mut buf = Vec::new();
+        f.take(MAX_FRAME + 1).read_to_end(&mut buf)?;
+        if self.last == buf {
+            return Ok(None);
+        }
+        let png = super::frame::encode(&buf)?;
+        self.last = buf;
+        Ok(Some(png))
+    }
+
+    pub fn alive(&mut self) -> io::Result<bool> {
+        Ok(self.child.try_wait()?.is_none())
+    }
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        let _ = self.qmp.get_mut().write_all(b"{\"execute\":\"quit\"}\n");
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until && matches!(self.child.try_wait(), Ok(None)) {
+            thread::sleep(Duration::from_millis(40));
+        }
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+        }
+        if let Ok(status) = self.child.wait() {
+            println!("OW_LINUX_GUEST_STOPPED {:?} {status}", self.kind);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_optical_devices_only() {
+        assert!(approved("1\n", "ow-base\n", "ow-base", "4096\n"));
+        for (ro, name, size) in [
+            ("0", "ow-base", "4096"),
+            ("1", "other", "4096"),
+            ("1", "ow-base", "4095"),
+            ("1", "ow-base", "0"),
+            ("1", "ow-base", "67108868"),
+        ] {
+            assert!(!approved(ro, name, "ow-base", size));
+        }
+    }
+    #[test]
+    fn guests_receive_only_their_own_optical_drives() {
+        for kind in [Kind::Windows, Kind::Sierra] {
+            let args = kind.args();
+            let option = |s: &str| args[args.iter().position(|v| v == s).unwrap() + 1].as_str();
+            assert_eq!(option("-nic"), "none");
+            assert_eq!(option("-display"), "none");
+            assert_eq!(option("-accel"), "tcg,thread=multi");
+            assert_ne!(kind.uid(), 0);
+            let mut names = Vec::new();
+            for pair in args.windows(2).filter(|p| p[0] == "-blockdev") {
+                let disk: Value = serde_json::from_str(&pair[1]).unwrap();
+                assert_eq!(disk["read-only"], true);
+                assert_eq!(disk["file"]["read-only"], true);
+                names.push(disk["file"]["filename"].as_str().unwrap().to_owned());
+            }
+            if kind == Kind::Windows {
+                assert_eq!(names, ["/dev/vda"]);
+            } else {
+                assert_eq!(names, ["/dev/vdb", "/dev/vdc"]);
+            }
+        }
+    }
+}
