@@ -187,6 +187,13 @@ pub struct Machine {
     last: Vec<u8>,
 }
 
+// Other drives, including the tools DVD, are intentionally excluded.
+fn preview_io(stats: &Value) -> Option<(u64, u64)> {
+    let disk = stats.as_array()?.iter().find(|d| d["device"] == "test")?;
+    let counts = &disk["stats"];
+    Some((counts["rd_bytes"].as_u64()?, counts["wr_bytes"].as_u64()?))
+}
+
 impl Machine {
     pub fn start(kind: Kind) -> io::Result<Self> {
         let uid = kind.uid();
@@ -288,19 +295,9 @@ impl Machine {
         Ok(())
     }
 
-    pub fn progress(&mut self) -> io::Result<()> {
+    pub fn progress(&mut self) -> io::Result<Option<(u64, u64)>> {
         let stats = self.request(json!({"execute":"query-blockstats"}))?;
-        if let Some(disks) = stats.as_array() {
-            for disk in disks {
-                if disk["device"] == "test" {
-                    println!(
-                        "OW_LINUX_APP_IO read={} written={}",
-                        disk["stats"]["rd_bytes"], disk["stats"]["wr_bytes"]
-                    );
-                }
-            }
-        }
-        Ok(())
+        Ok(preview_io(&stats))
     }
 
     pub fn reset_capture(&mut self) {
@@ -357,6 +354,22 @@ impl Drop for Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_counters_are_only_for_the_temporary_system_disk() {
+        let dvd = json!({"device":"tools","stats":{"rd_bytes":4096,"wr_bytes":0}});
+        let os = json!({"device":"test","stats":{"rd_bytes":7968,"wr_bytes":1024}});
+        assert_eq!(preview_io(&json!([dvd, os])), Some((7968, 1024)));
+        assert_eq!(preview_io(&json!([dvd])), None);
+        assert_eq!(
+            preview_io(&json!([{"device":"test","stats":{"rd_bytes":0}}])),
+            None
+        );
+        assert_eq!(
+            preview_io(&json!([{"device":"test","stats":{"rd_bytes":-1,"wr_bytes":17}}])),
+            None
+        );
+    }
+
     #[test]
     fn exact_optical_devices_only() {
         assert!(approved("1\n", "ow-base\n", "ow-base", "4096\n"));

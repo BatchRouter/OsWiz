@@ -73,8 +73,11 @@ With a matching combined build the outer VM boots that disc directly.
 Without Sierra it boots the kit's standalone handoff CD.
 
 Choose **Notepad** or **Character Map** while Windows starts. Open
-**Session log** to see a read-only startup view. Close it to return to
-the app list. Video stops when the app channel connects. **Shut down
+**Session log** to see a read-only startup view. Every 30 seconds the log
+shows cumulative reads and temporary writes for the Windows system disk
+when the counters are available. These totals show disk activity even
+when the screen stays dark. Close the log to return to the app list.
+Video and disk updates stop when the app channel connects. **Shut down
 Windows** sends an ACPI request. If the guest cannot finish shutting
 down, **Discard Windows session** ends only the temporary Windows VM.
 Closing VMWiz ends the entire desktop, including Sierra.

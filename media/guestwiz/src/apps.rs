@@ -213,7 +213,15 @@ pub fn run(panel: &mut UnixStream, surfaces: UnixListener) -> io::Result<()> {
             }
         }
         if !linked && !stopping && last.elapsed() > Duration::from_secs(30) {
-            vm.progress()?;
+            if let Some((read, written)) = vm.progress()? {
+                println!("OW_LINUX_APP_IO read={read} written={written}");
+                let message = format!(
+                    "Windows disk since startup   {} MiB read   {} MiB written to RAM",
+                    read >> 20,
+                    written >> 20
+                );
+                stage(panel, 3, &message)?;
+            }
             last = Instant::now();
         }
         if watch && !linked && !stopping && Instant::now() >= capture {
