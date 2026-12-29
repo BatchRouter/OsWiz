@@ -14,6 +14,19 @@ import fast_desktop
 import setup_host
 
 
+def preview_error(transcript):
+    """A guest reset can precede a normal exit of its QEMU process."""
+    for line in transcript.splitlines():
+        if line.startswith(("OW_LINUX_MANAGER_FAILED", "OW_LINUX_SESSION_ERROR")):
+            return "The Linux guest manager did not finish normally"
+        if line.startswith(("OW_LINUX_PREVIEW_LOST", "OW_LINUX_GUEST_PANIC", "OW_LINUX_GUEST_SHUTDOWN")):
+            fields = line.split()
+            name = {"Windows": "Windows", "Sierra": "Sierra", "IntelEfi": "Intel EFI"}.get(
+                fields[1] if len(fields) > 1 else "", "An installer")
+            return f"{name} stopped unexpectedly during the diskless preview"
+    return None
+
+
 def check_memory(*, apps=False):
     """Keep 2.5 GiB free on the host. Each diskless installer uses 2 GiB."""
     status = (ctypes.c_ulonglong * 8)()
@@ -21,11 +34,12 @@ def check_memory(*, apps=False):
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
         raise OSError("Cannot check available memory")
     available = min(status[2], status[4]) >> 20
-    sizes = (9728,) if apps else (7680, 6656, 6144)
-    for mib in sizes:
-        if available >= mib + 2560:
-            return mib
-    required = (sizes[-1] + 2560) / 1024
+    # Keep the qualified size even when other workloads use host memory.
+    # A reduced 6 GiB trial reached Sierra but lost Windows to a guest reset.
+    mib = 9728 if apps else 7680
+    if available >= mib + 2560:
+        return mib
+    required = (mib + 2560) // 1024
     raise ValueError(f"Allow {required:g} GiB of available RAM and commit capacity for the compact preview. "
                      f"Available RAM {status[2] / (1 << 30):.2f} GiB, commit {status[4] / (1 << 30):.2f} GiB. "
                      "Close another preview or free memory before retrying.")

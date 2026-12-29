@@ -366,8 +366,8 @@ def linux_preview(args, qemu, cd, folder, windows, intel, recovery):
             setup_host.wait_shell(desktop)
             cd.unchanged()
             boot.unchanged()
-            if "OW_LINUX_MANAGER_FAILED" in desktop.transcript():
-                raise RuntimeError("The Linux guest manager did not finish normally")
+            if error := direct_desktop.preview_error(desktop.transcript()):
+                raise RuntimeError(error)
 
 
 def run(args):

@@ -17,9 +17,11 @@ Use a Windows kit with WHPX, QEMU with SDL, Python 3.11 or newer,
 pycdlib and a trusted [desktop with DVD discovery](guestwiz/README.md#read-the-installers-from-the-boot-dvd)
 and local VGA. Set `QEMU` to the trusted QEMU executable or have it on
 your path. For a diskless pair, the launcher checks available RAM and
-commit capacity before starting. It picks a 7.5, 6.5 or 6 GiB outer VM
-with at least 2.5 GiB left at launch. Aim for 10 GiB free, with 8.5 GiB
-as the minimum. The two installers still receive 2 GiB each. Use short
+commit capacity before starting. Allow 10 GiB free for a 7.5 GiB outer
+VM and 2.5 GiB of host headroom. The two installers receive 2 GiB each.
+A 6 GiB trial reached the Sierra prompt but Windows blue-screened and
+reset. The cause remains unknown. The launcher does not automatically
+reduce memory when the host is busy. Use short
 absolute ASCII paths on a fixed local drive, including a private temporary
 directory. Keep all source files in place. Close other programs writing
 to them. To use the same ISO library as CI, run

@@ -43,7 +43,7 @@ class CompactPreview(unittest.TestCase):
         self.assertTrue(preview.completed_preview(complete.replace("Sierra", "IntelEfi")))
         for missing in self.clean:
             self.assertFalse(preview.completed_preview(complete.replace(missing, "")))
-        for error in ("OW_LINUX_GUEST_PANIC Sierra", "OW_LINUX_MANAGER_FAILED",
+        for error in ("OW_LINUX_GUEST_PANIC Sierra", "OW_LINUX_MANAGER_FAILED", "OW_LINUX_GUEST_SHUTDOWN Windows reset",
                       "OW_LINUX_PREVIEW_LOST Windows", "OW_LINUX_SESSION_ERROR"):
             self.assertFalse(preview.completed_preview(complete + "\n" + error))
         self.assertFalse(preview.completed_preview(complete.replace("status: 0", "status: 1")))
@@ -172,8 +172,8 @@ class CompactPreview(unittest.TestCase):
 
     def test_check_memory_before_launch(self):
         for ram, commit, expected in ((8703, 12000, None), (12000, 8703, None),
-                                      (8704, 12000, 6144), (12000, 9215, 6144),
-                                      (9216, 12000, 6656), (12000, 10239, 6656),
+                                      (8704, 12000, None), (12000, 9215, None),
+                                      (9216, 12000, None), (12000, 10239, None),
                                       (10240, 10240, 7680), (20000, 20000, 7680)):
             def fill(status):
                 status._obj[2] = ram << 20
@@ -183,7 +183,7 @@ class CompactPreview(unittest.TestCase):
             win = SimpleNamespace(kernel32=SimpleNamespace(GlobalMemoryStatusEx=fill))
             with patch.object(direct.ctypes, "windll", win, create=True):
                 if expected is None:
-                    with self.assertRaisesRegex(ValueError, "8.5 GiB"):
+                    with self.assertRaisesRegex(ValueError, "10 GiB"):
                         preview.check_memory()
                 else:
                     self.assertEqual(preview.check_memory(), expected)
@@ -266,7 +266,7 @@ class CompactPreview(unittest.TestCase):
         log = Mock()
         log.makefile.return_value = nullcontext(io.BytesIO())
         with (patch.object(direct, "command", return_value=(["qemu", "-m", "7680"], [])),
-              patch.object(direct, "check_memory", return_value=6144),
+              patch.object(direct, "check_memory", return_value=7680) as check,
               patch.object(direct.whpx, "process", return_value=nullcontext((session, Mock()))) as spawn,
               patch.object(direct.setup_host, "cable", return_value=nullcontext(log)),
               patch.object(direct, "Desktop"), patch.object(direct.threading, "Thread"),
@@ -276,4 +276,5 @@ class CompactPreview(unittest.TestCase):
                                 local_display=True, preview_drive=folder / "preview.vmdk"):
                 self.fail("unexpected resume")
         session.request.assert_not_called()
-        self.assertEqual(spawn.call_args.args[0], ["qemu", "-m", "6144"])
+        check.assert_called_once_with()
+        self.assertEqual(spawn.call_args.args[0], ["qemu", "-m", "7680"])

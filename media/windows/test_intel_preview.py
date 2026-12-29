@@ -54,6 +54,21 @@ class IntelTests(unittest.TestCase):
             self.assertEqual(options["local_pair"], None if options["boot_disc"] else
                              (cd, "dvd", "mac", "recovery"))
 
+    def test_guest_loss_fails_saved_disc_even_after_clean_process_exit(self):
+        cd = Mock(meta=dict(desktop_mode="kernelwiz-handoff-v1", guest_media="ahci-v1"))
+        args = SimpleNamespace(desktop_iso=None, local_display=True)
+        for marker, message in (("OW_LINUX_GUEST_SHUTDOWN Windows reset", "Windows"),
+                                ("OW_LINUX_PREVIEW_LOST IntelEfi InvalidData", "Intel EFI"),
+                                ("OW_LINUX_GUEST_PANIC Sierra pause", "Sierra"),
+                                ("OW_LINUX_SESSION_ERROR InvalidData", "guest manager")):
+            self.desktop.transcript.return_value = "\n".join([
+                "OW_LINUX_DUAL_VIDEO", marker, "OW_LINUX_GUEST_STOPPED Windows exit status: 0",
+                "OW_LINUX_GUEST_STOPPED Sierra exit status: 0", "OW_LINUX_PREVIEW_ENDED"])
+            with (self.subTest(marker=marker), patch.object(lab.setup_host, "wait_shell"),
+                  patch("direct_desktop.process", return_value=nullcontext((self.desktop, None))),
+                  self.assertRaisesRegex(RuntimeError, message)):
+                lab.linux_preview(args, "qemu", cd, self.root, "dvd", "mac", "recovery")
+
     def test_generic_efi_requires_one_capable_boot_dvd(self):
         args = SimpleNamespace(desktop_iso=None)
         cd = Mock(meta=dict(desktop_mode="kernelwiz-handoff-v1", guest_media="ahci-v1",

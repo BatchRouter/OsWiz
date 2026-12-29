@@ -219,8 +219,7 @@ class IncompletePreview(RuntimeError):
 
 def completed_preview(transcript):
     lines = transcript.splitlines()
-    if any(line.startswith(("OW_LINUX_SESSION_ERROR", "OW_LINUX_MANAGER_FAILED",
-                            "OW_LINUX_PREVIEW_LOST", "OW_LINUX_GUEST_PANIC")) for line in lines):
+    if direct_desktop.preview_error(transcript):
         return False
     try:
         checked = lines.index("OW_LINUX_DVD_VERIFIED")
@@ -278,10 +277,8 @@ def run(args):
                                         preview_drive=path) as (desktop, _):
                 setup_host.wait_shell(desktop)
                 transcript = desktop.transcript()
-                if "OW_LINUX_MANAGER_FAILED" in transcript:
-                    raise RuntimeError("The Linux guest manager did not finish normally")
-                if "OW_LINUX_PREVIEW_LOST" in transcript:
-                    raise RuntimeError("One of the installer previews stopped unexpectedly. No VM disk was saved.")
+                if error := direct_desktop.preview_error(transcript):
+                    raise RuntimeError(error)
             if out:
                 if not completed_preview(transcript):
                     raise IncompletePreview("Preview ended before both guests stopped cleanly. No ISO was saved.")
