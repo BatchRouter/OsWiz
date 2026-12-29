@@ -135,13 +135,15 @@ pub(super) fn stream_sized<T>(
         let slot = active
             .get_mut(usize::from(id.wrapping_sub(1)))
             .ok_or_else(bad)?;
-        update(slot, &mut output, id, count, [op, a, b], &mut render)?;
+        update(slot, &mut output, id, count, [op, a, b], false, &mut render)?;
     }
     Ok(())
 }
 
 struct Slot<T> {
-    client: T,
+    // A failed launcher window keeps its ID until the viewer closes it.
+    // Input already in flight must never reach a replacement process.
+    client: Option<T>,
     size: Size,
     resizable: bool,
     read_only: bool,
@@ -167,7 +169,7 @@ impl<T> Slot<T> {
         let mut title = [0u8; 48];
         title[..label.len()].copy_from_slice(label.as_bytes());
         Ok(Self {
-            client,
+            client: Some(client),
             size,
             title,
             resizable: false,
@@ -187,12 +189,47 @@ fn decode(packet: [u8; 8]) -> [u16; 4] {
     [0, 2, 4, 6].map(|i| u16::from_le_bytes([packet[i], packet[i + 1]]))
 }
 
+#[link(name = "user32")]
+extern "system" {
+    fn DrawTextW(dc: Handle, text: *const u16, len: i32, rect: *mut [i32; 4], flags: u32) -> i32;
+    fn GetSysColor(index: i32) -> u32;
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    fn SetTextColor(dc: Handle, color: u32) -> u32;
+    fn SetBkMode(dc: Handle, mode: i32) -> i32;
+}
+
+// Keep WZA1 compatible with deployed desktops. Paint only a fixed status
+// on a new private bitmap. Never forward a native error, title or stale pixels.
+fn unavailable(size: Size) -> io::Result<Vec<u8>> {
+    render_sized(size, false, |dc| {
+        let text = wide("Windows lost this app.\n\nClose this window and reopen the app.\nUnsaved changes may be lost.");
+        let mut area = [0, 0, i32::from(size.width), i32::from(size.height)];
+        area[1] = (area[3] - 96).max(0) / 2;
+        // DEFAULT_GUI_FONT, COLOR_WINDOWTEXT, TRANSPARENT,
+        // DT_CENTER | DT_WORDBREAK | DT_NOPREFIX
+        unsafe {
+            if SelectObject(dc, GetStockObject(17)) == 0
+                || SetTextColor(dc, GetSysColor(8)) == u32::MAX
+                || SetBkMode(dc, 1) == 0
+                || DrawTextW(dc, text.as_ptr(), -1, &mut area, 0x811) == 0
+            {
+                return Err(io::Error::other("could not paint app status"));
+            }
+        }
+        Ok(())
+    })
+}
+
 fn update<T>(
     slot: &mut Option<Slot<T>>,
     output: &mut impl Write,
     id: u16,
     count: u16,
     [op, a, b]: [u16; 3],
+    launcher: bool,
     render: &mut impl FnMut(&mut T, Option<Input>) -> io::Result<Vec<u8>>,
 ) -> io::Result<()> {
     let current = slot.as_mut().ok_or_else(bad)?;
@@ -207,7 +244,20 @@ fn update<T>(
         }
         _ => return Err(bad()),
     };
-    let pixels = render(&mut current.client, (!current.read_only).then_some(event))?;
+    let Some(client) = current.client.as_mut() else {
+        header(output, id, count, 2, size)?;
+        words(output, [0; 4])?;
+        return output.flush();
+    };
+    let pixels = match render(client, (!current.read_only).then_some(event)) {
+        Ok(pixels) => pixels,
+        Err(_) if launcher => {
+            current.client = None;
+            eprintln!("Windows app slot {id} stopped responding");
+            unavailable(size)?
+        }
+        Err(error) => return Err(error),
+    };
     if pixels.len() != size.bytes() {
         return Err(bad());
     }
@@ -244,14 +294,19 @@ pub(super) fn launcher<T>(
         if op == 5 {
             let current = slot.as_mut().filter(|s| s.resizable).ok_or_else(bad)?;
             let requested = Size::editor(a, b)?;
-            match resize(&mut current.client, requested)? {
+            let Some(client) = current.client.as_mut() else {
+                header(&mut output, id, COUNT, 6, current.size)?;
+                output.flush()?;
+                continue;
+            };
+            match resize(client, requested)? {
                 Some(pixels) if pixels.len() == requested.bytes() => {
                     header(&mut output, id, COUNT, 5, requested)?;
                     output.write_all(&pixels)?;
                     current.size = requested;
                     current.pixels = pixels;
                 }
-                None if render(&mut current.client, None)? == current.pixels => {
+                None if render(client, None)? == current.pixels => {
                     header(&mut output, id, COUNT, 6, current.size)?;
                 }
                 _ => return Err(bad()),
@@ -260,7 +315,7 @@ pub(super) fn launcher<T>(
             continue;
         }
         if op != 4 {
-            update(slot, &mut output, id, COUNT, [op, a, b], &mut render)?;
+            update(slot, &mut output, id, COUNT, [op, a, b], true, &mut render)?;
             continue;
         }
         let about = LAB && a == 3;
@@ -594,6 +649,102 @@ mod launcher_tests {
         assert_eq!(&out[160..172], b"WZA1\x04\0\0\0\0\0\x04\x03");
         assert_eq!(&out[204..268], &out[12..76]);
         assert_eq!(&out[268..], &out[160..172]);
+    }
+
+    #[test]
+    fn a_failed_client_discards_queued_input_without_losing_other_apps() {
+        let input = packets(&[
+            [1, 4, 1, 0],
+            [2, 4, 1, 0],
+            [1, 2, 17, 8],
+            [1, 1, 65, 0],
+            [1, 5, 800, 360],
+            [2, 1, 66, 0],
+            [1, 3, 0, 0],
+            [1, 4, 1, 0],
+            [1, 1, 67, 0],
+        ]);
+        let mut out = Vec::new();
+        let mut calls = Vec::new();
+        let mut generation = 0;
+        launcher(
+            &input[..],
+            &mut out,
+            |_, _| {
+                generation += 1;
+                Ok(("Document".into(), FIXED, generation))
+            },
+            |client, event| {
+                calls.push((*client, event));
+                if event == Some(Input::Click(17, 8)) {
+                    return Err(io::Error::other("sensitive test detail"));
+                }
+                let mut pixels = vec![0; SIZE];
+                if let Some(Input::Key(ch)) = event {
+                    pixels[0] = ch as u8;
+                }
+                Ok(pixels)
+            },
+            |_, _| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(
+            calls,
+            [
+                (1, None),
+                (2, None),
+                (1, Some(Input::Click(17, 8))),
+                (2, Some(Input::Key(66))),
+                (3, None),
+                (3, Some(Input::Key(67))),
+            ]
+        );
+        let mut expected = Vec::new();
+        header(&mut expected, 1, 4, 2, FIXED).unwrap();
+        let status = unavailable(FIXED).unwrap();
+        assert!(status.chunks_exact(4).any(|p| p[..3] != status[..3]));
+        delta(&mut expected, &vec![0; SIZE], &status, FIXED).unwrap();
+        expected.extend(b"WZA1\x01\0\x40\x01\xb0\0\x04\x02");
+        expected.extend([0; 8]);
+        expected.extend(b"WZA1\x01\0\x40\x01\xb0\0\x04\x06");
+        expected.extend(b"WZA1\x02\0\x40\x01\xb0\0\x04\x02");
+        expected.extend(packets(&[[0, 0, 1, 1]]));
+        expected.extend([66, 0, 0, 0]);
+        expected.extend(b"WZA1\x01\0\0\0\0\0\x04\x03");
+        let rest = &out[12 + 2 * (60 + SIZE)..];
+        assert!(rest.starts_with(&expected));
+        let reopened = &rest[expected.len()..];
+        assert_eq!(&reopened[..12], &out[12..24]);
+        assert_eq!(&reopened[60 + SIZE + 20..], &[67, 0, 0, 0]);
+    }
+
+    #[test]
+    fn client_failure_does_not_mask_invalid_events_or_transport_failures() {
+        let input = packets(&[[1, 4, 1, 0], [1, 1, 65, 0], [1, 2, W, 0]]);
+        let run = |out: &mut dyn Write| {
+            launcher(
+                &input[..],
+                out,
+                |_, _| Ok(("Test".into(), FIXED, ())),
+                |_, event| {
+                    if event.is_none() {
+                        Ok(vec![0; SIZE])
+                    } else {
+                        Err(bad())
+                    }
+                },
+                |_, _| unreachable!(),
+            )
+        };
+        assert_eq!(
+            run(&mut Vec::new()).unwrap_err().kind(),
+            io::ErrorKind::Other
+        );
+        let mut short = vec![0; 12 + 60 + SIZE + 21];
+        assert_eq!(
+            run(&mut short.as_mut_slice()).unwrap_err().kind(),
+            io::ErrorKind::WriteZero
+        );
     }
 
     #[test]

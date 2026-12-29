@@ -258,16 +258,18 @@ GuestWiz and the VGA overlay. The Windows preview still needs its separate
 enrolled disk, firmware variables and tools CD. Keep both images
 available if using a separate boot CD.
 
-The host runs one QEMU window. The only serial channel carries the Linux
+The host runs one QEMU window. The serial console carries the Linux
 boot log. The host checks for the local keyboard and mouse, the 1920 × 1080
 root window and the ShellWiz taskbar before accepting the desktop.
-There is no host app or display relay. The same lock, private tools copy
-and read-only drive checks apply in both display modes. The separate
-approved Mac window feed still needs VMWiz.
+The host has no Windows app or display relay. The same lock, private
+tools copy and read-only drive checks apply in both display modes.
 
 For kits with this support, set `OSWIZ_LOCAL_DISPLAY=1` before opening
 the picker. The local display checkbox applies to **Run prepared Windows
 apps inside Linux** and **Boot both in Linux**. Clear it for older images.
+For a rebuilt desktop and matching Mac receiver, also set
+`OSWIZ_LOCAL_MAC_DISPLAY=1` to enable it for **Windows in Linux + Mac
+windows…**. Leave the second flag unset on older kits to keep VMWiz.
 
 ### Read Sierra from the DVD beside Windows apps
 
@@ -404,6 +406,24 @@ GuestWiz owns the Windows process, app launcher and input inside Linux.
 Closing the shared Mac windows leaves Windows and ShellWiz running.
 The external Mac feed and local Sierra console share a viewer, so the
 launcher rejects a request for both. The optical test stays separate.
+
+With `--local-display` and `--mac`, the guest requires a prepared
+Windows disk and exactly one external VirtIO channel, port 4 for macOS.
+Look for `OW_VGA_MAC_LINK` and `OW_DIRECT_PORT macos`. There must be
+no host display, Windows control or Windows app port. The host's
+connection to the Mac stays outside the guest network boundary.
+
+A 1920 × 1080 WHPX boot with KVM inside Linux received all seven
+records of the [two-window Swift test stream](../macos/windows/Tests.swift)
+through a private binary pipe. The test matched the pinned stream
+digest. Screen captures verified the two initial images, a 90 × 40
+patch and the second window at 300 × 180 after moving and resizing.
+Closing the first left the second visible alongside a real Tiny11
+Notepad. After the second closed and the stream ended, Notepad
+accepted more text, Character Map opened and Windows shut down
+cleanly. This checks the local receiver and guest integration only.
+A live Mac offer, network transport and Mac input still need a separate
+end-to-end test.
 
 ### Device and process ownership
 

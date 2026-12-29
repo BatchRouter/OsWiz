@@ -554,7 +554,7 @@ class InstalledAppsTests(unittest.TestCase):
 
     def test_guestwiz_mac_link_opens_only_the_dedicated_channel(self):
         args = self.preview_session()
-        args.linux_apps = args.handoff = args.mac_apps = True
+        args.linux_apps = args.handoff = args.mac_apps = args.local_display = True
         demand = Mock(args=apps.SimpleNamespace(preload=True, prepare=False, on_demand=False))
         self.desktop.transcript.return_value = ""
         with patch("direct_desktop.process", return_value=nullcontext((self.desktop, None))) as start, \
@@ -566,6 +566,7 @@ class InstalledAppsTests(unittest.TestCase):
             source.assert_called_once_with(True)
             self.assertTrue(start.call_args.kwargs["mac_apps"])
             self.assertIsNone(start.call_args.kwargs["local_sierra"])
+            self.assertTrue(start.call_args.kwargs["local_display"])
             self.assertIs(view.call_args.args[2], source.return_value)
             self.assertEqual(view.call_args.kwargs, {"buttons": None, "app_channel": self.desktop.mac})
             selected = (Mock(), Mock())

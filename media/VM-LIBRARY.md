@@ -88,7 +88,9 @@ choose one of the prepared Windows previews below.
 
 For a compatible kit, enable the [local QEMU display](guestwiz/README.md#open-windows-apps-in-qemus-own-window)
 to use the VM's own VGA screen, keyboard and mouse. The GuestWiz app
-command accepts `--local-display`. The external Mac feed uses VMWiz.
+command accepts `--local-display`. Updated kits can show approved Mac windows
+in this same QEMU window alongside prepared Windows apps. Only the Mac
+window port is connected. Older kits use VMWiz for this combination.
 
 An unreleased handoff image built with [DVD discovery](guestwiz/README.md#read-the-installers-from-the-boot-dvd)
 uses just the combined ISO for **Boot both in Linux**. The launcher prints

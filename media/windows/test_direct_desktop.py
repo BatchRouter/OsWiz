@@ -1,11 +1,12 @@
 """Exercise the handoff transport without running a VM or viewer."""
+from contextlib import nullcontext
 import io
 import json
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import direct_desktop as direct
 
@@ -139,7 +140,19 @@ class HandoffTest(unittest.TestCase):
             self.assertNotIn("virtserialport", " ".join(cmd))
             devices = [json.loads(cmd[i+1]) for i, v in enumerate(cmd) if v == "-blockdev"]
             self.assertEqual(devices, nodes[:5 if extra else 3])
-        for options in ({}, {"installer": True}, {"local_apps": local, "mac_apps": True}):
+        cmd, ports = direct.command("qemu", self.cd, local_apps=local, local_display=True, mac_apps=True)
+        self.assertEqual(ports, ["macos"])
+        self.assertIn("virtserialport,bus=wiz.0,chardev=macos,name=org.oswiz.macos,nr=4", cmd)
+        self.assertIn("virtio-serial-pci,id=wiz,addr=0xa", cmd)
+        self.assertEqual(cmd[cmd.index("-display")+1], "sdl")
+        self.assertEqual(cmd[cmd.index("-nic")+1], "none")
+        self.assertEqual(cmd.count("-chardev"), 2)
+        self.assertEqual([json.loads(cmd[i+1]) for i, v in enumerate(cmd) if v == "-blockdev"], nodes[:3])
+        for token in ("display.sock", "windows.sock", "surfaces.sock", "provider.sock", "-virtfs"):
+            self.assertNotIn(token, " ".join(cmd))
+        with self.assertRaises(ValueError):
+            direct.command("qemu", self.cd, local_apps=local, local_display=True, mac_apps=True, local_sierra=sierra)
+        for options in ({}, {"installer": True}, {"mac_apps": True}, {"mac_apps": True, "installer": True}):
             with self.assertRaisesRegex(ValueError, "Local VGA"):
                 direct.command("qemu", self.cd, local_display=True, **options)
         with self.assertRaises(ValueError):
@@ -281,6 +294,51 @@ class HandoffTest(unittest.TestCase):
         self.assertNotIn("-blockdev", cmd)
         self.assertEqual(cmd.count("-drive"), 1)
         self.assertNotIn("virtio-serial", " ".join(cmd))
+
+    def local_mac_events(self):
+        events = list(self.events)
+        start = events.index("KWL_X11_READY")
+        events[start:start+1] = [
+            "OW_VGA_DEVICES_READY", "OW_LINUX_MAC_LINK", "OW_VGA_MAC_LINK",
+            "OW_DIRECT_DISPLAY 1920x1080", "KWL_X11_READY", "OW_VGA_READY",
+            "OW_LINUX_MANAGER_READY", "OW_DIRECT_PORT macos"]
+        return events
+
+    def test_local_mac_viewer_needs_only_one_verified_mac_port(self):
+        events = self.local_mac_events()
+
+        def verify(lines):
+            direct.verify("\n".join(lines), True, local_pair=True, local_display=True, external_mac=True)
+        verify(events)
+        for marker in ("OW_VGA_MAC_LINK", "OW_LINUX_MAC_LINK", "OW_DIRECT_PORT macos",
+                       "OW_DIRECT_MAC_READY", "OW_VGA_READY", "KWL_SURFACE_STARTED"):
+            with self.subTest(marker=marker), self.assertRaises(RuntimeError):
+                verify([s for s in events if s != marker])
+        for name in ("windows", "surfaces", "display", "macos", "unexpected"):
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                verify([f"OW_DIRECT_PORT {name}", *events])
+        with self.assertRaises(RuntimeError):
+            direct.verify("\n".join(events), True, local_pair=True, local_display=True)
+
+    def test_local_mac_session_connects_only_mac_and_log_without_vmwiz(self):
+        self.cd.unchanged = Mock()
+        session, timer, log, mac = Mock(), Mock(), Mock(), Mock()
+        session.vm.poll.return_value = None
+        log.makefile.return_value = io.BytesIO("\n".join(self.local_mac_events()).encode())
+        folder = Path("private")
+        with patch.object(direct.whpx, "process", return_value=nullcontext((session, timer))), \
+                patch.object(direct.whpx, "pinned", side_effect=AssertionError("unexpected viewer")), \
+                patch.object(direct, "app_views", return_value=[]), \
+                patch.object(direct.setup_host, "cable", side_effect=[nullcontext(mac), nullcontext(log)]) as cable:
+            with direct.process("qemu", self.cd, folder, None, local_apps=(Mock(), Mock()),
+                                local_display=True, mac_apps=True) as (desktop, _):
+                self.assertEqual([call.args[0] for call in cable.call_args_list],
+                                 [folder / "macos.sock", folder / "log.sock"])
+                self.assertIs(desktop.mac, mac)
+                self.assertEqual((desktop.display, desktop.panel, desktop.surfaces), (None, None, None))
+                session.request.assert_called_once_with("cont")
+                timer.cancel.assert_called_once()
+                self.cd.unchanged.assert_called_once()
 
     def test_closed_viewer_reset_and_unexpected_failure(self):
         for closed in (False, True):

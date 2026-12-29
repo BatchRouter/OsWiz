@@ -25,8 +25,8 @@ if [ -x /usr/local/bin/wiz-ports ] && grep -qw 'oswiz.mode=handoff' /proc/cmdlin
     export LP_NUM_THREADS=3
     echo "OW_DIRECT_CPUS $(grep -c '^processor' /proc/cpuinfo)"
     if [ ! -c /dev/vport0p1 ] && [ -x /usr/lib/xorg/Xorg ]; then
-        # A standard QEMU boot has no external viewer or auxiliary ports.
-        [ ! -c /dev/vport0p2 ] && [ ! -c /dev/vport0p3 ] && [ ! -c /dev/vport0p4 ] || exit 1
+        # The local display never uses host Windows or surface ports.
+        [ ! -c /dev/vport0p2 ] && [ ! -c /dev/vport0p3 ] || exit 1
         /usr/local/bin/wiz-vga
         # QEMU's virtual monitor size can cause winit to scale only the
         # Linux headers to 150%. Match the 1:1 app surfaces at Full HD.
@@ -84,6 +84,12 @@ if [ -x /usr/local/bin/wiz-ports ] && grep -qw 'oswiz.mode=handoff' /proc/cmdlin
         # This diskless profile uses only the virtual SATA boot DVD.
         boot_disc=1
         local_pair=1
+    fi
+    if [ "$vga" = 1 ] && [ -c /dev/vport0p4 ]; then
+        # The only optional port is for selected Mac windows beside a
+        # prepared Windows guest. wiz-ports validates its exact name.
+        [ "$local_apps" = 1 ] && [ "$local_sierra" = 0 ] && [ "$fresh_apps" = 0 ] || exit 1
+        echo OW_VGA_MAC_LINK
     fi
     if [ "$boot_disc" = 1 ] || [ "$local_sierra" = dvd ] || [ "$fresh_apps" = 1 ]; then
         [ "$(uname -r)" = "6.8.0-163-generic" ]

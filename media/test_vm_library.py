@@ -499,7 +499,7 @@ class LibraryTests(unittest.TestCase):
             for flag in ("--linux-apps", "--handoff", "--preload", "--local-display", str(state)):
                 self.assertIn(flag, cmd)
             self.assertNotIn("--local-display", lib.preview_command(self.root, self.key, **opts))
-            with self.assertRaisesRegex(ValueError, "Local VGA"):
+            with patch.dict(os.environ, OSWIZ_LOCAL_MAC_DISPLAY="0"), self.assertRaisesRegex(ValueError, "Local VGA"):
                 lib.preview_command(self.root, self.key, **opts, local_display=True, mac=True)
             for flag in ("--on-demand", "--prepare", "--mac-apps"):
                 self.assertNotIn(flag, cmd)
@@ -573,7 +573,7 @@ class LibraryTests(unittest.TestCase):
         with patch.dict(sys.modules, tkinter=tk), patch.object(lib.subprocess, "Popen") as launch, \
                 patch.object(lib, "connect_mac", return_value=None) as remote, \
                 patch.dict(os.environ, OSWIZ_HANDOFF_PREVIEW="1", OSWIZ_LINUX_APPS="1",
-                           OSWIZ_HANDOFF_SHA256="4"*64):
+                           OSWIZ_HANDOFF_SHA256="4"*64, OSWIZ_LOCAL_DISPLAY="1", OSWIZ_LOCAL_MAC_DISPLAY="1"):
             lib.picker(Mock(), self.root)
             action = next(b.kwargs["command"] for b in tk.ttk.Button.call_args_list
                           if b.kwargs.get("text") == "Windows in Linux + Mac windows…")
@@ -586,6 +586,12 @@ class LibraryTests(unittest.TestCase):
             cmd = remote.call_args.args[1]
             for flag in ("--linux-apps", "--handoff", "--preload", "--mac-apps", "--inside-oswiz", str(state)):
                 self.assertIn(flag, cmd)
+            self.assertIn("--local-display", cmd)
+            with patch.dict(os.environ, OSWIZ_LOCAL_MAC_DISPLAY="0"):
+                tk.messagebox.askyesno.side_effect = [True]
+                action()
+                self.assertEqual(remote.call_count, 2)
+                self.assertNotIn("--local-display", remote.call_args.args[1])
             for flag in ("--recovery-iso", "--intel-sha256", "--prepare", "--mac-buttons"):
                 self.assertNotIn(flag, cmd)
             launch.assert_not_called()

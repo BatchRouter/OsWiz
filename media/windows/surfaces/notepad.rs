@@ -189,6 +189,7 @@ extern "system" {
     ) -> Handle;
     fn CloseDesktop(h: Handle) -> i32;
     fn SetThreadDesktop(h: Handle) -> i32;
+    fn WaitForInputIdle(process: Handle, ms: u32) -> u32;
     fn FindWindowExW(parent: Handle, after: Handle, class: *const u16, title: *const u16)
         -> Handle;
     fn GetDC(hwnd: Handle) -> Handle;
@@ -381,6 +382,11 @@ impl Editor {
         let winpe = desktop.is_none();
         let process = launch(desktop)?;
         let until = Instant::now() + Duration::from_secs(8);
+        if !winpe {
+            // Give startup layout a chance to finish within the existing
+            // deadline. Idle alone does not establish a valid EDIT.
+            unsafe { WaitForInputIdle(process.process, 750) };
+        }
         let edit = loop {
             if unsafe { WaitForSingleObject(process.process, 0) } != 258 || Instant::now() >= until
             {
@@ -477,7 +483,7 @@ impl Editor {
                     matches!(event, Some(apps::Input::Click(x,y)) if x >= size.width || y >= size.height) {
                     return Err(io::Error::other("invalid launcher editor target"));
                 }
-                check_client(edit, size)?;
+                ensure_launcher_client(edit, process.pid, size)?;
             }
             match event {
                 Some(apps::Input::Key(ch)) => {
@@ -492,6 +498,13 @@ impl Editor {
                     send(edit, 0x0202, 0, pos)?;
                 }
                 None => {}
+            }
+            if let (Some(size), Some(_)) = (self.launcher_size, event) {
+                // Input can itself trigger layout. Never resend the event.
+                if find_edit(process.pid) != Some(edit) {
+                    return Err(io::Error::other("lost launcher editor"));
+                }
+                ensure_launcher_client(edit, process.pid, size)?;
             }
             if self.winpe {
                 render_dib(true, |dc| paint_pe(edit, dc, process.pid, self.paired))
@@ -597,6 +610,53 @@ fn check_client(edit: Handle, size: apps::Size) -> io::Result<()> {
         return Err(io::Error::other("unexpected EDIT dimensions"));
     }
     Ok(())
+}
+
+// A late parent WM_SIZE can undo size_edit after a successful keyframe.
+// Both the actual and requested client must fit inside the same private
+// parent. Allow one child-only correction and verify the resulting layout.
+fn ensure_launcher_client(edit: Handle, pid: u32, size: apps::Size) -> io::Result<()> {
+    let parent = unsafe { GetParent(edit) };
+    let measure = || {
+        let mut frame = [0; 4];
+        let mut child = [0; 4];
+        let mut origin = [0; 2];
+        let mut point = [0; 2];
+        if !owns(parent, pid)
+            || !owns(edit, pid)
+            || unsafe {
+                GetParent(edit) != parent
+                    || IsIconic(parent) != 0
+                    || IsWindowVisible(edit) == 0
+                    || GetClientRect(parent, &mut frame) == 0
+                    || GetClientRect(edit, &mut child) == 0
+                    || ClientToScreen(parent, &mut origin) == 0
+                    || ClientToScreen(edit, &mut point) == 0
+            }
+            || !(1..=1280).contains(&frame[2])
+            || !(1..=768).contains(&frame[3])
+            || child[2] <= 0
+            || child[3] <= 0
+        {
+            return Err(io::Error::other("invalid launcher editor geometry"));
+        }
+        let x = point[0].saturating_sub(origin[0]);
+        let y = point[1].saturating_sub(origin[1]);
+        if !(0..=frame[2] - child[2].max(size.width.into())).contains(&x)
+            || !(0..=frame[3] - child[3].max(size.height.into())).contains(&y)
+        {
+            return Err(io::Error::other("clipped launcher editor"));
+        }
+        Ok(((frame, x, y), child))
+    };
+    let (layout, child) = measure()?;
+    if child != [0, 0, size.width.into(), size.height.into()] {
+        size_edit(edit, size)?;
+        if measure()?.0 != layout {
+            return Err(io::Error::other("launcher layout changed during repair"));
+        }
+    }
+    check_client(edit, size)
 }
 
 fn resize_editor(
@@ -869,6 +929,59 @@ mod tests {
             assert_eq!(blank.len(), SIZE);
             message(edit.0, 0x0102, 65)?;
             assert!(print_editor(edit.0, pid, None)? != blank);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn late_layout_after_keyframe_repairs_only_unclipped_owned_edit() {
+        private_desktop(|_| {
+            let parent = Window::new("STATIC", 0x10000000)?;
+            let pid = std::process::id();
+            assert_ne!(
+                unsafe { SetWindowPos(parent.0, 0, 0, 0, 640, 420, 0x16) },
+                0
+            );
+            let edit = Window(unsafe {
+                CreateWindowExW(
+                    0,
+                    wide("EDIT").as_ptr(),
+                    null(),
+                    0x50001044,
+                    12,
+                    14,
+                    W.into(),
+                    H.into(),
+                    parent.0,
+                    0,
+                    0,
+                    null_mut(),
+                )
+            });
+            let size = apps::FIXED;
+            let blank = print_editor(edit.0, pid, Some(size))?;
+            // Simulate the parent laying out the child again after launch.
+            let drift = apps::Size::editor(520, 290)?;
+            size_edit(edit.0, drift)?;
+            assert!(print_editor(edit.0, pid, Some(size)).is_err());
+            assert!(ensure_launcher_client(edit.0, 0, size).is_err());
+            check_client(edit.0, drift)?;
+            ensure_launcher_client(edit.0, pid, size)?;
+            let pos = (10 << 16) | 10;
+            send(edit.0, 0x0201, 1, pos)?;
+            send(edit.0, 0x0202, 0, pos)?;
+            message(edit.0, 0x0102, 65)?;
+            size_edit(edit.0, drift)?;
+            ensure_launcher_client(edit.0, pid, size)?;
+            assert_eq!(message(edit.0, 0x000e, 0)?, 1);
+            assert_ne!(print_editor(edit.0, pid, Some(size))?, blank);
+
+            // Reject clipping even if shrinking the child would hide it.
+            let clipped = apps::Size::editor(640, 290)?;
+            size_edit(edit.0, clipped)?;
+            assert!(ensure_launcher_client(edit.0, pid, size).is_err());
+            check_client(edit.0, clipped)?;
             Ok(())
         })
         .unwrap();

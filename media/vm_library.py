@@ -247,8 +247,10 @@ def compatible_previews(root, builds, selected):
 def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=False,
                     prepare_warm=False, auto_warm=False, preload=False, handoff=False,
                     intel_recovery=None, linux_apps=False, local_display=False):
-    if local_display and (not linux_apps or mac):
-        raise ValueError("Local VGA requires GuestWiz without an external Mac link")
+    if local_display and not linux_apps:
+        raise ValueError("Local VGA requires GuestWiz")
+    if local_display and mac and os.environ.get("OSWIZ_LOCAL_MAC_DISPLAY") != "1":
+        raise ValueError("Local VGA with Mac windows needs an updated GuestWiz desktop and launcher")
     if linux_apps and (not handoff or not preload):
         raise ValueError("GuestWiz needs --handoff --preload")
     accelerated = fast or handoff
@@ -635,7 +637,8 @@ def picker(parent, root, preferred=None, *, standalone=False):
                 cmd = preview_command(root, original.iso, handoff=True, preload=True, auto_warm=True,
                                       warm=bool(choice),
                                       linux_apps=True, mac=mac, intel_recovery=recovery,
-                                      local_display=not mac and local_screen is not None and local_screen.get())
+                                      local_display=local_screen is not None and local_screen.get() and
+                                      (not mac or os.environ.get("OSWIZ_LOCAL_MAC_DISPLAY") == "1"))
                 mode = ("Include the read-only Sierra console and allow 10 GiB of RAM. " if recovery
                         else "Allow 8 GiB of RAM. ")
                 if choice:

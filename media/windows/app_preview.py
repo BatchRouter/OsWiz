@@ -56,8 +56,8 @@ def arguments(argv=None):
     args = parser.parse_args(argv)
     if args.linux_apps and (not args.handoff or not args.preload):
         parser.error("--linux-apps requires --handoff --preload")
-    if args.local_display and (not args.linux_apps or args.mac_apps):
-        parser.error("--local-display requires --linux-apps without an external Mac feed")
+    if args.local_display and not args.linux_apps:
+        parser.error("--local-display requires --linux-apps")
     recovery = (args.recovery_iso, args.recovery_sha256, args.intel_sha256)
     if args.boot_standalone and not all(recovery):
         parser.error("--boot-standalone requires a verified recovery image")

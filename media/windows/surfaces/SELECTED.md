@@ -24,6 +24,26 @@ In standard builds, About Windows requires explicit guest selection.
 The launch mode is for the in-OsWiz app session with the updated tools and
 desktop CD. Exiting the provider ends the connection for this boot.
 
+### Recovering one window
+
+The launcher checks the private Notepad editing area before and after
+input. If Windows changes the size during a late layout pass, the
+provider can restore the requested child dimensions once per check.
+It first verifies the owner, visibility and containment of both the
+actual and requested rectangles. It verifies the resulting bounds again.
+It never resends the input.
+
+If a running launcher client fails during a key or click, the provider
+releases that client and sends a fixed error notice in its window.
+Close the affected window and reopen the app. Unsaved changes can be
+lost. The slot stays reserved until close. Further valid input gets
+empty updates and a valid resize is refused. Pending events cannot
+reach a replacement client. Other slots remain available.
+
+This behavior requires a newly built provider. Rebuild the tools CD
+and use a fresh disposable installation. Keep the original tools CD
+and digest for each existing preview.
+
 ### Private lab launcher
 
 Only the lab build compiled with `--cfg oswiz_lab_about` advertises WZL3.
@@ -88,9 +108,10 @@ visible-client path.
 The connection sends a key frame per client, then a changed rectangle or
 an empty update after each key or click. An accepted WZL2 resize sends a
 full replacement image. No periodic refresh, clipboard bridge, file access
-UI or dragging is supported. An initial client larger than 960 × 640,
-an unexpected size change, failed ownership check, print
-failure or invalid event stops the session. A private desktop and a named
+UI or dragging is supported. A launch outside the initial dimensions
+is rejected. Fixed selections stop on capture failure. Invalid events,
+malformed replies, unverified resize rollback and broken transport
+still end the session. A private desktop and a named
 port do not provide a security boundary against a compromised VM.
 
 ## Local verification
@@ -110,7 +131,13 @@ rustc --edition 2021 -Dwarnings --cfg oswiz_lab_about -O media/windows/surfaces/
 ```
 
 These checks cover selection, content pins, input, window ownership,
-the child crop, synthetic clients and protocol updates. A separate
+the child crop, delayed layout, synthetic clients and protocol updates.
+An isolated native Windows control exercised a late child resize.
+A separate test fed nine Windows provider replies into the decorated
+Linux viewer on a private X display. A simulated capture failure left
+the other window responsive and allowed close and reuse of the failed
+slot. These tests do not identify the cause of the earlier Tiny11
+input stalls. A separate
 [installed-guest check](../installed_apps.md) exercised the WZL1 launcher
 and a later WZL2 preview verified native resizing of classic Notepad.
 The older fixed selections were outside that run.

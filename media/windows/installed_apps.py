@@ -342,8 +342,8 @@ def run(args, *, preview=False, button_link=None, demand=None, recovery=None):
     handoff = getattr(args, "handoff", False) is True
     local_apps = getattr(args, "linux_apps", False) is True
     local_display = getattr(args, "local_display", False) is True
-    if local_display and (not local_apps or mac_enabled):
-        raise ValueError("Local VGA requires Linux-managed Windows without an external Mac feed")
+    if local_display and not local_apps:
+        raise ValueError("Local VGA requires Linux-managed Windows")
     if local_apps and (not preview or not handoff or fast or console
                        or demand is None or not demand.args.preload
                        or demand.args.prepare or demand.args.on_demand):

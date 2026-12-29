@@ -169,9 +169,9 @@ def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None, local
                     or local_sierra is not None):
                 raise ValueError("RAM installation must run alone")
             names = ["display"]
-        if names != ["display"]:
-            raise ValueError("Local VGA requires Linux-managed guests without an external Mac link")
-        names = []
+        if names != ["display"] and not (local_apps is not None and names == ["display", "macos"]):
+            raise ValueError("Local VGA requires Linux-managed guests")
+        names.remove("display")
     elif fresh is not None:
         raise ValueError("RAM installation requires a local display")
     cmd = [qemu, "-no-user-config", "-nodefaults", "-no-reboot", "-machine", "q35",
@@ -182,7 +182,7 @@ def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None, local
            optical_drive(cd, 2)]
     if local_display:
         cmd += ["-name", "OsWiz 1080p"]
-    else:
+    if names:
         cmd += ["-device", "virtio-serial-pci,id=wiz,addr=0xa"]
     if boot_disc or local_pair is not None or local_apps is not None:
         cmd[cmd.index("-m") + 1] = "7680"
@@ -211,14 +211,20 @@ def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None, local
     return cmd, names
 
 
-def verify(text, mac_apps, *, installer=False, local_pair=False, local_display=False):
+def verify(text, mac_apps, *, installer=False, local_pair=False, local_display=False, external_mac=False):
     lines = iter(text.splitlines())
     markers = ["Entering KernelWiz", "OsWiz  /  KernelWiz ", "KW_MEDIA bytes=",
                "KW_HANDOFF_LINUX entry=", "KWL_DESKTOP_INIT"]
     if local_display:
-        if any(line.startswith("OW_DIRECT_PORT ") for line in text.splitlines()):
-            raise RuntimeError("Unexpected host display or app port during local VGA boot")
-        markers.extend(["OW_VGA_DEVICES_READY", "OW_DIRECT_DISPLAY 1920x1080"])
+        ports = [line for line in text.splitlines() if line.startswith("OW_DIRECT_PORT ")]
+        if ports != (["OW_DIRECT_PORT macos"] if external_mac else []):
+            raise RuntimeError("Unexpected host display or app ports during local VGA boot")
+        markers.append("OW_VGA_DEVICES_READY")
+        if external_mac:
+            markers.extend(["OW_LINUX_MAC_LINK", "OW_VGA_MAC_LINK"])
+        elif "OW_VGA_MAC_LINK" in text.splitlines():
+            raise RuntimeError("Unexpected external Mac link during local VGA boot")
+        markers.append("OW_DIRECT_DISPLAY 1920x1080")
     markers.append("KWL_X11_READY")
     if local_display:
         markers.append("OW_VGA_READY")
@@ -285,7 +291,7 @@ def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_
                 raise RuntimeError("The handoff CD has no active boot DVD reader")
             verify(desktop.transcript(), mac_apps or local_sierra is not None, installer=installer,
                    local_pair=boot_disc or local_pair is not None or local_apps is not None or fresh is not None,
-                   local_display=local_display)
+                   local_display=local_display, external_mac=mac_apps)
             cd.unchanged()
             timer.cancel()
             if view is not None:
