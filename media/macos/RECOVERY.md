@@ -44,6 +44,20 @@ Confirm interactive Recovery separately by inspecting the guest controls.
 For an existing private serial file, the [offline checker](recovery_trace.py)
 still reports marker order and DSMOS counts.
 
+## Optional serial diagnostics
+
+For the Sierra test fixture, add `--features serial-diagnostics` to
+the loader build command below. Use a separate tools folder and compute
+its own loader digest. This keeps `-v`, enables early kernel diagnostics
+and selects the serial console. The screen may stay on early kernel text.
+Use [the compact preview option](../COMPACT-PREVIEW.md#optional-sierra-startup-log)
+to try the loader without changing the saved image. The default loader
+retains its original options.
+
+The [comparison](../../docs/research/paired-input-and-sierra.md) reached
+launchd in both standalone and paired diagnostics. This is a startup
+milestone. A graphical Recovery session remains unconfirmed.
+
 ## What the graphics trace established
 
 A 490-second diagnostic used the same two read-only optical devices, two

@@ -206,7 +206,7 @@ class LogicalDisc(Disc):
         self.stream.unchanged()
 
 
-def author(base, meta, dvd, intel, sources, literal, seal, report=None):
+def author(base, meta, dvd, intel, sources, literal, seal, report=None, *, recovery_region=None):
     """Consume only sources selected by the trusted caller, never manifest paths.
 
     seal acquires a read-only lock before the metadata is reopened.
@@ -222,6 +222,14 @@ def author(base, meta, dvd, intel, sources, literal, seal, report=None):
                 record = image.get_record(rr_path="/" + key)
                 start = record.extent_location() * SECTOR
                 size = meta["files"][key]["bytes"] // SECTOR * SECTOR
+                if key == "macos/intel.iso" and recovery_region is not None:
+                    # The verified GPT is the only region reused from this
+                    # installer. Write the new OsWiz boot files into layout.bin.
+                    if (recovery_region.start < 16 * SECTOR or recovery_region.flags
+                            or recovery_region.start + recovery_region.length > size):
+                        raise ValueError("Recovery reference outside the Intel DVD")
+                    start += recovery_region.start
+                    size = recovery_region.length
                 if size:
                     refs.append((start, path, offset, size))
                     if path not in streams:

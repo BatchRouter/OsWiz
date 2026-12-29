@@ -4,7 +4,12 @@ Try a new OsWiz desktop with your Tiny11 and Intel EFI installers before
 saving another large ISO. The builder opens one 1920 × 1080 QEMU window.
 KernelWiz hands off to Linux, which runs ShellWiz, SetupWiz and both guest
 processes. This test has no installation disk, shared folder or guest
-network. SetupWiz shows the two screens read-only.
+network. Both discs stay read-only. Once the displays connect, choose
+**Windows controls** to interact with Windows Setup or **View Intel EFI**
+to enlarge the second display. F12 returns to the pair. Input stays off
+in the overview and Intel view. Older desktop images may only offer viewing.
+**Setup log** shows recognized Sierra boot messages on updated DVDs. A
+loader message alone does not establish that Recovery started.
 
 ## Start a preview
 
@@ -50,6 +55,23 @@ python -B media/windows/quick_preview.py @base --check-only `
   --tiny11-iso $tinyDvd --tiny11-report $report `
   --intel-iso $intelIso --intel-sha256 $intelHash
 ```
+
+## Optional Sierra startup log
+
+Build the [local Sierra tools](macos/RECOVERY.md) with the
+`serial-diagnostics` Cargo feature in a separate private folder.
+Point `OSWIZ_SIERRA_TOOLS` at that folder and set
+`OSWIZ_RECOVERY_SHA256` to the new loader digest. Append
+`--sierra-diagnostics` to the check or boot command. The source must
+contain the exact supported Sierra recovery volume. A generic EFI DVD
+cannot use this mode.
+
+The preview creates a temporary EFI disc from the trusted loader and HFS
+driver and maps only the verified original partitioned Base System into it.
+It checks the resulting optical layout and payloads again. Neither input
+image changes. The test needed about 9 MB of temporary layout files.
+Open **Setup log** to see [the measured milestones](../docs/research/paired-input-and-sierra.md).
+Serial output can continue after the enlarged display stops scrolling.
 
 ## Verification and limits
 

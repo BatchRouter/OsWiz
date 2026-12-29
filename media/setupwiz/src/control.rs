@@ -69,8 +69,14 @@ impl Setup {
     }
 
     pub fn control_panel(&mut self, ui: &mut Ui) {
-        let Some(texture) = self.texture.as_ref() else {
+        let intel = self.intel_expanded;
+        let Some(texture) = (if intel {
+            self.mac_texture.as_ref()
+        } else {
+            self.texture.as_ref()
+        }) else {
             self.controlling = false;
+            self.intel_expanded = false;
             return;
         };
         let size = texture.size_vec2();
@@ -117,24 +123,29 @@ impl Setup {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Windows 11")
+                            RichText::new(if intel { "Intel EFI" } else { "Windows 11" })
                                 .size(17.)
                                 .strong()
                                 .color(Color32::WHITE),
                         );
                         ui.add_space(10.);
                         ui.label(
-                            RichText::new("Keyboard and clicks go to this VM")
-                                .size(14.)
-                                .color(Color32::LIGHT_GRAY),
+                            RichText::new(if intel {
+                                "View only"
+                            } else {
+                                "Keyboard and clicks go to this VM"
+                            })
+                            .size(14.)
+                            .color(Color32::LIGHT_GRAY),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             back |= ui
                                 .add_sized([194., 36.], Button::new("Back to setup   F12"))
                                 .clicked();
-                            if ui
-                                .add_sized([145., 36.], Button::new("Ctrl + Alt + Del"))
-                                .clicked()
+                            if !self.intel_preview
+                                && ui
+                                    .add_sized([145., 36.], Button::new("Ctrl + Alt + Del"))
+                                    .clicked()
                             {
                                 self.send_console(&[b'K', 76, 6]);
                             }
@@ -143,11 +154,29 @@ impl Setup {
                 });
         }
         if back {
-            self.send_console(b"Z");
+            if !intel {
+                self.send_console(b"Z");
+            }
             self.controlling = false;
+            self.intel_expanded = false;
+            return;
+        }
+        if intel || !ui.input(|i| i.focused) {
             return;
         }
         let response = ui.interact(image, ui.id().with("windows-console"), Sense::click());
+        if self.intel_preview
+            && response.hovered()
+            && let Some(pos) = ui.input(|i| {
+                i.events.iter().rev().find_map(|evt| match evt {
+                    egui::Event::PointerMoved(pos) => Some(*pos),
+                    _ => None,
+                })
+            })
+            && let Some(data) = pointer(b'M', image, pos)
+        {
+            self.send_console(&data);
+        }
         if let Some(pos) = response.interact_pointer_pos() {
             for (clicked, kind) in [
                 (response.clicked(), b'L'),
@@ -180,6 +209,9 @@ impl Setup {
         if ui.input(|input| input.focused) {
             for (key, mods) in keys {
                 if let Some(packet) = key_packet(key, mods) {
+                    if self.intel_preview && packet[1] == 76 && packet[2] & 6 == 6 {
+                        continue;
+                    }
                     self.send_console(&packet);
                 }
             }

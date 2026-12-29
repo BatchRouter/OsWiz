@@ -2,6 +2,7 @@
 import argparse
 from contextlib import ExitStack, contextmanager
 import ctypes
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -16,8 +17,8 @@ from preview_locks import locked_file
 import setup_host
 import setup_state
 from builder import digest
-from compact_disc import LogicalDisc, author
-from disc import Archive, Disc
+from compact_disc import LogicalDisc, Reader, Writer, author
+from disc import Archive, Disc, SECTOR
 from macos import intel_media, recovery_iso
 from pack_windows import plan, verify
 from refresh import WINDOWS, pin
@@ -33,6 +34,8 @@ def arguments(argv=None):
     parser.add_argument("--intel-sha256")
     parser.add_argument("--source", type=Path, help="Reuse both installers from a combined ISO")
     parser.add_argument("--source-sha256")
+    parser.add_argument("--sierra-diagnostics", action="store_true",
+                        help="Rebuild the temporary Sierra boot disc using a pinned local diagnostic loader")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--check-only", action="store_true", help="Verify without starting a VM")
     action.add_argument("--boot", action="store_true", help="Open the 1080p diskless preview")
@@ -44,6 +47,42 @@ def arguments(argv=None):
     elif not all(pair):
         parser.error("Supply Tiny11, its matching report, an Intel ISO and its trusted digest")
     return args
+
+
+@contextmanager
+def diagnostic_disc(intel, source, volume, folder, lock):
+    """Reauthor the OsWiz EFI disc. Only the exact checked GPT comes from the source."""
+    from macos import sierra
+
+    if volume is None or volume.length != recovery_iso.DISC_SIZE or volume.flags:
+        raise ValueError("Sierra diagnostics need the verified Sierra recovery volume")
+    tools, trusted = sierra.configuration()
+    fat = recovery_iso.trusted_boot_image(lock(tools / "recovery.efi"), trusted,
+                                          lock(tools / "OpenHfsPlus.efi"))
+    path, offset = source
+    offset += volume.start
+    literal = folder / "sierra-layout.bin"
+    with Archive(intel, volume) as wrapped, recovery_iso.recovery_layout(fat, wrapped) as layout:
+        layout.force_consistency()
+        start = layout.get_record(iso_path="/BASE.GPT;1").extent_location() * SECTOR
+        with path.open("rb") as original:
+            target = Writer(layout.pvd.space_size * SECTOR, [(start, path, offset, volume.length)],
+                            literal, {path: original})
+            layout.write_fp(target, blocksize=4 << 20)
+            expected = target.seal()
+    with lock(literal).open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").digest() != expected:
+            raise ValueError("Sierra layout changed during sealing")
+    with Reader(target.runs) as rebuilt:
+        intel_media.probe(rebuilt, rebuilt.size)
+        region = recovery_iso.volume(rebuilt, rebuilt.size)
+        if region is None or region.start != start or region.length != volume.length:
+            raise ValueError("Rebuilt Sierra volume differs from the verified source")
+        rebuilt.seek(0)
+        digest = recovery_iso.digest(rebuilt, rebuilt.size)
+        rebuilt.seek(0)
+        yield rebuilt, region, (path, offset), digest
+        rebuilt.unchanged()
 
 
 @contextmanager
@@ -95,11 +134,20 @@ def prepare(args, folder):
 
         recovery = recovery_iso.volume(intel, meta["files"][intel_media.INTEL]["bytes"])
         intel.seek(0)
+        region = None
+        if args.sierra_diagnostics:
+            name = intel_media.INTEL
+            intel, region, sources[name], sha = stack.enter_context(
+                diagnostic_disc(intel, sources[name], recovery, folder, lock))
+            meta["macos"] = {"profile": "intel-efi", "bytes": intel.size, "sha256": sha}
+            meta["files"][name] = {"bytes": intel.size, "sha256": sha}
+            report("Temporary Sierra boot disc rebuilt with the pinned local loader")
         if recovery is None and base.meta.get("intel_media") != "efi-dvd-v1":
             raise ValueError("Generic Intel EFI needs a desktop with EFI DVD support")
         report("Source media verified")
         literal = folder / "layout.bin"
-        runs, sha = author(base, meta, dvd, intel, sources, literal, lock, report)
+        runs, sha = author(base, meta, dvd, intel, sources, literal, lock, report,
+                           recovery_region=region)
         report("Logical DVD and every embedded payload verified")
         path = folder / "preview.vmdk"
         data = preview_drive.descriptor(runs)
@@ -113,8 +161,11 @@ def prepare(args, folder):
         if args.source is not None:
             original.unchanged()
         label = "Sierra Recovery" if recovery is not None else "Intel EFI"
+        used = literal.stat().st_size + len(data)
+        if region is not None:
+            used += (folder / "sierra-layout.bin").stat().st_size
         print(f"Verified Tiny11 and {label}. Logical DVD {view.stream.size:,} bytes. "
-              f"Temporary layout {literal.stat().st_size + len(data):,} bytes.", flush=True)
+              f"Temporary layout {used:,} bytes.", flush=True)
         print("Private preview SHA-256", sha, flush=True)
         yield view, path
         view.unchanged()

@@ -118,6 +118,8 @@ jobs:
           cargo fmt --manifest-path "$manifest" --check
           cargo build --locked --release --target x86_64-unknown-uefi --manifest-path "$manifest"
           cargo clippy --locked --release --target x86_64-unknown-uefi --manifest-path "$manifest" -- -D warnings
+          cargo build --locked --release --target x86_64-unknown-uefi --manifest-path "$manifest" --features serial-diagnostics
+          cargo clippy --locked --release --target x86_64-unknown-uefi --manifest-path "$manifest" --features serial-diagnostics -- -D warnings
       - name: Install X11 headers and an isolated display for the window tests
         run: |
           sudo apt-get -o Acquire::Retries=3 update

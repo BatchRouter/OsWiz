@@ -22,6 +22,12 @@ Alternatively pass a private Xtigervnc executable with `--server` to check.py.
 Pass `--wiz-header` when using a viewer built with the DesignWiz library.
 They launch their own display and use synthetic data.
 
+Keep [renderer.h](renderer.h) beside `viewer.c` when staging source.
+The [offscreen Mac test](../../macos/windows/README.md#test-native-appkit-drawing-and-the-window-connection)
+uses the same decoder, keyframe and patch drawing, receipt formatting and
+button encoder with AppKit views. The Mac test substitutes memory buffers
+for X11 images and requires no VM.
+
 ```sh
 umask 077
 lab=$(mktemp -d)

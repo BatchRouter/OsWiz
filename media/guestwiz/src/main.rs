@@ -1,8 +1,10 @@
 //! Single-use SetupWiz service inside the Linux initramfs.
 mod apps;
+mod controls;
 mod deploy;
 mod frame;
 mod machine;
+mod milestones;
 mod optical;
 
 use machine::{Kind, Machine};
@@ -37,8 +39,12 @@ fn stage(stream: &mut impl Write, step: i32, message: &str) -> io::Result<()> {
 }
 
 const PREVIEW: &[u8] = b"{\"mode\":\"preview\"}\n";
-fn authorize(stream: &mut (impl Read + Write)) -> io::Result<()> {
-    stream.write_all(b"OWS1\x82")?;
+fn authorize(stream: &mut (impl Read + Write), interactive: bool) -> io::Result<()> {
+    stream.write_all(if interactive {
+        b"OWS1\x92"
+    } else {
+        b"OWS1\x82"
+    })?;
     let mut request = [0; PREVIEW.len()];
     stream.read_exact(&mut request)?;
     if request != PREVIEW {
@@ -147,7 +153,26 @@ fn stopped(panel: &mut impl Write, kind: Kind) -> io::Result<()> {
     )
 }
 
-fn preview(panel: &mut UnixStream, boot_disc: bool) -> io::Result<()> {
+fn marker_message(label: &str) -> &'static str {
+    match label {
+        "efi_exit_event" => {
+            "Sierra loader reported ExitBootServices. Open View Intel EFI for later on-screen boot messages."
+        }
+        "loader_cache_error" => "Sierra loader reported a kernel cache error.",
+        "darwin_16" => "Sierra reported the Darwin 16 kernel banner.",
+        "base_system_mount" => "Sierra reported mounting OS X Base System.",
+        "launchd" => "Sierra reported launchd activity.",
+        "uhci" => "Sierra reported USB controller initialization.",
+        "hid" => "Sierra reported an input driver attaching.",
+        "display_client" => "Sierra reported a framebuffer client. A desktop is still unconfirmed.",
+        "dsmos_wait" => "Sierra reported waiting for DSMOS.",
+        "dsmos_arrival" => "Sierra reported DSMOS arrival.",
+        _ => "Sierra reported boot activity.",
+    }
+}
+
+fn preview(panel: &mut UnixStream, boot_disc: bool, interactive: bool) -> io::Result<()> {
+    use controls::Event;
     stage(panel, 1, "OsWiz Linux is checking the read-only drives")?;
     let views = if boot_disc {
         panel.set_nonblocking(true)?;
@@ -189,21 +214,57 @@ fn preview(panel: &mut UnixStream, boot_disc: bool) -> io::Result<()> {
     let accelerated = windows.as_ref().is_some_and(Machine::accelerated);
     let start = Instant::now();
     let mut capture_at = start;
+    let mut intel_at = start;
+    let mut observer = (boot_disc && intel == Kind::Sierra).then(milestones::Observer::default);
+    let mut observe_at = start;
+    let mut pending_labels = Vec::new();
+    let mut input = controls::Decoder::default();
+    let mut engaged = false;
+    let mut manual = false;
     let mut key_at = start + Duration::from_secs(1);
     let mut ready = false;
     let (mut win_view, mut mac_view) = (Channel::default(), Channel::default());
     panel.set_read_timeout(Some(Duration::from_millis(100)))?;
     loop {
-        let mut data = [0; 8];
+        let mut data = [0; 128];
         match panel.read(&mut data) {
             Ok(0) => return Ok(()),
             Ok(n) => {
-                for event in &data[..n] {
+                for &byte in &data[..n] {
+                    if !interactive && !matches!(byte, b'X' | b'F' | b'a') {
+                        return invalid("unexpected read-only control");
+                    }
+                    let Some(event) = input.push(byte)? else {
+                        continue;
+                    };
                     match event {
-                        b'X' => return Ok(()),
-                        b'F' => win_view.ack()?,
-                        b'a' => mac_view.ack()?,
-                        _ => return invalid("unexpected read-only control"),
+                        Event::Stop => return Ok(()),
+                        Event::WindowsAck => win_view.ack()?,
+                        Event::IntelAck => mac_view.ack()?,
+                        // Input already in flight when Windows stopped cannot
+                        // be redirected to the remaining guest.
+                        _ if windows.is_none() => continue,
+                        Event::Engage if !engaged && win_view.seen => {
+                            engaged = true;
+                            manual = true;
+                            capture_at = Instant::now();
+                            println!("OW_LINUX_WINDOWS_CONTROLS open");
+                        }
+                        Event::Release if engaged => {
+                            engaged = false;
+                            println!("OW_LINUX_WINDOWS_CONTROLS closed");
+                        }
+                        Event::Motion(..) | Event::Button(..) | Event::Key(..) if engaged => {
+                            if let Some(vm) = windows.as_mut()
+                                && let Err(error) = vm.preview_input(event)
+                            {
+                                println!("OW_LINUX_PREVIEW_LOST Windows {:?}", error.kind());
+                                drop(windows.take());
+                                engaged = false;
+                                stopped(panel, Kind::Windows)?;
+                            }
+                        }
+                        _ => return invalid("input outside the Windows controls view"),
                     }
                 }
             }
@@ -231,21 +292,49 @@ fn preview(panel: &mut UnixStream, boot_disc: bool) -> io::Result<()> {
         }
         let now = Instant::now();
         if now >= capture_at {
-            let key = now >= key_at && start.elapsed() <= Duration::from_secs(20);
+            let key = !manual && now >= key_at && start.elapsed() <= Duration::from_secs(20);
             if key {
                 key_at = now + Duration::from_secs(1);
             }
             preview_tick(panel, &mut windows, &mut win_view, Kind::Windows, key)?;
+            engaged &= windows.is_some();
+            capture_at = now + Duration::from_millis(if engaged { 150 } else { 1000 });
+        }
+        if now >= intel_at {
             preview_tick(panel, &mut mac, &mut mac_view, intel, false)?;
-            if windows.is_none() && mac.is_none() {
-                stage(
-                    panel,
-                    -1,
-                    "Both previews stopped. Return to ShellWiz to end this test.",
-                )?;
-                return Ok(());
+            intel_at = now + Duration::from_secs(1);
+        }
+        // Drain from startup independently of frame acknowledgements. A full
+        // chunk schedules a follow-up after input and both displays get a turn.
+        if now >= observe_at
+            && let (Some(vm), Some(trace)) = (mac.as_mut(), observer.as_mut())
+        {
+            match vm.observe_sierra(trace) {
+                Ok((labels, full)) => {
+                    observe_at = now + Duration::from_millis(if full { 100 } else { 1000 });
+                    for label in labels {
+                        println!("OW_LINUX_SIERRA_MARKER {label}");
+                        pending_labels.push(label);
+                    }
+                }
+                Err(_) => {
+                    println!("OW_LINUX_SIERRA_OBSERVATION_UNAVAILABLE");
+                    observer = None;
+                }
             }
-            capture_at = now + Duration::from_secs(1);
+        }
+        if ready && windows.is_some() && mac.is_some() {
+            for label in pending_labels.drain(..) {
+                stage(panel, 4, marker_message(label))?;
+            }
+        }
+        if windows.is_none() && mac.is_none() {
+            stage(
+                panel,
+                -1,
+                "Both previews stopped. Return to ShellWiz to end this test.",
+            )?;
+            return Ok(());
         }
     }
 }
@@ -392,9 +481,10 @@ fn main() -> io::Result<()> {
     let result = if let Some(surfaces) = surfaces {
         apps::run(&mut panel, surfaces, fresh)
     } else {
-        authorize(&mut panel)?;
+        let interactive = boot_disc && std::path::Path::new("/etc/kw-preview-controls").is_file();
+        authorize(&mut panel, interactive)?;
         println!("OW_LINUX_PREVIEW_REQUEST");
-        preview(&mut panel, boot_disc)
+        preview(&mut panel, boot_disc, interactive)
     };
     if apps && !fresh {
         release_sierra(b'E');
@@ -440,19 +530,28 @@ mod tests {
 
     #[test]
     fn only_a_preview_can_start() {
-        for data in [
-            PREVIEW,
-            b"{\"mode\":\"resume\"}\n",
-            b"{\"mode\":\"install\"}\n",
-            b"\n",
-        ] {
-            let (mut client, mut server) = UnixStream::pair().unwrap();
-            client.write_all(data).unwrap();
-            client.shutdown(std::net::Shutdown::Write).unwrap();
-            assert_eq!(authorize(&mut server).is_ok(), data == PREVIEW);
-            let mut hello = [0; 5];
-            client.read_exact(&mut hello).unwrap();
-            assert_eq!(&hello, b"OWS1\x82");
+        for interactive in [true, false] {
+            for data in [
+                PREVIEW,
+                b"{\"mode\":\"resume\"}\n",
+                b"{\"mode\":\"install\"}\n",
+                b"\n",
+            ] {
+                let (mut client, mut server) = UnixStream::pair().unwrap();
+                client.write_all(data).unwrap();
+                client.shutdown(std::net::Shutdown::Write).unwrap();
+                assert_eq!(authorize(&mut server, interactive).is_ok(), data == PREVIEW);
+                let mut hello = [0; 5];
+                client.read_exact(&mut hello).unwrap();
+                assert_eq!(
+                    &hello,
+                    if interactive {
+                        b"OWS1\x92"
+                    } else {
+                        b"OWS1\x82"
+                    }
+                );
+            }
         }
     }
     #[test]

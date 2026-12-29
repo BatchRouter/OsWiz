@@ -74,7 +74,7 @@ impl Setup {
             self.app_session_view(ui);
             return;
         }
-        if self.controlling {
+        if self.controlling || self.intel_expanded {
             self.control_panel(ui);
             return;
         }
@@ -602,7 +602,11 @@ impl Setup {
                 "Previewing OsWiz"
             },
             if self.intel_preview {
-                "Both discs are read-only. Watch each screen to check whether the installer starts."
+                if self.can_control {
+                    "Try Windows Setup or enlarge the Intel EFI display. Both discs are read-only. F12 brings you back."
+                } else {
+                    "Both discs are read-only. Watch each screen to check whether the installer starts."
+                }
             } else if locked && !self.resume {
                 "Setup is automatic. Windows controls will appear when the new disk boots."
             } else {
@@ -814,9 +818,22 @@ impl Setup {
                 ui.label(text("Read-only preview", 14., SUB));
                 return;
             }
-            if self.can_control && show_controls && button(ui, "Windows controls", true) {
+            let connected = self.runner.as_ref().is_some_and(|r| r.input.is_some());
+            if self.can_control
+                && show_controls
+                && connected
+                && (!self.intel_preview || self.number >= 4 || self.stopped_disc.is_some())
+                && button(ui, "Windows controls", true)
+            {
                 self.controlling = true;
                 self.send_console(b"C");
+            }
+            if self.intel_preview
+                && connected
+                && self.mac_texture.is_some()
+                && button(ui, "View Intel EFI", false)
+            {
+                self.intel_expanded = true;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some(r) = &mut self.runner {

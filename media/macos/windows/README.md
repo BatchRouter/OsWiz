@@ -50,14 +50,22 @@ The test [draws each view](https://developer.apple.com/documentation/appkit/nsvi
 into a bitmap, prepares BGRA Core Media samples and passes them through
 the provider's buffer checks and WZM1 encoder. A local socket pair carries
 the frames through the app relay used by the PC. The test receiver checks
-the button-mode handshake and sends one click through the return pipe.
+the button-mode handshake. A private [C adapter](../../integration/macwindows/renderer_fixture.c)
+runs the [viewer code](../../integration/macwindows/renderer.h) on in-memory
+buffers. It decodes the frames, draws both surfaces, generates the viewer
+receipts and encodes a click for the first window at its own revision.
+The relay sends that click through the return pipe.
 The provider reads the packet, checks the point against the real offscreen
 button bounds, consumes the revision once, presses its own counter, checks the other window's counter,
 closes the first panel, resizes the second and closes it. The Python
-receiver checks all six records and verifies that the redraw changed pixels.
-The receiver supplies the Linux renderer's acknowledgements during this test.
+receiver checks all six records against the C receipts. It compares all
+pixels in each remaining surface after every update, including the changed
+counter and the unaffected second window. It also checks that closed
+surfaces are released and out-of-bounds clicks are rejected.
 No screenshots or recordings are saved. The test never lists windows,
-calls ScreenCaptureKit or sends system input. Run the manual test below
+calls ScreenCaptureKit, opens an X11 display or sends system input.
+The [Linux viewer tests](../../integration/macwindows/README.md) cover X11
+painting and event handling separately. Run the manual test below
 to cover permission prompts, live capture and Accessibility targeting.
 
 ## Manual test on a Mac guest

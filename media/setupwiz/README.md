@@ -178,15 +178,21 @@ through the existing virtio console. The Windows helper connects to QEMU's
 AF_UNIX socket in a private temporary directory. The greeting is `OWS1` and
 one byte of flags. Bits 0 to 6 signal disk support, automatic start,
 saved disk support, resume, manual controls, a Mac feed and the disposable
-navigation check. Bit 7 is valid only for two exact profiles. The `0x9f`
+navigation check. Bit 7 is valid only for exact profiles. The `0x9f`
 profile on the independent app port selects a temporary preview, disables
 the interactive Windows console and suppresses desktop frames. The `0x82`
 profile opens a [diskless Intel EFI preview](../macos/INTEL.md) beside the
 Windows DVD. It accepts a second PNG display without an Apple restore
 event, disables Mac status polling and never advertises disk or input support.
+The paired DVD profile `0x92` adds manual Windows input. Open **Windows
+controls** to send `C` and return with F12 or the toolbar to send `Z`.
+Between these events only the Windows guest receives physical key taps
+(`K` plus HID usage and modifiers), motion, clicks and scroll
+(`M/L/R/U/D` plus little-endian 16-bit X and Y in 0–32767).
+The Intel EFI view can expand in either profile and never accepts input.
 In the Linux-managed optical preview a negative stage packet can also
-carry `"stopped":"windows"` or `"stopped":"sierra"`. Only profile 130
-uses this field. SetupWiz marks that panel **Stopped**, removes its last
+carry `"stopped":"windows"` or `"stopped":"sierra"`. Only profiles 130 and 146
+use this field. SetupWiz marks that panel **Stopped**, removes its last
 frame and keeps the other panel connected. Select **Stop session** to
 close the remaining guest. A stage notice cannot request a guest action.
 The end packet still closes both panels.

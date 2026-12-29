@@ -188,6 +188,11 @@ def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linu
     if app_overlay is not None:
         for path, data, mode in application_files(app_overlay):
             overlay.add(path, data, mode=mode)
+            # Only a paired panel that understands the extended greeting can
+            # opt in. Older panels and bases keep the original watch-only mode.
+            if (linux_ata is not None and path == "usr/local/bin/setupwiz"
+                    and b"KWL_PAIRED_CONTROLS_READY" in data):
+                overlay.add("etc/kw-preview-controls", b"v1\n", mode=stat.S_IFREG | 0o444)
     if linux_guests is not None:
         generic_efi = linux_overlay(overlay, linux_guests, boot_disc=linux_ata is not None,
                                     bios=linux_setup_bios)

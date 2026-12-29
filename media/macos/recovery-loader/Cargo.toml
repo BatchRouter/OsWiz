@@ -6,6 +6,9 @@ publish = false
 
 [workspace]
 
+[features]
+serial-diagnostics = []
+
 [dependencies]
 uefi-raw = "=0.18.0"
 

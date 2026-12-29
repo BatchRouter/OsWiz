@@ -74,6 +74,7 @@ struct Setup {
     check_profile: bool,
     mac_feed: bool,
     intel_preview: bool,
+    intel_expanded: bool,
     stopped_disc: Option<Disc>,
     mac_texture: Option<TextureHandle>,
 }
@@ -242,10 +243,12 @@ impl Setup {
                     self.error = true;
                     let message = match disc {
                         Disc::Windows => {
+                            self.controlling = false;
                             self.texture = None;
                             "Windows stopped. You can keep watching the Intel EFI disc."
                         }
                         Disc::Sierra => {
+                            self.intel_expanded = false;
                             self.mac_texture = None;
                             "The Intel EFI preview stopped. You can keep watching Windows Setup."
                         }
@@ -271,6 +274,7 @@ impl Setup {
                 }
                 Event::End(success) => {
                     self.controlling = false;
+                    self.intel_expanded = false;
                     self.shutting_down = false;
                     self.app_wait = false;
                     self.wake = None;
@@ -317,6 +321,9 @@ fn main() -> eframe::Result {
         None => (None, 0),
     };
     eprintln!("KWL_SETUP_START flags={flags}");
+    if flags == 146 {
+        eprintln!("KWL_PAIRED_CONTROLS_READY");
+    }
     let on_demand = matches!(flags, 156 | 157);
     let preview = on_demand || flags == 159;
     let app_session =
@@ -372,7 +379,7 @@ fn main() -> eframe::Result {
                 on_demand,
                 preparing: flags == 156 || fresh,
                 wake,
-                intel_preview: flags == 130,
+                intel_preview: matches!(flags, 130 | 146),
                 linked,
                 disk: flags & (8 | 64) != 0,
                 name: if flags & 64 != 0 {
@@ -471,6 +478,8 @@ mod tests {
             let (tx, rx) = std::sync::mpsc::channel();
             let mut setup = Setup {
                 intel_preview: true,
+                controlling: disc == Disc::Windows,
+                intel_expanded: disc == Disc::Sierra,
                 runner: Some(Runner { rx, input: None }),
                 ..Default::default()
             };
@@ -480,6 +489,7 @@ mod tests {
             tx.send(Event::PreviewStopped(disc)).unwrap();
             setup.pump(&ctx);
             assert!(setup.error && setup.runner.is_some());
+            assert!(!setup.controlling && !setup.intel_expanded);
             assert_eq!(setup.texture.is_none(), disc == Disc::Windows);
             assert_eq!(setup.mac_texture.is_none(), disc == Disc::Sierra);
             tx.send(if disc == Disc::Sierra {

@@ -120,8 +120,6 @@ impl Kind {
             "none",
             "-monitor",
             "none",
-            "-serial",
-            "none",
             "-qmp",
             "stdio",
             "-machine",
@@ -168,6 +166,30 @@ impl Kind {
         .into_iter()
         .map(String::from)
         .collect::<Vec<_>>();
+        if boot_disc && self == Self::Sierra {
+            args.extend(
+                [
+                    "-chardev",
+                    "ringbuf,id=sierra,size=1048576",
+                    "-serial",
+                    "chardev:sierra",
+                ]
+                .map(String::from),
+            );
+        } else {
+            args.extend(["-serial", "none"].map(String::from));
+        }
+        if boot_disc && self == Self::Windows {
+            args.extend(
+                [
+                    "-device",
+                    "qemu-xhci,id=usb",
+                    "-device",
+                    "usb-tablet,bus=usb.0",
+                ]
+                .map(String::from),
+            );
+        }
         if self == Self::Deploy {
             // WinPE boots the DVD's BIOS entry. The helper explicitly
             // creates a GPT disk and installs UEFI boot files with BCDBoot.
@@ -638,6 +660,38 @@ impl Machine {
             }
         }
         invalid("too many asynchronous QMP events")
+    }
+
+    pub fn preview_input(&mut self, event: super::controls::Event) -> io::Result<()> {
+        if self.kind != Kind::Windows {
+            return invalid("input requires the Windows preview");
+        }
+        let (input, release) = super::controls::qmp(event)?;
+        self.request(input)?;
+        if let Some(command) = release {
+            self.request(command)?;
+        }
+        Ok(())
+    }
+
+    pub fn observe_sierra(
+        &mut self,
+        observer: &mut super::milestones::Observer,
+    ) -> io::Result<(Vec<&'static str>, bool)> {
+        if self.kind != Kind::Sierra {
+            return invalid("serial observations require Sierra");
+        }
+        let body = self.request(json!({"execute":"ringbuf-read","arguments":{
+            "device":"sierra","size":super::milestones::LIMIT,"format":"base64"
+        }}))?;
+        let Some(encoded) = body.as_str() else {
+            return invalid("expected a serial chunk");
+        };
+        let chunk = super::milestones::decode(encoded)?;
+        Ok((
+            observer.feed(&chunk),
+            chunk.len() == super::milestones::LIMIT,
+        ))
     }
 
     pub fn boot_key(&mut self) -> io::Result<()> {
@@ -1163,6 +1217,31 @@ mod tests {
         for kind in [Kind::Sierra, Kind::SierraConsole] {
             assert!(!projection_matches(kind, Some((Profile::Installers, true))));
             assert!(!projection_matches(kind, Some((Profile::Recovery, true))));
+        }
+    }
+
+    #[test]
+    fn paired_devices_are_limited_to_their_own_disc_profiles() {
+        for kind in [
+            Kind::Windows,
+            Kind::Sierra,
+            Kind::SierraConsole,
+            Kind::IntelEfi,
+            Kind::IntelConsole,
+            Kind::Apps,
+            Kind::FreshApps,
+            Kind::Deploy,
+        ] {
+            for dvd in [true, false] {
+                let args = kind.args(false, dvd, false);
+                let has = |s: &str| args.iter().any(|a| a == s);
+                assert_eq!(has("usb-tablet,bus=usb.0"), dvd && kind == Kind::Windows);
+                assert_eq!(has("chardev:sierra"), dvd && kind == Kind::Sierra);
+                assert_eq!(
+                    has("ringbuf,id=sierra,size=1048576"),
+                    dvd && kind == Kind::Sierra
+                );
+            }
         }
     }
 

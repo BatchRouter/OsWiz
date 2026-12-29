@@ -8,7 +8,7 @@ optical previews, temporary Windows installation and prepared app sessions.
 
 | Question | Evidence and next decision |
 | --- | --- |
-| Did Windows respond after the first Setup screen? | [Late pointer test](windows-setup-response.md) describes the verified hover and restoration in a private paired boot, with the remaining keyboard and reliability gaps. |
+| Can I use Windows while Sierra boots? | [Paired input and Sierra startup](paired-input-and-sierra.md) covers a verified click, keyboard response and boot milestones. The [earlier pointer test](windows-setup-response.md) isolates hover and CPU stability. |
 | Can we retest a new desktop without saving another multi-gigabyte ISO? | [Compact optical preview](../../media/COMPACT-PREVIEW.md) describes the verified layout, the two real guests and the limits of the boot test. |
 | Why do the two previews sometimes stop? | [Nested KVM faults](nested-kvm-fault.md) decodes the failing fetch and compares processor count, acceleration and CPU placement. |
 | How far did Sierra actually boot? | [Darwin diagnostics](darwin-boot-diagnostics.md) compares nine serial captures with XNU source and explains why a moving pointer is insufficient evidence of Recovery. |

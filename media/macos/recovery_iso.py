@@ -176,12 +176,7 @@ def source(path, expected, limit, *, cargo=False):
                 raise ValueError("Recovery source changed during assembly")
 
 
-def build(base, loader, loader_sha, driver, output):
-    import pycdlib
-    from macos import intel_media
-
-    if output.suffix.lower() != ".iso" or output.exists() or output.is_symlink():
-        raise ValueError("Select an unused private .iso output")
+def trusted_boot_image(loader, loader_sha, driver):
     with (source(loader, loader_sha.lower(), 1 << 20, cargo=True) as exe,
           source(driver, HFS_SHA, 1 << 20) as hfs):
         binary = exe.read()
@@ -191,23 +186,39 @@ def build(base, loader, loader_sha, driver, output):
         if (pe + 94 > len(binary) or binary[pe:pe+6] != b"PE\0\0\x64\x86"
                 or unpack_from("<H", binary, pe+92)[0] != 10):
             raise ValueError("Expected an x64 EFI application")
-        fat = boot_image(binary, hfs.read())
+        return boot_image(binary, hfs.read())
+
+
+@contextmanager
+def recovery_layout(fat, wrapped):
+    import pycdlib
+
+    cd = pycdlib.PyCdlib()
+    cd.new(vol_ident=LABEL)
+    try:
+        cd.add_fp(io.BytesIO(fat), len(fat), iso_path="/EFI.IMG;1")
+        cd.add_eltorito("/EFI.IMG;1", boot_load_size=BOOT_SECTORS,
+                        platform_id=0xef, efi=True, media_name="noemul")
+        cd.add_fp(wrapped, DISC_SIZE, iso_path="/BASE.GPT;1")
+        yield cd
+    finally:
+        cd.close()
+
+
+def build(base, loader, loader_sha, driver, output):
+    from macos import intel_media
+
+    if output.suffix.lower() != ".iso" or output.exists() or output.is_symlink():
+        raise ValueError("Select an unused private .iso output")
+    fat = trusted_boot_image(loader, loader_sha, driver)
 
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".oswiz-") as tmp:
         pending = Path(tmp) / "disc.iso"
         with (source(base, BASE_SHA, BASE_SIZE) as stream, pending.open("x+b") as result,
               tempfile.TemporaryFile(dir=tmp) as wrapped):
             partition(stream, wrapped)
-            cd = pycdlib.PyCdlib()
-            cd.new(vol_ident=LABEL)
-            try:
-                cd.add_fp(io.BytesIO(fat), len(fat), iso_path="/EFI.IMG;1")
-                cd.add_eltorito("/EFI.IMG;1", boot_load_size=BOOT_SECTORS,
-                                platform_id=0xef, efi=True, media_name="noemul")
-                cd.add_fp(wrapped, DISC_SIZE, iso_path="/BASE.GPT;1")
+            with recovery_layout(fat, wrapped) as cd:
                 cd.write_fp(result)
-            finally:
-                cd.close()
             size = result.seek(0, os.SEEK_END)
             intel_media.probe(result, size)
             if volume(result, size) is None:

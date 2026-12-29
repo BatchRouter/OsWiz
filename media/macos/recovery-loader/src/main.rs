@@ -27,7 +27,11 @@ mod clock;
 mod display;
 
 const VOLUME_BYTES: u64 = 2_009_862_144;
+#[cfg(not(feature = "serial-diagnostics"))]
 const ARGUMENTS: &[u8] = b"boot.efi -v debug=0x100\0";
+// Opt in only on the private Sierra fixture. Keep the graphical console verbose.
+#[cfg(feature = "serial-diagnostics")]
+const ARGUMENTS: &[u8] = b"boot.efi -v debug=0x108 serial=1\0";
 // LoadImage does not take ownership of load options. Retain them even
 // if StartImage fails before unloading the child.
 static OPTIONS: [u16; ARGUMENTS.len()] = {

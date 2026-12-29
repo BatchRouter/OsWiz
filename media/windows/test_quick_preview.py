@@ -1,5 +1,6 @@
 """No installation, virtualization or external files needed."""
 from contextlib import contextmanager, nullcontext, redirect_stderr
+import hashlib
 import io
 from pathlib import Path
 import tempfile
@@ -9,6 +10,8 @@ from unittest.mock import Mock, patch
 
 import quick_preview as preview
 import direct_desktop as direct
+from disc import Extent, SECTOR
+from macos import sierra
 
 
 class CompactPreview(unittest.TestCase):
@@ -28,6 +31,53 @@ class CompactPreview(unittest.TestCase):
             args = preview.arguments([*self.base, "--check-only", *option])
             self.assertTrue(args.check_only)
             self.assertFalse(args.boot)
+            self.assertFalse(args.sierra_diagnostics)
+            self.assertTrue(preview.arguments([*self.base, "--check-only", *option,
+                                              "--sierra-diagnostics"]).sierra_diagnostics)
+
+    def test_diagnostics_reuse_only_the_verified_gpt_with_a_new_catalog(self):
+        recovery = preview.recovery_iso
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = folder / "old.iso"
+        gpt = b"B" * (4 * SECTOR)
+        old = b"Z" * (2 * SECTOR) + gpt + b"T" * SECTOR
+        path.write_bytes(b"A" * SECTOR + old)
+        fat = recovery.boot_image(b"local test loader", b"test driver")
+        for obj, key, value in [(recovery, "DISC_SIZE", len(gpt)),
+                                (recovery, "DISC_SHA", hashlib.sha256(gpt).hexdigest())]:
+            self.enterContext(patch.object(obj, key, value))
+        self.enterContext(patch.object(sierra, "configuration", return_value=(folder, "a" * 64)))
+        self.enterContext(patch.object(recovery, "trusted_boot_image", return_value=fat))
+        locks = []
+
+        def lock(file):
+            locks.append(file.name)
+            return file
+
+        def rebuild(volume):
+            return preview.diagnostic_disc(io.BytesIO(old), (path, SECTOR), volume, folder, lock)
+
+        with self.assertRaisesRegex(ValueError, "verified Sierra"), rebuild(None):
+            self.fail("Generic EFI must not use a Sierra loader")
+        self.assertEqual(locks, [])
+        with rebuild(Extent(2 * SECTOR, len(gpt))) as (view, region, source, sha):
+            self.assertEqual(locks, ["recovery.efi", "OpenHfsPlus.efi", "sierra-layout.bin"])
+            self.assertEqual(source, (path, 3 * SECTOR))
+            self.assertEqual(region.length, len(gpt))
+            self.assertEqual(hashlib.sha256(view.read()).hexdigest(), sha)
+            view.seek(region.start)
+            self.assertEqual(view.read(region.length), gpt)
+        self.assertEqual(path.read_bytes(), b"A" * SECTOR + old)
+
+    def test_diagnostics_reject_mismatched_loader_before_writing(self):
+        recovery = preview.recovery_iso
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "recovery.efi").write_bytes(b"changed")
+        with (patch.object(sierra, "configuration", return_value=(folder, "a" * 64)),
+              self.assertRaisesRegex(ValueError, "SHA-256"),
+              preview.diagnostic_disc(None, None, Extent(0, recovery.DISC_SIZE), folder, lambda p: p)):
+            self.fail("Unexpected disc")
+        self.assertFalse((folder / "sierra-layout.bin").exists())
 
     def test_input_pin_fails_closed_and_unlocks(self):
         events = []

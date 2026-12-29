@@ -198,11 +198,23 @@ and a private QMP connection. Software emulation uses two CPUs.
 [Accelerated Windows](#accelerate-windows-inside-linux) uses one CPU
 for both boot DVD pairings and four with the earlier virtio views. The Windows DVD
 receives a short series of F9 boot keys. Both guests have no installation
-disk or network interface. The protocol is the existing SetupWiz
-`OWS1` profile 130. Only the exact preview request, frame acknowledgements
-and stop command are accepted. Each stream has at most one frame awaiting
-acknowledgement. A live panel means the display connected. Check the
-screen to identify the actual boot stage.
+disk or network interface. Both `OWS1` profiles require the exact preview
+request and allow one unacknowledged frame per display. Profile 130 accepts
+only frame acknowledgements and stop. A boot DVD with an updated SetupWiz
+overlay advertises profile 146. Choose **Windows controls** to take over
+the Windows DVD, or **View Intel EFI** to inspect the other display. F12
+returns to the pair. Taking control ends the automatic boot keys. The
+Windows capture interval drops from one second to 150 ms while that view
+is open. Actual frame rates also depend on guest load and acknowledgements.
+
+On a Sierra boot DVD, a private 1 MiB serial ring feeds a bounded matcher.
+GuestWiz reads up to 8 KiB per poll and reports each recognized marker
+once. Polls start before display acknowledgements. A full chunk brings the
+next poll forward from one second to 100 ms. Only fixed labels and
+descriptions reach the log and panel.
+`OW_LINUX_SIERRA_MARKER efi_exit_event` is a loader observation. A Darwin
+banner, mounted Base System and usable Recovery window are separate tests.
+Silence is inconclusive. The generic Intel EFI profile has no Sierra probe.
 
 After both guests start, a stopped preview no longer closes the other
 panel. The manager checks each guest's QMP status on the capture interval.

@@ -7,7 +7,9 @@ away. The test sent no click or text. The installer stayed on the
 same page. Sierra was still showing startup text.
 
 This was a private diagnostic variant of the [compact preview](../../media/COMPACT-PREVIEW.md)
-on the code at `a0d25d8`. The shipped preview remains view-only.
+on the code at `a0d25d8`. That preview was view-only. A later
+[paired build](paired-input-and-sierra.md) adds explicit Windows controls
+and verifies click and keyboard delivery separately.
 No screen references, guest images or diagnostic media are included.
 
 ## What ran

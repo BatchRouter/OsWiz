@@ -14,10 +14,8 @@
 #include "../wiz_header.h"
 #endif
 
-enum { KEY = 1, PATCH, MOVE, CLOSE };
-enum { MAX_WINDOWS = 4, MAX_WIDTH = 2048, MAX_HEIGHT = 1536, HEADER = 40 };
+#include "renderer.h"
 struct surface {
-    uint32_t id, revision;
     Window window;
     XImage *image;
     int32_t x, y;
@@ -25,60 +23,13 @@ struct surface {
     struct wiz_header bar;
 #endif
 };
-struct record {
-    struct surface *s;
-    uint32_t op;
-    int32_t x, y;
-    int w, h, dx, dy, dw, dh;
-};
+static struct renderer viewer;
 static struct surface surfaces[MAX_WINDOWS];
-static uint32_t pid, seq;
 static int buttons = -1;
 static int efi_console;
 static Display *display;
 static int screen;
 static Atom protocols, delete_window;
-
-static unsigned u16(const unsigned char *p) {
-    return p[0] | (unsigned)p[1] << 8;
-}
-
-static uint32_t u32(const unsigned char *p) {
-    return u16(p) | (uint32_t)u16(p + 2) << 16;
-}
-
-static int decode(const unsigned char *p, struct record *r) {
-    uint32_t owner = u32(p + 4), id = u32(p + 8);
-    if (memcmp(p, "WZM1", 4) || !owner || !id || (pid && pid != owner) ||
-        seq == UINT32_MAX || u32(p + 12) != seq + 1) return -1;
-    pid = owner;
-    struct surface *s = NULL;
-    for (int i = 0; i < MAX_WINDOWS; ++i) {
-        if (!surfaces[i].id || surfaces[i].id == id) {
-            s = &surfaces[i];
-            break;
-        }
-    }
-    if (!s || (s->id && !s->image)) return -1; // Closed IDs stay reserved.
-    *r = (struct record){
-        .s = s, .op = u32(p + 36), .x = (int32_t)u32(p + 16), .y = (int32_t)u32(p + 20),
-        .w = u16(p + 24), .h = u16(p + 26), .dx = u16(p + 28), .dy = u16(p + 30),
-        .dw = u16(p + 32), .dh = u16(p + 34)
-    };
-    if (!s->id && r->op != KEY) return -1;
-    s->id = id;
-    if (r->op == CLOSE || r->op == MOVE) {
-        if (r->dx || r->dy || r->dw || r->dh) return -1;
-        if (r->op == CLOSE) return (r->x || r->y || r->w || r->h) ? -1 : 0;
-    } else if (r->op == KEY || r->op == PATCH) {
-        if (!r->dw || !r->dh || r->dx + r->dw > r->w || r->dy + r->dh > r->h)
-            return -1;
-        if (r->op == KEY && (r->dw != r->w || r->dh != r->h)) return -1;
-    } else return -1;
-    if (!r->w || !r->h || r->w > MAX_WIDTH || r->h > MAX_HEIGHT) return -1;
-    if (r->op != KEY && (s->image->width != r->w || s->image->height != r->h)) return -1;
-    return 0;
-}
 
 static void paint(struct surface *s, int x, int y, int w, int h) {
 #ifdef OSWIZ_WIZ_HEADER
@@ -104,8 +55,9 @@ static void destroy_surface(struct surface *s) {
 }
 
 static int apply(struct record *r, const unsigned char *pixels) {
-    struct surface *s = r->s;
+    struct surface *s = &surfaces[r->s - viewer.surfaces];
     if (r->op == CLOSE) {
+        render(&viewer, r, NULL, NULL);
         destroy_surface(s);
         return 0;
     }
@@ -129,7 +81,7 @@ static int apply(struct record *r, const unsigned char *pixels) {
             return -1;
         }
         // Header layout may repaint immediately. Initialize the entire keyframe first.
-        memcpy(im->data, pixels, (size_t)im->bytes_per_line * r->h);
+        render(&viewer, r, (unsigned char *)im->data, pixels);
         if (s->image) XDestroyImage(s->image);
         s->image = im;
         int created = !s->window;
@@ -138,9 +90,9 @@ static int apply(struct record *r, const unsigned char *pixels) {
             if (efi_console)
                 strcpy(title, "Intel EFI · Read only");
             else
-                snprintf(title, sizeof title, "Mac - PID %u - Window %u%s", pid, s->id,
+                snprintf(title, sizeof title, "Mac - PID %u - Window %u%s", viewer.pid, r->id,
                          buttons >= 0 ? " - Buttons enabled" : "");
-            snprintf(instance, sizeof instance, "oswiz-%s-%u", efi_console ? "efi" : "mac", s->id);
+            snprintf(instance, sizeof instance, "oswiz-%s-%u", efi_console ? "efi" : "mac", r->id);
             XClassHint cls = { instance, efi_console ? "OsWizEfiWindow" : "OsWizMacWindow" };
             s->window = XCreateSimpleWindow(display, RootWindow(display, screen),
                                             x, y, width, height, 0, 0, 0);
@@ -158,7 +110,7 @@ static int apply(struct record *r, const unsigned char *pixels) {
 #ifdef OSWIZ_WIZ_HEADER
             // Put the opt-in mode before the ID so a narrow title cannot hide it.
             if (!efi_console)
-                snprintf(title, sizeof title, buttons >= 0 ? "Mac · Buttons %u" : "Mac window %u", s->id);
+                snprintf(title, sizeof title, buttons >= 0 ? "Mac · Buttons %u" : "Mac window %u", r->id);
             if (wiz_init(&s->bar, display, s->window, title, s->image)) return -1;
 #endif
         }
@@ -174,31 +126,20 @@ static int apply(struct record *r, const unsigned char *pixels) {
         XSetWMNormalHints(display, s->window, &hints);
         XMoveResizeWindow(display, s->window, x, y, width, height);
         if (created) XMapWindow(display, s->window);
-    } else if (s->x != r->x || s->y != r->y) {
-        XMoveWindow(display, s->window, x, y);
+    } else {
+        render(&viewer, r, (unsigned char *)s->image->data, pixels);
+        if (s->x != r->x || s->y != r->y) XMoveWindow(display, s->window, x, y);
     }
     s->x = r->x;
     s->y = r->y;
-    s->revision = seq + 1;
-    if (r->op == PATCH) {
-        for (int i = 0; i < r->dh; ++i)
-            memcpy(s->image->data + ((r->dy + i) * r->w + r->dx) * 4,
-                   pixels + i * r->dw * 4, r->dw * 4);
-    }
     if (r->op != MOVE) paint(s, r->dx, r->dy, r->dw, r->dh);
     return 0;
 }
 
 static void press(struct surface *s, const XButtonEvent *event) {
-    if (buttons < 0 || !s->revision || event->send_event || event->button != Button1 ||
-        event->x < 0 || event->y < 0 || event->x >= s->image->width || event->y >= s->image->height)
-        return;
-    // Only window-local points. Never send desktop coordinates, key state or text.
-    unsigned char packet[20] = {'W', 'Z', 'B', '1'};
-    uint32_t fields[] = {pid, s->id, s->revision, (uint32_t)event->x | (uint32_t)event->y << 16};
-    for (int i = 0; i < 4; ++i)
-        for (int j = 0; j < 4; ++j)
-            packet[4 + 4*i + j] = (unsigned char)(fields[i] >> (8*j));
+    if (buttons < 0 || event->send_event || event->button != Button1) return;
+    unsigned char packet[20];
+    if (button_packet(&viewer, &viewer.surfaces[s - surfaces], event->x, event->y, packet)) return;
     if (send(buttons, packet, sizeof packet, MSG_DONTWAIT | MSG_NOSIGNAL) != sizeof packet) {
         shutdown(buttons, SHUT_WR);
         buttons = -1;
@@ -244,21 +185,21 @@ static int run(int fd) {
         ssize_t n = read(fd, buf + have, need - have);
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) return 1;
-        if (!n) return (buf == header && !have && seq) ? 0 : 1;
+        if (!n) return (buf == header && !have && viewer.seq) ? 0 : 1;
         have += (size_t)n;
         if (have < need) continue;
         if (buf == header) {
-            if (!seq && fd != STDIN_FILENO && !memcmp(header, "WZB1", 4)) {
+            if (!viewer.seq && fd != STDIN_FILENO && !memcmp(header, "WZB1", 4)) {
                 buttons = fd;
                 memcpy(header, "WZM1", 4);
-            } else if (!seq && fd != STDIN_FILENO && !memcmp(header, "WZE1", 4)) {
+            } else if (!viewer.seq && fd != STDIN_FILENO && !memcmp(header, "WZE1", 4)) {
                 // The local optical preview uses the same pixels with a distinct
                 // read-only header. It never negotiates a return channel.
                 efi_console = 1;
                 memcpy(header, "WZM1", 4);
             }
-            if (decode(header, &r)) return 1;
-            if (efi_console && (r.s->id != 1 || (r.op != KEY && r.op != PATCH))) return 1;
+            if (decode(&viewer, header, &r)) return 1;
+            if (efi_console && (r.id != 1 || (r.op != KEY && r.op != PATCH))) return 1;
             need = (size_t)r.dw * r.dh * 4;
             have = 0;
             buf = payload;
@@ -266,8 +207,9 @@ static int run(int fd) {
         }
         if (apply(&r, payload)) return 1;
         XFlush(display);
-        printf("KWL_MAC_WINDOW pid=%u id=%u seq=%u op=%u x=%d y=%d width=%d height=%d\n",
-               pid, r.s->id, ++seq, r.op, r.x, r.y, r.w, r.h);
+        char marker[160];
+        if (receipt(&viewer, &r, marker, sizeof marker)) return 1;
+        puts(marker);
         buf = header;
         need = HEADER;
         have = 0;
@@ -296,7 +238,7 @@ int main(int argc, char **argv) {
     delete_window = XInternAtom(display, "WM_DELETE_WINDOW", False);
     setvbuf(stdout, NULL, _IOLBF, 0);
     int status = run(fd);
-    if (status) fprintf(stderr, "WZM1 invalid or interrupted stream after record %u\n", seq);
+    if (status) fprintf(stderr, "WZM1 invalid or interrupted stream after record %u\n", viewer.seq);
     for (int i = 0; i < MAX_WINDOWS; ++i)
         if (surfaces[i].image) destroy_surface(&surfaces[i]);
     XCloseDisplay(display);

@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import compact_disc as compact
-from disc import Archive, Disc, SECTOR
+from disc import Archive, Disc, Extent, SECTOR
 from macos.intel_media import INTEL
 from macos.test_intel_media import fixture
 import test_pack_windows
@@ -102,6 +102,22 @@ class CompactTests(unittest.TestCase):
             sources = {"windows/setup.iso": (self.source, 0), INTEL: (intel, 0),
                        "boot/guest.bin": (base, cd.locate("boot/guest.bin").start)}
             runs, digest = compact.author(cd, meta, dvd, mac, sources, self.literal, lambda _: None)
+        # A diagnostic ISO has different EFI metadata. Reference only the
+        # chosen payload inside a larger source and materialize the rest.
+        original_mac = intel.read_bytes()
+        old = self.root / "prior.iso"
+        old.write_bytes(b"X" * SECTOR + original_mac[18 * SECTOR:19 * SECTOR] + b"Y" * SECTOR)
+        sources[INTEL] = (old, SECTOR)
+        with Disc(base) as cd, self.source.open("rb") as dvd, intel.open("rb") as mac:
+            regions, new_digest = compact.author(
+                cd, meta, dvd, mac, sources, self.root / "diagnostic.bin", lambda _: None,
+                recovery_region=Extent(18 * SECTOR, SECTOR))
+        self.assertIn((old, SECTOR, SECTOR), regions)
+        with compact.LogicalDisc(regions) as rebuilt:
+            self.assertEqual(rebuilt.verify_image(), new_digest)
+            self.assertEqual(rebuilt.meta, meta)
+            with Archive(rebuilt.stream, rebuilt.locate(INTEL)) as archive:
+                self.assertEqual(archive.read(), original_mac)
         with Disc(physical) as raw, compact.LogicalDisc(runs) as view:
             self.assertEqual(raw.meta, view.meta)
             self.assertEqual(raw.verify_image(), digest)
