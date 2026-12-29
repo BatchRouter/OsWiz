@@ -55,7 +55,16 @@ def plan(base, source, tiny, verified, mac=None):
     if mac is not None:
         meta["macos"] = mac
         meta["files"][mac_path(mac)] = {"bytes": mac["bytes"], "sha256": mac["sha256"]}
-    replace_windows(meta, [], tiny, verified)
+    if verified is None:
+        if source is None or tiny is not None or WINDOWS[0] not in source.meta["files"]:
+            raise ValueError("A combined Tiny11 source is required")
+        _, answer, profile = source.windows(source.section(WINDOWS[0])[1])
+        if answer is not None or profile.get("profile") != "tiny11":
+            raise ValueError("Only a combined Tiny11 build can reuse the embedded DVD")
+        meta["windows"] = copy.deepcopy(profile)
+        meta["files"][WINDOWS[0]] = copy.deepcopy(source.meta["files"][WINDOWS[0]])
+    else:
+        replace_windows(meta, [], tiny, verified)
     layout(meta, False)
     return meta
 
@@ -144,6 +153,12 @@ def assemble(args):
     native = os.environ.get("OSWIZ_OPTICAL_LAYOUT") == "python"
     if (intel or dmg) and not native:
         raise ValueError("Intel EFI media requires OSWIZ_OPTICAL_LAYOUT=python")
+    reuse = getattr(args, "reuse_tiny11", False)
+    if reuse:
+        if not native or not args.source or args.tiny11_iso or args.tiny11_report:
+            raise ValueError("Reusing Tiny11 requires only a pinned source and the native Python layout")
+    elif not args.tiny11_iso or not args.tiny11_report:
+        raise ValueError("Supply the Tiny11 DVD and its matching report")
     with ExitStack() as stack:
         base = stack.enter_context(Disc(args.base_iso))
         pin(base, args.base_sha256)
@@ -154,11 +169,14 @@ def assemble(args):
             pin(source, args.source_sha256)
             if intel_media.INTEL in source.meta["files"] and not native:
                 raise ValueError("Intel EFI media requires OSWIZ_OPTICAL_LAYOUT=python")
-        print("Checking the Tiny11 build report and DVD", flush=True)
-        verified = verify(args.tiny11_iso, args.tiny11_report)
-        for warning in verified["warnings"]:
-            print("Builder warning", warning, flush=True)
-        print("Tiny11 DVD SHA-256", verified["iso_sha256"], flush=True)
+        verified = None
+        if reuse:
+            print("Keeping the embedded Tiny11 DVD from the verified source", flush=True)
+        else:
+            print("Checking the Tiny11 build report and DVD", flush=True)
+            verified = verify(args.tiny11_iso, args.tiny11_report)
+            for warning in verified["warnings"]:
+                print("Builder warning", warning, flush=True)
         if dmg:
             intel, intel_sha = stack.enter_context(sierra.prepare(dmg, dmg_sha, out.parent))
         mac = None
@@ -171,7 +189,9 @@ def assemble(args):
         mac_len = meta["files"].get(mac_name, {}).get("bytes", 0)
         if args.require_all and not mac_len:
             raise ValueError("An Apple restore image or Intel EFI ISO is required")
-        if shutil.disk_usage(out.parent).free < base.identity.st_size + mac_len + verified["bytes"] + (64 << 20):
+        windows = meta["files"][WINDOWS[0]]
+        print("Tiny11 DVD SHA-256", windows["sha256"], flush=True)
+        if shutil.disk_usage(out.parent).free < base.identity.st_size + mac_len + windows["bytes"] + (64 << 20):
             raise ValueError("Insufficient space for the new ISO")
         tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=out.parent)))
         (tmp / "manifest.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
@@ -179,7 +199,8 @@ def assemble(args):
         if native:
             print("Writing the GRUB desktop and verified installers directly on Windows", flush=True)
             with ExitStack() as inputs:
-                dvd = inputs.enter_context(args.tiny11_iso.open("rb"))
+                dvd = inputs.enter_context(Archive(source.stream, source.section(WINDOWS[0])[0])
+                                           if reuse else args.tiny11_iso.open("rb"))
                 restore = None
                 if mac_len:
                     restore = inputs.enter_context(Archive(source.stream, source.section(mac_name)[0])
@@ -231,8 +252,12 @@ def wsl_layout(tmp, temp_image, base, meta, source, args, mac_len, verified):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    for name in ("base-iso", "tiny11-iso", "tiny11-report", "output"):
+    for name in ("base-iso", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--tiny11-iso", type=Path)
+    parser.add_argument("--tiny11-report", type=Path)
+    parser.add_argument("--reuse-tiny11", action="store_true",
+                        help="Keep the embedded Tiny11 DVD from a pinned combined source")
     parser.add_argument("--base-sha256", required=True)
     parser.add_argument("--source", type=Path)
     parser.add_argument("--source-sha256")

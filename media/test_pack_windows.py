@@ -82,6 +82,48 @@ class NativePackingTests(unittest.TestCase):
                         product.intel(digest)
             wsl.assert_not_called()
 
+    def test_refresh_keeps_both_embedded_images_without_source_dvds(self):
+        with (tempfile.TemporaryDirectory() as folder, patch("pack_windows.subprocess.run") as wsl,
+              patch.dict("os.environ", OSWIZ_OPTICAL_LAYOUT="python"), patch("pack_windows.verify") as verify):
+            root = Path(folder)
+            base, original = root / "base.iso", root / "combined.iso"
+            meta = self.desktop(base)
+            dvd, intel = b"w"*2048, fixture()
+            meta["windows"] = dict(boot="separate-guest", index=1, locale="en-US", slim=False, profile="tiny11")
+            for name, data in ((WINDOWS[0], dvd), (INTEL, intel)):
+                meta["files"][name] = dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+            meta["macos"] = dict(profile="intel-efi", **meta["files"][INTEL])
+            with Disc(base) as desktop:
+                native_layout(desktop, meta, BytesIO(dvd), BytesIO(intel), original)
+            args = Namespace(base_iso=base, base_sha256=hashlib.sha256(base.read_bytes()).hexdigest(),
+                             source=original, source_sha256=hashlib.sha256(original.read_bytes()).hexdigest(),
+                             tiny11_iso=None, tiny11_report=None, macos_image=None, macos_sha256=None,
+                             output=root / "updated.iso", reuse_tiny11=True, require_all=True)
+            for option, value in (("tiny11_iso", base), ("tiny11_report", base), ("source_sha256", "0"*64),
+                                  ("reuse_tiny11", False), ("base_sha256", "1"*64)):
+                with patch.object(args, option, value), self.assertRaises(ValueError):
+                    assemble(args)
+                self.assertFalse(args.output.exists())
+            digest = assemble(args)
+            with Disc(args.output) as cd:
+                self.assertEqual(cd.verify_image(), digest)
+                self.assertEqual(cd.meta, meta)
+                self.assertEqual(cd.read(cd.verify(WINDOWS[0]), len(dvd)), dvd)
+                self.assertEqual(cd.read(cd.verify(INTEL), len(intel)), intel)
+            self.assertEqual(hashlib.sha256(original.read_bytes()).hexdigest(), args.source_sha256)
+            with Disc(original) as cd:
+                start = cd.section(WINDOWS[0])[0].start
+            with original.open("r+b") as output:
+                output.seek(start)
+                output.write(b"!")
+            args.source_sha256 = hashlib.sha256(original.read_bytes()).hexdigest()
+            args.output = root / "damaged.iso"
+            with self.assertRaises(ValueError):
+                assemble(args)
+            self.assertFalse(args.output.exists())
+            wsl.assert_not_called()
+            verify.assert_not_called()
+
     def test_sierra_embeds_only_the_prepared_intel_disc(self):
         with (tempfile.TemporaryDirectory() as folder, patch("pack_windows.subprocess.run") as wsl,
               patch.dict("os.environ", OSWIZ_OPTICAL_LAYOUT="python"), patch("pack_windows.verify") as verify,

@@ -62,6 +62,27 @@ class BuilderTests(unittest.TestCase):
             with self.subTest(key), patch.object(args, key, value), self.assertRaises(ValueError):
                 builder.command(args)
 
+    def test_native_refresh_reuses_only_an_existing_tiny11_profile(self):
+        args = self.args
+        args.refresh, args.require_all = True, False
+        args.source, args.source_sha256 = args.windows, "1"*64
+        args.windows = args.windows_sha256 = args.macos = args.macos_sha256 = None
+        with patch.object(builder, "os", wraps=os) as platform, patch.object(builder, "Disc") as disc, \
+                patch.object(builder, "translate", side_effect=str) as translate:
+            platform.name = "nt"
+            platform.environ = {"OSWIZ_NATIVE_PACK": "1", "OSWIZ_OPTICAL_LAYOUT": "python"}
+            media = disc.return_value.__enter__.return_value
+            media.meta = {"windows": {"profile": "tiny11"}}
+            cmd = builder.command(args)
+            self.assertIn(str(builder.HERE / "pack_windows.py"), cmd)
+            self.assertIn("--reuse-tiny11", cmd)
+            self.assertIn(args.source_sha256, cmd)
+            self.assertNotIn("--tiny11-iso", cmd)
+            self.assertNotIn("--tiny11-report", cmd)
+            translate.assert_not_called()
+            media.meta = {"windows": {"index": 1}}
+            self.assertIn(str(builder.HERE / "refresh.py"), builder.command(args))
+
     def select_tiny11(self):
         args = self.args
         args.tiny11_iso = args.windows

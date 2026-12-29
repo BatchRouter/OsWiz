@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 from make import validate_tiny11
+from disc import Disc
 from macos import sierra
 
 HERE = Path(__file__).resolve().parent
@@ -68,12 +69,21 @@ def command(args):
         if not file or file.is_symlink() or not file.is_file():
             raise ValueError(f"{flag} needs a regular local file")
         digest(sha)
-    if os.name == "nt" and tiny11 and os.environ.get("OSWIZ_NATIVE_PACK") == "1":
-        # Verify and copy large companion images natively. Only the optical
-        # layout and the small Linux desktop pass through the WSL mount.
+    native = os.name == "nt" and os.environ.get("OSWIZ_NATIVE_PACK") == "1"
+    reuse = False
+    if native and refreshing and not tiny11 and os.environ.get("OSWIZ_OPTICAL_LAYOUT") == "python":
+        # Inspect only the profile for routing. The worker must verify the
+        # original disc pin and the resulting payloads before publication.
+        with Disc(args.source) as source:
+            profile = source.meta.get("windows")
+            reuse = isinstance(profile, dict) and profile.get("profile") == "tiny11"
+    if native and (tiny11 or reuse):
         cmd = [sys.executable, "-B", "-u", str(HERE / "pack_windows.py"),
-               "--output", str(out), "--tiny11-iso", str(args.tiny11_iso),
-               "--tiny11-report", str(args.tiny11_report)]
+               "--output", str(out)]
+        if reuse:
+            cmd.append("--reuse-tiny11")
+        else:
+            cmd.extend(["--tiny11-iso", str(args.tiny11_iso), "--tiny11-report", str(args.tiny11_report)])
         for file, sha, flag, hash_flag in chosen:
             cmd.extend([flag, str(file), hash_flag, digest(sha)])
         if args.require_all:

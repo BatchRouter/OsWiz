@@ -6,6 +6,25 @@ for a new build or **Resume VM** for an existing disk. The builder launches
 the QEMU host tools. [SetupWiz](setupwiz/README.md) runs inside the
 KernelWiz Linux guest alongside ShellWiz.
 
+## Update the desktop in a combined Tiny11 ISO
+
+Open **Update OsWiz ISO** in a kit that provides it, or run the builder
+with `--refresh`. Select a trusted previous build and supply the SHA-256
+of the **whole** previous image. Keep the two Tiny11 fields blank and
+choose a new output filename. Review the paths and select **Create ISO**.
+
+On Windows with `OSWIZ_NATIVE_PACK=1` and `OSWIZ_OPTICAL_LAYOUT=python`,
+the builder copies the existing Tiny11 DVD and optional Intel EFI disc or
+Apple restore image directly into the new desktop layout. It needs space
+for one new image plus 64 MiB of headroom. It checks both source pins,
+the guest profiles, the GRUB boot image and all final payload hashes before
+publishing. The original image stays in place. The update does not rerun
+Tiny11 Builder or unpack the original Sierra DMG.
+
+**Test in VM** can use the new build after registration. Existing Windows
+disks keep their original enrollment. Use the original build to launch
+its prepared app preview. A new disc digest does not inherit that disk.
+
 ## Test one or both discs without a VM disk
 
 The [Intel EFI preview](macos/INTEL.md) accepts an EFI-bootable ISO in
