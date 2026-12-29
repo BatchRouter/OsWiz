@@ -41,6 +41,65 @@ class Fixture(unittest.TestCase):
             self.assertIn(self.package, data)
             self.assertEqual(data.count(b"TRAILER!!!\0"), 1)
 
+    def test_viewer_overlay_needs_both_linux_builds_and_single_hook(self):
+        from playback import link_disc
+        elf = bytearray(64)
+        elf[:7] = b"\x7fELF\x02\x01\x01"
+        struct.pack_into("<HH", elf, 16, 3, 62)
+        lib = self.root / "lib.so"
+        app = self.root / "viewer"
+        lib.write_bytes(elf + b"wiz_header_draw")
+        app.write_bytes(elf + b"OW_VIDEO_SURFACE_FIRST")
+        view = link_disc.Viewer(app, lib)
+        entry = b"    echo OW_DIRECT_READY\n"
+        self.assertIn(b"wiz-ports video", view.session(entry))
+        with self.assertRaises(ValueError):
+            view.session(entry * 2)
+        source = b"OSWIZL2\x08" + struct.pack("<II", 4096, 8) + b"x" * 4104
+        self.assertIn(b"usr/local/bin/wiz-video\0", view.append_to(source))
+        lib.write_bytes(elf)
+        with self.assertRaises(ValueError):
+            link_disc.Viewer(app, lib)
+
+    def test_fragmented_motion_next_pause_close_and_eof(self):
+        from playback import link
+
+        class Peer:
+            def __init__(self, source):
+                self.data = io.BytesIO(source)
+                self.out = bytearray()
+
+            def recv_into(self, dst):
+                return self.data.readinto(dst[:19])
+
+            def sendall(self, data):
+                self.out.extend(data)
+
+        def segment(n, c):
+            full, extra = divmod(n, 256)
+            return (bytes([c] * 3 + [255]) * full +
+                    (bytes([c] * 3 + [extra - 1]) if extra else b""))
+
+        def frame(seq, x):
+            black = 24 * 960 + x
+            data = segment(black, 0) + segment(48, 255) + segment(960 * 540 - black - 48, 0)
+            return struct.pack("<4sIHHI", b"WZVR", seq, 960, 540, len(data)) + data
+
+        frames = frame(1, 0) + frame(2, 912)
+        end = struct.pack("<4sIHH", b"WZVE", 3, 0, 0)
+        provider, viewer = Peer(b"WVR1" + frames + end), Peer(b"NEXTPAUS")
+        with patch("builtins.print"):
+            self.assertEqual(link.exchange(provider, viewer), (2, 2, 1, False))
+        self.assertEqual(provider.out, b"PLAYNEXTPAUS")
+        self.assertEqual(viewer.out, frames + end)
+        with patch("builtins.print"):
+            self.assertEqual(link.exchange(Peer(b"WVR1" + frames), Peer(b"STOP")), (1, 1, 0, True))
+            for bad, reply in ((end, b""), (frame(2, 0), b""), (frame(1, 0), b"EXEC"),
+                               (struct.pack("<4sIHHI", b"WZVR", 1, 960, 540, 0xffffffff), b""),
+                               (frame(1, 0)[:-1] + b"\0", b""), (frames[:8], b"")):
+                with self.assertRaises((ValueError, EOFError)):
+                    link.exchange(Peer(b"WVR1" + bad), Peer(reply))
+
     def test_reject_stale_pins_invalid_sessions_and_truncated_handoffs(self):
         for digest, clip in ((self.pin, "a" * 63 + ";"), ("0" * 64, self.pin)):
             with self.assertRaises(ValueError):

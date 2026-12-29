@@ -13,7 +13,26 @@ sys.path.insert(0, str(HERE.parent))
 import direct
 
 
-class Sample:
+class Overlay:
+    def append_to(self, guest):
+        # Linux accepts concatenated archives. Keep the compressed application
+        # bytes intact so the guest can verify the exact build before unpacking.
+        n, r = struct.unpack_from("<II", guest, 8)
+        if guest[:8] != b"OSWIZL2\x08" or n + r + 16 != len(guest):
+            raise ValueError("Expected a KernelWiz handoff payload")
+        stream = io.BytesIO()
+        layer = direct.Archive(stream)
+        self.files(layer)
+        layer.add("TRAILER!!!", mode=0)
+        pad = -r % 4
+        size = pad + stream.tell()
+        if len(guest) + size > 320 << 20:
+            raise ValueError("Playback would exceed the KernelWiz handoff limit")
+        return b"".join((guest[:12], struct.pack("<I", r + size), memoryview(guest)[16:],
+                         bytes(pad), stream.getbuffer()))
+
+
+class Sample(Overlay):
     def __init__(self, path, digest, clip, *, direct_video=False):
         if not all(re.fullmatch(r"[a-f0-9]{64}", s) for s in (digest, clip)):
             raise ValueError("Both input checksums are required")
@@ -41,23 +60,9 @@ class Sample:
                       + launch + b"    xcompmgr -n &\n    compositor=$!\n")
         return script.replace(marker, marker + launch)
 
-    def append_to(self, guest):
-        # Linux accepts concatenated archives. Keep the compressed application
-        # bytes intact so the guest can verify the exact build before unpacking.
-        n, r = struct.unpack_from("<II", guest, 8)
-        if guest[:8] != b"OSWIZL2\x08" or n + r + 16 != len(guest):
-            raise ValueError("Expected a KernelWiz handoff payload")
-        stream = io.BytesIO()
-        layer = direct.Archive(stream)
+    def files(self, layer):
         layer.add("player.sh", (HERE / "guest.sh").read_bytes().replace(b"\r\n", b"\n"))
         layer.add("player.tar.gz", self.package)
-        layer.add("TRAILER!!!", mode=0)
-        pad = -r % 4
-        size = pad + stream.tell()
-        if len(guest) + size > 320 << 20:
-            raise ValueError("Playback would exceed the KernelWiz handoff limit")
-        return b"".join((guest[:12], struct.pack("<I", r + size), memoryview(guest)[16:],
-                         bytes(pad), stream.getbuffer()))
 
 
 def main():

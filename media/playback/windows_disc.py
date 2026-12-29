@@ -40,7 +40,7 @@ exit /b 1
 """
 
 
-def build(archive, video, sha, target, *, fullscreen=False, mode=None, gdi=False):
+def build(archive, video, sha, target, *, fullscreen=False, mode=None, gdi=False, provider=None):
     if target.suffix.lower() != ".iso" or not re.fullmatch("[a-f0-9]{64}", sha):
         raise ValueError("Expected a new ISO path and SHA-256")
     raw = archive.read_bytes()
@@ -67,9 +67,17 @@ def build(archive, video, sha, target, *, fullscreen=False, mode=None, gdi=False
             raise ValueError("Expected the local 1080p helper in fullscreen mode")
         files["mode.exe"] = helper
     files["run.cmd"] = script.replace("\n", "\r\n").encode("ascii")
+    if provider is not None:
+        if fullscreen or gdi or mode is not None:
+            raise ValueError("The live video provider controls its own output")
+        exe = provider.read_bytes()
+        if not 1024 <= len(exe) <= 4 << 20 or not exe.startswith(b"MZ") or b"OW_VIDEO_" not in exe:
+            raise ValueError("Expected the dedicated sample provider")
+        del files["run.cmd"]
+        files["OWVIDEO.EXE"] = exe
     files["lua/intf/owprobe.lua"] = Path(__file__).with_name("owprobe.lua").read_bytes()
     cd = pycdlib.PyCdlib()
-    cd.new(interchange_level=3, joliet=3, vol_ident="OWVLC")
+    cd.new(interchange_level=3, joliet=3, vol_ident="OWVIDEO" if provider else "OWVLC")
     try:
         # Windows reads the original VLC filenames from Joliet. Give every
         # primary ISO entry a unique short name independently of those names.
@@ -100,7 +108,9 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--fullscreen", action="store_true")
     parser.add_argument("--gdi", action="store_true", help="Request VLC's Windows GDI output")
+    parser.add_argument("--provider", type=Path, help="Local live player build for the separate video lab")
     parser.add_argument("--mode", type=Path, help="Local build of mode.c for the disposable lab only")
     args = parser.parse_args()
     print("OSWIZ_WINDOWS_VLC_DISC", build(args.archive, args.video, args.sha256, args.output,
-                                         fullscreen=args.fullscreen, mode=args.mode, gdi=args.gdi))
+                                         fullscreen=args.fullscreen, mode=args.mode, gdi=args.gdi,
+                                         provider=args.provider))

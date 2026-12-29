@@ -176,6 +176,21 @@ jobs:
           persist-credentials: false
       - name: Check both VMWiz display modes with synthetic pipes
         run: cargo test --locked --manifest-path native/vmwiz/Cargo.toml
+      - name: Build the isolated Windows video helpers and test the encoder
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%i"
+          call "%VSPATH%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          pushd "%RUNNER_TEMP%" || exit /b 1
+          set "SRC=%GITHUB_WORKSPACE%\media\playback"
+          cl /nologo /std:c11 /O2 /W3 /WX "%SRC%\start.c" /Fevideo-start.exe || exit /b 1
+          cl /nologo /std:c11 /O2 /W3 /WX /c "%SRC%\frames.c" /Foframes.obj || exit /b 1
+          rustfmt --edition 2024 --check "%SRC%\video.rs" || exit /b 1
+          clippy-driver --edition 2024 -D warnings --emit metadata "%SRC%\video.rs" || exit /b 1
+          rustc --edition 2024 -D warnings -O "%SRC%\video.rs" -C link-arg=frames.obj -l dwmapi -l gdi32 -l user32 -o video.exe || exit /b 1
+          rustc --edition 2024 -D warnings --test "%SRC%\video.rs" -C link-arg=frames.obj -l dwmapi -l gdi32 -l user32 -o video-test.exe || exit /b 1
+          video-test.exe || exit /b 1
+          popd
       - name: Test the standard and lab window providers on isolated Win32 desktops
         shell: pwsh
         run: |

@@ -149,11 +149,12 @@ fn main() -> io::Result<()> {
         ("windows", None) => 2,
         ("surfaces", None) => 3,
         ("macos", None) => 4,
+        ("video", None) => 5,
         _ => {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
                 "expected one desktop channel",
-            ))
+            ));
         }
     };
     let result = run(&name, id);

@@ -20,8 +20,9 @@ import vm_library
 import whpx
 
 
-def command(qemu, state, tools, disc, folder):
-    cmd = installed_apps.windows_command(qemu, state, tools, display="sdl", temporary_folder=folder)
+def command(qemu, state, tools, disc, folder, *, live=False):
+    cmd = installed_apps.windows_command(qemu, state, tools, display="none" if live else "sdl",
+                                         temporary_folder=folder)
     cmd[cmd.index("VGA")] = "VGA,xres=1920,yres=1080,vgamem_mb=32"
     cmd[cmd.index("-serial") + 1] = "file:bench.log"
     cmd[cmd.index("-name") + 1] = "Tiny11 - separate VLC comparison"
@@ -37,27 +38,33 @@ def measurements(path):
     with path.open("rb") as stream:
         raw = stream.read(16384).decode("ascii", "ignore")
     return [s for s in raw.splitlines() if re.fullmatch(
-        r"(?:OW_VLC_[A-Z_]+(?: [a-z0-9]+)?|READY|(?:FIRST|DONE|FAIL reason=[a-z_]+) "
+        r"(?:OW_VLC_[A-Z_]+(?: [a-z0-9]+)?|OW_VIDEO_[A-Z_]+(?: [0-9]+)?|READY|(?:FIRST|DONE|FAIL reason=[a-z_]+) "
         r"decoded=\d+ displayed=\d+ lost=\d+(?: elapsed_ms=\d+)?)", s)]
 
 
-def run(args):
+def run(args, *, relay=None):
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64.exe"))
     if not qemu or os.name != "nt":
         raise RuntimeError("Requires Windows with WHPX and SDL")
     build = vm_library.read(args.library, args.build)
     pin = vm_library.kit_pin("TOOLS")
     ready = args.library / f"Ready-Preview-{build.iso}-{pin}"
+    if relay is not None:
+        ready = args.prepared
+        if args.video_tools_sha256 == pin or args.library in ready.parents:
+            raise ValueError("Use a separate video preview and its own tools")
+        pin = args.video_tools_sha256
     flash = whpx.uefi.firmware(args.kit / "firmware", reader="preview")
     split = whpx.uefi.READER_FIRMWARE[0][1]
-    with locked_file(args.kit / "Advanced/OsWiz-Tools.iso") as path, locked_file(args.disc) as cd, \
+    tools_path = args.kit / "Advanced/OsWiz-Tools.iso" if relay is None else args.video_tools
+    with locked_file(tools_path) as path, locked_file(args.disc) as cd, \
             tempfile.TemporaryDirectory(prefix="ov-") as tmp:
         if shutil.disk_usage(tmp).free < 6 << 30:
             raise RuntimeError("Use a temporary volume with at least 6 GiB free")
         tools = installed_apps.tools_image(path, pin)
         with cd.open("rb") as source:
             source.seek(16 * 2048 + 40)
-            if source.read(32).rstrip() != b"OWVLC":
+            if source.read(32).rstrip() != (b"OWVLC" if relay is None else b"OWVIDEO"):
                 raise ValueError("Expected a VLC comparison disc")
             source.seek(0)
             if hashlib.file_digest(source, "sha256").hexdigest() != args.sha256:
@@ -72,10 +79,10 @@ def run(args):
                                  iso_sha256=build.iso, dvd_sha256=build.dvd,
                                  variables=bytes(flash[:split]), code_sha256=hashlib.sha256(flash[split:]).hexdigest(),
                                  preview_tools_sha256=pin) as state:
-            cmd = command(qemu, state, tools, cd, folder)
+            cmd = command(qemu, state, tools, cd, folder, live=relay is not None)
             print("Separate offline Tiny11 lab. Temporary Administrator session. Changes are discarded.")
             with whpx.process(cmd, folder, log, "VLC comparison", interactive=True) as (session, _), \
-                    setup_host.cable(folder / "provider.sock"):
+                    setup_host.cable(folder / "provider.sock") as peer:
                 devices = [d["inserted"] for d in session.request("query-block") if d.get("inserted")]
                 sizes = sorted(d["image"]["virtual-size"] for d in devices if d["ro"])
                 expected = sorted([len(flash) - split, tools.stat().st_size, cd.stat().st_size])
@@ -84,6 +91,8 @@ def run(args):
                                    and d["image"]["virtual-size"] == setup_state.DISK_BYTES for d in devices)):
                     raise ValueError("Missing temporary Windows overlay or read-only media")
                 session.request("cont")
+                if relay is not None:
+                    return relay(session, peer, log)
                 print(r"Inside Tiny11, press Win+R and run E:\run.cmd once. Leave Sysprep alone.", flush=True)
                 count = 0
                 done = None

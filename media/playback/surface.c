@@ -68,6 +68,11 @@ static void open_window(struct viewer *v) {
 #endif
     XSizeHints hints = {.flags = PMinSize, .min_width = 360,
                         .min_height = WIZ_HEADER_HEIGHT + 1};
+#ifndef OW_VIDEO_MAC
+    hints.flags |= PPosition;
+    hints.x = sx > 0 ? sx : 0;
+    hints.y = sy > 0 ? sy : 0;
+#endif
     XStoreName(d, w, title);
     XSetClassHint(d, w, &cls);
     XSetWMNormalHints(d, w, &hints);
