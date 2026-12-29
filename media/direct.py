@@ -31,24 +31,32 @@ KVM_MODULES = {
     "kvm-amd.ko": "72995c86db5402ead444dee480f2d6c0cf5ac6bda9ecd15dbcb8c0d48662496e",
     "kvm-intel.ko": "751bea34349cf1ff16287e92e0263ec252a2cdcecc598b5c7f691670c464f8cb",
 }
+ATA_MODULES = {
+    "libahci.ko": "5332aa6f10773f04fc57670973f931e4f46df17b161fa72ffdb57514a06e3ab2",
+    "ahci.ko": "2167ba7a34f4f933b4e482ea147cc60dc6789d6377c6b310583d58bb02be912d",
+}
 
 
 def kvm_overlay(archive, folder, kernel):
+    module_overlay(archive, folder, kernel, "kvm", KVM_MODULES, "five KVM")
+
+
+def module_overlay(archive, folder, kernel, target, modules, label):
     if hashlib.sha256(kernel).hexdigest() != KVM_KERNEL:
-        raise ValueError("GuestWiz KVM requires the pinned Linux 6.8.0-163 kernel")
-    if not stat.S_ISDIR(folder.lstat().st_mode) or set(p.name for p in folder.iterdir()) != KVM_MODULES.keys():
-        raise ValueError("Expected the five KVM module files only")
-    archive.directory("opt/guestwiz/kvm")
-    for name, digest in KVM_MODULES.items():
+        raise ValueError("GuestWiz requires the pinned Linux 6.8.0-163 kernel")
+    if not stat.S_ISDIR(folder.lstat().st_mode) or set(p.name for p in folder.iterdir()) != modules.keys():
+        raise ValueError(f"Expected the {label} module files only")
+    archive.directory("opt/guestwiz/" + target)
+    for name, digest in modules.items():
         path = folder / name
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or not 1 <= info.st_size <= 4 << 20:
-            raise ValueError("Expected a bounded, regular KVM module")
+            raise ValueError("Expected a bounded, regular Linux module")
         with path.open("rb") as stream:
             data = stream.read((4 << 20) + 1)
         if hashlib.sha256(data).hexdigest() != digest:
-            raise ValueError("Unexpected KVM module digest for " + name)
-        archive.add("opt/guestwiz/kvm/" + name, data)
+            raise ValueError("Unexpected Linux module digest for " + name)
+        archive.add(f"opt/guestwiz/{target}/{name}", data)
 
 
 def static_relay(data):
@@ -81,7 +89,7 @@ def application_files(folder):
         yield "usr/local/" + path, data, stat.S_IFREG | mode
 
 
-def linux_overlay(archive, folder):
+def linux_overlay(archive, folder, *, boot_disc=False):
     """Include just the local supervisor, pinned firmware and private QEMU dependencies."""
     import uefi
     for sub in ("opt", "opt/guestwiz", "opt/guestwiz/lib", "opt/guestwiz/share"):
@@ -92,6 +100,8 @@ def linux_overlay(archive, folder):
     data = binary.read_bytes()
     if not static_relay(data) or b"OW_LINUX_MANAGER_READY" not in data:
         raise ValueError("Expected the static GuestWiz Linux supervisor")
+    if boot_disc and b"OW_LINUX_DVD_READY" not in data:
+        raise ValueError("Rebuild GuestWiz with boot DVD support before adding AHCI")
     archive.add("usr/local/bin/guestwiz", data, mode=stat.S_IFREG | 0o755)
     flash = uefi.firmware(folder / "firmware", reader="preview")
     split = uefi.READER_FIRMWARE[0][1]
@@ -124,7 +134,9 @@ def linux_overlay(archive, folder):
         raise ValueError("Incomplete QEMU runtime")
 
 
-def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linux_kvm=None):
+def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linux_kvm=None, linux_ata=None):
+    if linux_ata is not None and linux_guests is None:
+        raise ValueError("Optical discovery requires --linux-guests")
     if linux_kvm is not None and linux_guests is None:
         raise ValueError("KVM requires --linux-guests")
     if len(source) < 16 or len(source) > 320 << 20 or source[:8] != b"OSWIZL2\x04":
@@ -146,9 +158,11 @@ def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linu
         for path, data, mode in application_files(app_overlay):
             overlay.add(path, data, mode=mode)
     if linux_guests is not None:
-        linux_overlay(overlay, linux_guests)
+        linux_overlay(overlay, linux_guests, boot_disc=linux_ata is not None)
         if linux_kvm is not None:
             kvm_overlay(overlay, linux_kvm, source[16:16+n])
+        if linux_ata is not None:
+            module_overlay(overlay, linux_ata, source[16:16+n], "ata", ATA_MODULES, "two AHCI")
     overlay.add("TRAILER!!!", mode=0)
     extra = target.getvalue()
     if app_overlay is not None or linux_guests is not None:
@@ -159,7 +173,8 @@ def payload(source, ports, session, *, app_overlay=None, linux_guests=None, linu
     return source[:7] + struct.pack("<BII", 8, n, r + len(extra)) + source[16:] + extra
 
 
-def assemble(base, digest, kernel, ports, target, *, app_overlay=None, linux_guests=None, linux_kvm=None):
+def assemble(base, digest, kernel, ports, target, *, app_overlay=None, linux_guests=None, linux_kvm=None,
+             linux_ata=None):
     import pycdlib
     from pycdlib.pycdlibexception import PyCdlibException
     if not kernel.startswith(struct.pack("<II", 0x1badb002, 0x10003)) or b"KW_HANDOFF_LINUX" not in kernel:
@@ -169,12 +184,15 @@ def assemble(base, digest, kernel, ports, target, *, app_overlay=None, linux_gue
     with Disc(base) as original:
         meta = original.meta
         if meta["profile"] != "ShellWiz" or original.verify_image() != digest or set(meta["files"]) != {KERNEL, GUEST, CONFIG} or any(
-                meta.get(k) is not None for k in ("windows", "macos", "desktop_mode")):
+                meta.get(k) is not None for k in ("windows", "macos", "desktop_mode", "guest_media")):
             raise ValueError("Use a pinned standalone ShellWiz ISO without guest media")
         script = (ROOT / "media/desktop/session").read_bytes().replace(b"\r\n", b"\n")
         guest = payload(original.read(original.section(GUEST)[0], 320 << 20), ports, script,
-                        app_overlay=app_overlay, linux_guests=linux_guests, linux_kvm=linux_kvm)
+                        app_overlay=app_overlay, linux_guests=linux_guests, linux_kvm=linux_kvm,
+                        linux_ata=linux_ata)
         meta["desktop_mode"] = MODE
+        if linux_ata is not None:
+            meta["guest_media"] = "ahci-v1"
         files = {KERNEL: kernel, GUEST: guest}
         for name, data in files.items():
             meta["files"][name] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
@@ -226,7 +244,9 @@ if __name__ == "__main__":
                         help="Include the private GuestWiz supervisor and local QEMU runtime")
     parser.add_argument("--linux-kvm", type=Path, metavar="MODULE_DIR",
                         help="Include pinned modules to accelerate the Linux-managed Windows guest")
+    parser.add_argument("--linux-ata", type=Path, metavar="MODULE_DIR",
+                        help="Read the two diskless installers from the Linux boot DVD")
     args = parser.parse_args()
     print(assemble(args.base, args.sha256.lower(), args.kernelwiz.read_bytes(), args.ports.read_bytes(),
                    args.output, app_overlay=args.app_overlay, linux_guests=args.linux_guests,
-                   linux_kvm=args.linux_kvm))
+                   linux_kvm=args.linux_kvm, linux_ata=args.linux_ata))

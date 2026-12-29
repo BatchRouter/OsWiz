@@ -19,8 +19,10 @@ their displays to SetupWiz, and owns both child lifetimes. Choose
 The Windows launcher validates the combined image and its payloads,
 including the nested recovery volume. It starts one WHPX q35 machine
 with six vCPUs and 7680 MiB of RAM. Only the display port and serial
-log connect to the host. The three virtio block devices are read-only
-views into the same combined image.
+log connect to the host for the preview. The current launcher automatically
+uses the [boot DVD](#read-the-installers-from-the-boot-dvd) for combined
+images built with optical discovery. Older images and tests using a
+separate desktop CD still use these three read-only virtio views.
 
 | Device | Serial | Content | Guest user |
 | --- | --- | --- | --- |
@@ -45,6 +47,42 @@ separate accelerated Windows VM managed on the host. This diskless test
 cannot install an OS, run guest applications or provide GPU passthrough.
 The Intel test uses the [Sierra recovery profile](../macos/RECOVERY.md).
 Private media, QEMU runtime files and captured screens stay outside Git.
+
+### Read the installers from the boot DVD
+
+This experimental profile uses a single read-only SATA DVD in the outer
+VM. It still needs the handoff launcher and VMWiz display port. Attaching
+the image to a generic VM with only a VGA console does not show ShellWiz.
+The desktop opens at 1920 × 1080. The previews fit inside SetupWiz.
+
+1. Follow [Build a private desktop](#build-a-private-desktop) below. Use
+   the same pinned Ubuntu package as the optional KVM instructions.
+   Run `bash media/guestwiz/stage-kvm.sh "$UBUNTU_MODULES_DEB" "$BUILD/ata" ata`.
+2. Supply `--linux-ata "$BUILD/ata"` with `--linux-guests "$BUILD"` to
+   `media/direct.py`. The two AHCI drivers are independent of KVM. Supply
+   the separate KVM directory as well to enable accelerated Windows.
+3. Use the resulting desktop and its pin with the native [media builder](../VM-LIBRARY.md).
+   Include Tiny11 and the supported Intel Sierra recovery image. Verify
+   the **whole** image against its trusted SHA-256 before use. The installer
+   digests stored on that same image cannot authenticate the disc.
+4. Choose **Boot both in Linux**. The launcher recognizes `guest_media`
+   set to `ahci-v1` on the combined disc. It supplies one CD and no virtio
+   block drives. A separate boot image always uses the older layout.
+
+After SetupWiz requests a preview, GuestWiz opens only the private,
+read-only `/dev/sr0`. It reads the native builder's single-sector ISO 9660
+directories and supports contiguous level 3 files. It checks lengths,
+bounds and overlap, hashes both installers, and checks the partitioned
+Sierra volume in the same pass. No filesystem is mounted. SetupWiz reports
+verification progress. The virtual DVD must remain connected throughout.
+
+Expect `OW_LINUX_DVD_READY`, `OW_LINUX_DVD_FOUND` and
+`OW_LINUX_DVD_VERIFIED` before either guest runs. The last marker requires
+three size-limited, read-only loop devices. Windows gets loop0. Sierra
+gets loop1 and loop2. The parent holds the handles and the kernel detaches
+each mapping on last close. Check both screens and the shutdown records
+as in [the optical test](#run-the-optical-test). A failed check ends the
+test without retrying a different media source.
 
 ## Run an existing Windows preview in Linux
 

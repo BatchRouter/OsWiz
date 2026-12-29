@@ -42,6 +42,13 @@ Windows can use [optional KVM acceleration](guestwiz/README.md#accelerate-window
 Sierra uses software CPU emulation. For individual application windows
 choose one of the prepared Windows previews below.
 
+An unreleased handoff image built with [DVD discovery](guestwiz/README.md#read-the-installers-from-the-boot-dvd)
+uses just the combined ISO for **Boot both in Linux**. The launcher prints
+**OsWiz will read both installers from the boot DVD**. SetupWiz then shows
+the percentage verified before the first video frames arrive. Allow time
+for one complete read of both installers. This still requires the OsWiz
+display connection. Older images use host-provided read-only drives.
+
 ## Preview Windows apps
 
 New handoff images and the updated VMWiz viewer open ShellWiz at

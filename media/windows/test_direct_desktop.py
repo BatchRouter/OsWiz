@@ -110,6 +110,26 @@ class HandoffTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             direct.command("qemu", self.cd, local_apps=local)
 
+    def test_guest_discovery_uses_the_boot_dvd_alone(self):
+        def boot(**options):
+            return direct.command("qemu", self.cd, boot_disc=True, **options)
+        with self.assertRaisesRegex(ValueError, "compatible combined disc"):
+            boot(installer=True)
+        self.cd.meta["guest_media"] = "ahci-v1"
+        cmd, ports = boot(installer=True)
+        self.assertEqual(ports, ["display"])
+        self.assertEqual(cmd.count("-drive"), 1)
+        self.assertIn("media=cdrom,format=raw,if=ide,index=2,readonly=on,file=", cmd[cmd.index("-drive")+1])
+        self.assertIn("with,,comma.iso", cmd[cmd.index("-drive")+1])
+        self.assertNotIn("-blockdev", cmd)
+        self.assertFalse(any("virtio-blk" in option for option in cmd))
+        self.assertEqual(cmd[cmd.index("-m")+1], "7680")
+        self.assertEqual(cmd[cmd.index("-nic")+1], "none")
+        for flags in ({}, {"installer": True, "mac_apps": True}, {"installer": True, "local_pair": ()},
+                      {"installer": True, "local_apps": ()}, {"installer": True, "local_sierra": ()}):
+            with self.assertRaises(ValueError):
+                boot(**flags)
+
     def test_linux_owns_both_guests_with_only_display_connected(self):
         def part(start, length):
             return SimpleNamespace(start=start*2048, length=length*2048)

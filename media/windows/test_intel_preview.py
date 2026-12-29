@@ -33,6 +33,25 @@ class IntelTests(unittest.TestCase):
             self.path.write_bytes(self.payload)
         self.guest.request.side_effect = dump
 
+    def test_boot_disc_only_when_the_desktop_and_both_installers_are_on_it(self):
+        args = SimpleNamespace(desktop_iso=None, desktop_sha256="b"*64)
+        for support, separate in [(True, False), (False, False), (True, True)]:
+            cd = Mock(meta=dict(desktop_mode="kernelwiz-handoff-v1", files={
+                "boot/kernel.bin": 1, "boot/grub/grub.cfg": 2}))
+            if support:
+                cd.meta["guest_media"] = "ahci-v1"
+            args.desktop_iso = self.path if separate else None
+            other = Mock(meta=cd.meta)
+            with patch.object(lab.whpx, "Disc", return_value=nullcontext(other)), \
+                    patch.object(lab.whpx, "verified_desktop"), patch.object(lab, "layout"), \
+                    patch.object(lab.setup_host, "wait_shell"), \
+                    patch("direct_desktop.process", return_value=nullcontext((self.desktop, None))) as start:
+                lab.linux_preview(args, "qemu", cd, self.root, "dvd", "mac", "recovery")
+            options = start.call_args.kwargs
+            self.assertEqual(options["boot_disc"], support and not separate)
+            self.assertEqual(options["local_pair"], None if options["boot_disc"] else
+                             (cd, "dvd", "mac", "recovery"))
+
     def test_recovery_requires_matching_verified_desktop_and_nested_volume(self):
         opts = SimpleNamespace(iso=self.path, iso_sha256="b"*64, intel_sha256="e"*64)
         base = SimpleNamespace(meta=dict(desktop_mode="kernelwiz-handoff-v1", files={"boot/guest.bin": 1}))

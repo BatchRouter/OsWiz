@@ -54,7 +54,15 @@ impl Kind {
         ready && matches!(self, Self::Apps | Self::Windows)
     }
 
-    fn args(self, ready: bool) -> Vec<String> {
+    fn devices(self, boot_disc: bool) -> &'static [(&'static str, &'static str)] {
+        match (boot_disc, self) {
+            (true, Self::Windows) => &[("loop0", "ow-tiny11")],
+            (true, Self::Sierra) => &[("loop1", "ow-sierra"), ("loop2", "ow-base")],
+            _ => self.discs(),
+        }
+    }
+
+    fn args(self, ready: bool, boot_disc: bool) -> Vec<String> {
         let kvm = self.use_kvm(ready);
         let cpu = match self {
             Self::Sierra | Self::SierraConsole => "Penryn",
@@ -137,7 +145,7 @@ impl Kind {
             );
             return args;
         }
-        for (i, (dev, _)) in self.discs().iter().enumerate() {
+        for (i, (dev, _)) in self.devices(boot_disc).iter().enumerate() {
             let raw = json!({"driver":"raw","node-name":dev,"read-only":true,
                 "file":{"driver":"host_device","filename":format!("/dev/{dev}"),"read-only":true}});
             args.extend([
@@ -206,6 +214,13 @@ impl Machine {
     }
 
     pub fn start(kind: Kind) -> io::Result<Self> {
+        Self::start_with_media(kind, None)
+    }
+
+    pub fn start_with_media(kind: Kind, views: Option<&super::optical::Views>) -> io::Result<Self> {
+        if views.is_some() && !matches!(kind, Kind::Windows | Kind::Sierra) {
+            return invalid("boot DVD is only for diskless previews");
+        }
         let uid = kind.uid();
         let kvm = kind.use_kvm(Path::new("/run/guestwiz-kvm.ready").is_file());
         if kvm {
@@ -234,7 +249,7 @@ impl Machine {
         for file in [dir, vars.as_path()] {
             chown(file, Some(uid), Some(uid))?;
         }
-        for (name, _) in kind.discs() {
+        for (name, _) in kind.devices(views.is_some()) {
             if kind == Kind::Apps && *name == "vdc" {
                 continue;
             }
@@ -246,7 +261,7 @@ impl Machine {
         control.set_read_timeout(Some(Duration::from_secs(8)))?;
         control.set_write_timeout(Some(Duration::from_secs(2)))?;
         let child = Command::new("/opt/guestwiz/loader")
-            .args(kind.args(kvm))
+            .args(kind.args(kvm, views.is_some()))
             .current_dir(dir)
             .env_clear()
             .env("QEMU_MODULE_DIR", "/opt/guestwiz/lib")
@@ -388,8 +403,8 @@ mod tests {
     #[test]
     fn kvm_is_for_windows_only_and_preserves_device_isolation() {
         for kind in [Kind::Windows, Kind::Apps, Kind::Sierra, Kind::SierraConsole] {
-            let soft = kind.args(false);
-            let mut accelerated = kind.args(true);
+            let soft = kind.args(false, false);
+            let mut accelerated = kind.args(true, false);
             if matches!(kind, Kind::Sierra | Kind::SierraConsole) {
                 assert_eq!(accelerated, soft);
                 assert!(soft.windows(2).any(|p| p == ["-cpu", "Penryn"]));
@@ -456,7 +471,7 @@ mod tests {
         assert!(!approved("1", "ow-win-vars", "ow-win-vars", "4096"));
         assert!(approved("1", "ow-win-vars", "ow-win-vars", "1056"));
         assert!(!approved("1", "ow-win-tools", "ow-win-tools", "134217728"));
-        let args = Kind::Apps.args(false);
+        let args = Kind::Apps.args(false, false);
         let drives: Vec<_> = args
             .windows(2)
             .filter(|p| p[0] == "-drive")
@@ -481,9 +496,32 @@ mod tests {
     }
 
     #[test]
+    fn projected_views_exclude_the_dvd_and_the_other_guest() {
+        for (kind, expected) in [
+            (Kind::Windows, vec!["/dev/loop0"]),
+            (Kind::Sierra, vec!["/dev/loop1", "/dev/loop2"]),
+        ] {
+            let args = kind.args(true, true);
+            let mut names = Vec::new();
+            for pair in args.windows(2).filter(|p| p[0] == "-blockdev") {
+                let disk: Value = serde_json::from_str(&pair[1]).unwrap();
+                assert_eq!(disk["read-only"], true);
+                assert_eq!(disk["file"]["read-only"], true);
+                names.push(disk["file"]["filename"].as_str().unwrap().to_owned());
+            }
+            assert_eq!(names, expected);
+            assert!(
+                !args
+                    .iter()
+                    .any(|a| a.contains("/dev/sr") || a.contains("/dev/vd"))
+            );
+        }
+    }
+
+    #[test]
     fn guests_receive_only_their_own_optical_drives() {
         for kind in [Kind::Windows, Kind::Sierra, Kind::SierraConsole] {
-            let args = kind.args(false);
+            let args = kind.args(false, false);
             let option = |s: &str| args[args.iter().position(|v| v == s).unwrap() + 1].as_str();
             assert_eq!(option("-nic"), "none");
             assert_eq!(option("-display"), "none");

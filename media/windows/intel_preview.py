@@ -307,8 +307,12 @@ def linux_preview(args, qemu, cd, folder, windows, intel, recovery):
                 raise ValueError("The boot CD must use the same KernelWiz and GRUB configuration")
         print("GuestWiz runs both read-only previews inside Linux. Sierra uses software emulation.",
               flush=True)
+        discover = boot is cd and boot.meta.get("guest_media") == "ahci-v1"
+        if discover:
+            print("OsWiz will read both installers from the boot DVD.", flush=True)
         with direct_desktop.process(qemu, boot, folder, folder / "desktop.log", installer=True,
-                                    local_pair=(cd, windows, intel, recovery)) as (desktop, _):
+                                    boot_disc=discover,
+                                    local_pair=None if discover else (cd, windows, intel, recovery)) as (desktop, _):
             setup_host.wait_shell(desktop)
             cd.unchanged()
             boot.unchanged()

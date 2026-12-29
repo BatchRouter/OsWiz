@@ -73,6 +73,29 @@ class HandoffTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "module digest"):
                     overlay()
 
+    def test_ata_modules_are_optional_and_pinned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "requires --linux-guests"):
+                direct.payload(self.source, self.binary, self.session, linux_ata=folder)
+            pins = {k: hashlib.sha256(k.encode()).hexdigest() for k in direct.ATA_MODULES}
+            def overlay():
+                out = io.BytesIO()
+                direct.module_overlay(direct.Archive(out), folder, self.image, "ata", pins, "two AHCI")
+                return out.getvalue()
+            with self.assertRaisesRegex(ValueError, "kernel"):
+                overlay()
+            with patch.object(direct, "KVM_KERNEL", hashlib.sha256(self.image).hexdigest()):
+                for name in pins:
+                    with self.assertRaisesRegex(ValueError, "two AHCI"):
+                        overlay()
+                    (folder / name).write_bytes(name.encode())
+                for name in pins:
+                    self.assertIn(b"opt/guestwiz/ata/" + name.encode() + b"\0", overlay())
+                (folder / "ahci.ko").write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "module digest"):
+                    overlay()
+
     def test_guest_overlay_is_bounded_and_excludes_unexpected_files(self):
         with tempfile.TemporaryDirectory() as tmp, patch("uefi.firmware", return_value=b"fixture"):
             folder = Path(tmp)
@@ -87,6 +110,8 @@ class HandoffTest(unittest.TestCase):
                 output = direct.payload(self.source, self.binary, self.session, linux_guests=folder)
                 return gzip.decompress(output[len(self.source)+(-len(self.archive) % 4):])
             self.assertIn(b"opt/guestwiz/qemu\0", overlay())
+            with self.assertRaisesRegex(ValueError, "boot DVD support"):
+                direct.payload(self.source, self.binary, self.session, linux_guests=folder, linux_ata=folder)
             extra = runtime / "lib" / "unknown.txt"
             extra.write_bytes(b"fixture")
             with self.assertRaisesRegex(ValueError, "Unexpected"):

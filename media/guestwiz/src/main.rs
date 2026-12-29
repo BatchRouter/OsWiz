@@ -2,6 +2,7 @@
 mod apps;
 mod frame;
 mod machine;
+mod optical;
 
 use machine::{Kind, Machine};
 use serde_json::json;
@@ -70,13 +71,38 @@ impl Channel {
     }
 }
 
-fn preview(panel: &mut UnixStream) -> io::Result<()> {
+fn preview(panel: &mut UnixStream, boot_disc: bool) -> io::Result<()> {
     stage(panel, 1, "OsWiz Linux is checking the read-only drives")?;
-    machine::check_discs(&[Kind::Windows, Kind::Sierra])?;
+    let views = if boot_disc {
+        panel.set_nonblocking(true)?;
+        let result = optical::Views::open(|percent| {
+            match panel.read(&mut [0]) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e),
+                _ => return Err(io::Error::from(io::ErrorKind::Interrupted)),
+            }
+            if percent % 5 == 0 {
+                stage(
+                    panel,
+                    1,
+                    &format!("Verifying both installers on the OsWiz DVD  {percent}%"),
+                )?;
+            }
+            Ok(())
+        });
+        panel.set_nonblocking(false)?;
+        match result {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok(()),
+            other => Some(other?),
+        }
+    } else {
+        machine::check_discs(&[Kind::Windows, Kind::Sierra])?;
+        None
+    };
     stage(panel, 2, "Starting Sierra recovery inside OsWiz")?;
-    let mut mac = Machine::start(Kind::Sierra)?;
+    let mut mac = Machine::start_with_media(Kind::Sierra, views.as_ref())?;
     stage(panel, 3, "Starting Tiny11 inside OsWiz")?;
-    let mut windows = Machine::start(Kind::Windows)?;
+    let mut windows = Machine::start_with_media(Kind::Windows, views.as_ref())?;
     let start = Instant::now();
     let mut capture_at = start;
     let mut key_at = start + Duration::from_secs(1);
@@ -161,11 +187,15 @@ fn main() -> io::Result<()> {
     {
         return invalid("requires the OsWiz handoff desktop");
     }
-    if std::env::args().nth(1).as_deref() == Some("sierra-console") {
-        return recovery_console();
-    }
+    let boot_disc = match std::env::args().nth(1).as_deref() {
+        Some("sierra-console") => return recovery_console(),
+        Some("boot-disc") => true,
+        None => false,
+        _ => return invalid("unexpected GuestWiz profile"),
+    };
     let socket = "/run/wiz/windows.sock";
-    let apps = fs::read_to_string("/sys/block/vda/serial")?.trim_end() == "ow-win-preview";
+    let apps =
+        !boot_disc && fs::read_to_string("/sys/block/vda/serial")?.trim_end() == "ow-win-preview";
     let surfaces = if apps {
         machine::check_discs(&[Kind::Apps])?;
         Some(UnixListener::bind("/run/wiz/surfaces.sock")?)
@@ -173,6 +203,9 @@ fn main() -> io::Result<()> {
         None
     };
     let listener = UnixListener::bind(socket)?;
+    if boot_disc {
+        println!("OW_LINUX_DVD_READY");
+    }
     println!("OW_LINUX_MANAGER_READY");
     let (mut panel, _) = listener.accept()?;
     drop(listener);
@@ -184,7 +217,7 @@ fn main() -> io::Result<()> {
     } else {
         authorize(&mut panel)?;
         println!("OW_LINUX_PREVIEW_REQUEST");
-        preview(&mut panel)
+        preview(&mut panel, boot_disc)
     };
     if result.is_err() {
         let _ = stage(
