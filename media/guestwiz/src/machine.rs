@@ -373,6 +373,29 @@ pub fn execution_message(error: &io::Error) -> Option<&'static str> {
         .map(|e| e.0)
 }
 
+// A panic event can precede both the reply to a pending command and the
+// final SHUTDOWN event. Never log the optional guest-supplied crash data.
+fn terminal_panic(kind: Kind, event: &Value) -> Option<io::Error> {
+    if event["event"] != "GUEST_PANICKED" {
+        return None;
+    }
+    let action = match event["data"]["action"].as_str() {
+        Some("pause") => "pause",
+        Some("poweroff") => "poweroff",
+        _ => return None,
+    };
+    println!("OW_LINUX_GUEST_PANIC {kind:?} {action}");
+    let message = match kind {
+        Kind::Windows | Kind::Deploy | Kind::Apps | Kind::FreshApps => {
+            "Windows reported a crash and stopped."
+        }
+        Kind::Sierra | Kind::SierraConsole | Kind::IntelEfi | Kind::IntelConsole => {
+            "The Intel guest reported a crash and stopped."
+        }
+    };
+    Some(io::Error::other(ExecutionStopped(message)))
+}
+
 fn running(status: &Value, kvm: bool) -> io::Result<()> {
     let (code, message) = match status["status"].as_str() {
         Some("running") if status["running"] == true => return Ok(()),
@@ -583,6 +606,9 @@ impl Machine {
             if let Some(value) = reply.get("return") {
                 return Ok(value.clone());
             }
+            if let Some(error) = terminal_panic(self.kind, &reply) {
+                return Err(error);
+            }
             if matches!(self.kind, Kind::Apps | Kind::FreshApps) {
                 if let Some(open) = app_port_event(&reply) {
                     println!("OW_LINUX_APP_PORT open={open}");
@@ -707,6 +733,9 @@ impl Machine {
         {
             for _ in 0..16 {
                 let Ok(event) = self.read() else { break };
+                if let Some(error) = terminal_panic(self.kind, &event) {
+                    return error;
+                }
                 if event["event"] == "SHUTDOWN" {
                     let reason = match event["data"]["reason"].as_str() {
                         Some("guest-reset") => "Windows Setup restarted during installation",
@@ -761,6 +790,36 @@ mod tests {
             assert_eq!(app_port_event(&event), None);
         }
     }
+    #[test]
+    fn terminal_panic_reports_only_fixed_messages_and_respects_the_action() {
+        for action in ["pause", "poweroff"] {
+            let event = json!({"event":"GUEST_PANICKED","data":{
+                "action":action,"info":{"type":"hyper-v","arg1":42,"arg2":"untrusted"}
+            }});
+            for kind in [Kind::Windows, Kind::Deploy, Kind::FreshApps, Kind::Apps] {
+                let error = terminal_panic(kind, &event).unwrap();
+                assert_eq!(
+                    execution_message(&error),
+                    Some("Windows reported a crash and stopped.")
+                );
+            }
+            let error = terminal_panic(Kind::IntelEfi, &event).unwrap();
+            assert_eq!(
+                execution_message(&error),
+                Some("The Intel guest reported a crash and stopped.")
+            );
+        }
+        for event in [
+            json!({"event":"GUEST_CRASHLOADED","data":{"action":"run"}}),
+            json!({"event":"GUEST_PANICKED","data":{"action":"run"}}),
+            json!({"event":"GUEST_PANICKED","data":{"action":"unknown"}}),
+            json!({"event":"GUEST_PANICKED"}),
+            json!({"event":"STOP","data":{"action":"pause"}}),
+        ] {
+            assert!(terminal_panic(Kind::Windows, &event).is_none());
+        }
+    }
+
     #[test]
     fn a_responsive_monitor_does_not_prove_the_cpus_are_running() {
         let fault = json!({"status":"internal-error","running":false});

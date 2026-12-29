@@ -12,6 +12,15 @@ The [VM research notes](../../docs/research/README.md) cover nested CPU
 faults, display performance and the difference between Intel EFI,
 Sierra Recovery and an Apple silicon restore.
 
+**Video connected** confirms that the preview received a frame. Windows
+can display a stop screen while QEMU still reports a running VM. Watch
+the actual guest display. If QEMU explicitly reports a terminal
+[`GUEST_PANICKED` event](https://github.com/qemu/qemu/blob/v8.2.2/qapi/run-state.json#L417-L467),
+GuestWiz records `OW_LINUX_GUEST_PANIC` with the guest role and the
+fixed action `pause` or `poweroff`. The classifier discards the optional
+crash payload. This leaves the guest CPU features unchanged. A missing
+event cannot rule out a guest crash.
+
 ## Install Tiny11 in memory
 
 This experimental profile requires the local VGA, AHCI, KVM and Windows

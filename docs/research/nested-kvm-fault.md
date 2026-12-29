@@ -17,13 +17,31 @@ Both later register snapshots show CPL 0, 64-bit code, zero CS base, active pagi
 
 The [session](../../media/desktop/session) checks Linux `6.8.0-163-generic` before announcing KVM readiness. [Module staging](../../media/guestwiz/stage-kvm.sh) pins Ubuntu `6.8.0-163.163` by digest and [runtime staging](../../media/guestwiz/stage.sh) checks inner QEMU 8.2.2. The decoding below uses upstream Linux 6.8 and QEMU 8.2.2. The exact Ubuntu patch set could not be independently retrieved. The six observed words match the upstream layout. Recheck that layout when changing kernels because the trailing debug words are outside the stable ABI. [Linux KVM userspace definitions](https://github.com/torvalds/linux/blob/v6.8/include/uapi/linux/kvm.h#L342-L370)
 
-## Mixed acceleration reached Setup and later crashed
+## Mixed acceleration and the first stability check
 
 The four-CPU Windows guest reached **Windows 11 Setup, Select language settings** with KVM enabled. The two-CPU companion ran the OsWiz synthetic EFI test on TCG with its `max` CPU model. Both displays were visible at the same time in one 1920 × 1080 local window. The first captured Setup screen was about 108 seconds after launch, including the optical verification. Both inputs were read-only and there was no installation target.
 
 At 136 seconds, Windows showed a blue stop screen. The EFI test was still visible. The reduced preview did not preserve a legible stop code. Both QEMU processes shut down cleanly on request. The display connection stayed up during the crash, so the connection status cannot establish guest health.
 
 The [current GuestWiz policy](../../media/guestwiz/src/machine.rs) reserves KVM for Windows. The prior dual-KVM experiment and this control differ in companion acceleration, CPU model and timing. Reaching Setup is progress past the early fault. It does not establish stability or demonstrate macOS, GPU acceleration or a Windows desktop.
+
+### Single-CPU Windows trial
+
+Build `4bc26cd` kept the two-CPU synthetic Intel EFI guest on TCG,
+the same input discs, six outer CPUs, KVM for Windows and the same
+guest RAM. It reduced the Windows preview to one CPU and changed the
+outer panel labels to describe video connectivity. The setting applies
+to the generic EFI pair only. The first captured language screen was
+at 109 seconds. Nine sampled 1920 × 1080 frames from then through
+304 seconds matched exactly. No guest loss or reset was observed.
+The OsWiz log drawer opened and Stop session ended both processes.
+
+That passes one static observation of at least three minutes after
+Setup appeared. A stuck guest can produce the same image. We did not
+send input to Windows, run an installation, or reproduce a complete
+Mac boot. Repeat the cold starts before attributing the result to
+CPU count. A subsequent diagnostic change handles explicit QMP panic
+events and was not in this image.
 
 ## Decode the six words
 
@@ -69,4 +87,6 @@ Hold the outer CPU count, inner RAM, CPU model, firmware, fresh variable-store t
 
 For a stronger outer-layer control, repeat the same inner configuration on an existing native Linux KVM lab host if available. Hardware differences still limit attribution. Avoid changing VGA, writable media, firmware and CPU features together. Leave `nested=0` in Linux alone. It controls whether KVM exposes SVM to its own guests, while this experiment needs Linux itself to receive virtualization support from the outer layer. [Linux SVM feature exposure](https://github.com/torvalds/linux/blob/v6.8/arch/x86/kvm/svm/svm.c#L5085-L5097)
 
-The first control has reached Windows Setup with the synthetic EFI payload. The remaining controls are proposals.
+The first control reached Windows Setup with the synthetic EFI payload
+and later showed a stop screen. The other placement, sequencing and
+paging tests remain proposals.
