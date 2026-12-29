@@ -11,6 +11,7 @@ on:
           - all
           - macos-26
           - playback
+          - playback-software
           - mac-link
 
 permissions:
@@ -276,7 +277,7 @@ jobs:
           python3 -B ../../integration/macwindows/live/verify.py "$RUNNER_TEMP/guest" --owned-panels "$RUNNER_TEMP/live-test"
 
   make-video:
-    if: inputs.profile == 'playback'
+    if: inputs.profile == 'playback' || inputs.profile == 'playback-software'
     runs-on: ubuntu-24.04
     timeout-minutes: 7
     outputs:
@@ -311,6 +312,7 @@ jobs:
         os: [ubuntu-24.04, windows-2025, macos-15]
     env:
       CLIP_SHA256: ${{ needs.make-video.outputs.digest }}
+      VLC_MODE: ${{ inputs.profile == 'playback-software' && 'none' || 'any' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -331,7 +333,7 @@ jobs:
           if ($LASTEXITCODE) {throw 'VLC extraction failed'}
           $vlc = Join-Path $env:RUNNER_TEMP 'vlc-3.0.24/vlc.exe'
           (Get-Item $vlc).VersionInfo.ProductVersion
-          python -B media/playback/player.py --vlc $vlc --video "$env:RUNNER_TEMP/OsWiz-1080p60.mp4" --sha256 $env:CLIP_SHA256
+          python -B media/playback/player.py --vlc $vlc --video "$env:RUNNER_TEMP/OsWiz-1080p60.mp4" --sha256 $env:CLIP_SHA256 --mode $env:VLC_MODE
       - name: Play the shared clip in Apple silicon VLC
         if: runner.os == 'macOS'
         run: |
@@ -346,8 +348,10 @@ jobs:
           ditto volume/VLC.app VLC.app
           codesign --verify --deep --strict VLC.app
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' VLC.app/Contents/Info.plist
+          defaults write org.videolan.vlc SUEnableAutomaticChecks -bool false
+          defaults write org.videolan.vlc SUHasLaunchedBefore -bool true
           python3 -B "$GITHUB_WORKSPACE/media/playback/player.py" --vlc "$RUNNER_TEMP/VLC.app/Contents/MacOS/VLC" \
-            --video "$RUNNER_TEMP/OsWiz-1080p60.mp4" --sha256 "$CLIP_SHA256"
+            --video "$RUNNER_TEMP/OsWiz-1080p60.mp4" --sha256 "$CLIP_SHA256" --mode "$VLC_MODE"
       - name: Play the shared clip in Ubuntu VLC on a private X display
         if: runner.os == 'Linux'
         run: |
@@ -356,4 +360,4 @@ jobs:
           sudo apt-get install -y --no-install-recommends vlc vlc-data xvfb xauth
           dpkg-query -W vlc
           xvfb-run -a -s '-screen 0 1920x1080x24 -nolisten tcp' python3 -B media/playback/player.py \
-            --vlc /usr/bin/vlc --video "$RUNNER_TEMP/OsWiz-1080p60.mp4" --sha256 "$CLIP_SHA256"
+            --vlc /usr/bin/vlc --video "$RUNNER_TEMP/OsWiz-1080p60.mp4" --sha256 "$CLIP_SHA256" --mode "$VLC_MODE"

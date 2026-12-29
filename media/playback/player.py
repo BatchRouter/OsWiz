@@ -49,6 +49,10 @@ def extract(log):
     modules["hardware_messages"] = sorted(set(re.findall(
         r"Using (D3D11VA|DXVA2|VA-API|VDPAU|VideoToolbox|NVDEC)\b", log, re.I)))
     modules["eof"] = "EOF reached" in log
+    modules["signals"] = [s for s in ("Received first picture", "video output creation failed",
+                           "failed to create video output", "failed to open decoder",
+                           "picture is too late", "buffer deadlock prevented",
+                           "decoder is leaking pictures", "cannot start codec") if s in log]
     return modules
 
 
@@ -61,6 +65,10 @@ def run(binary, clip, sha, mode, root):
              "--no-play-and-exit", "--no-play-and-pause", "--no-repeat", "--no-loop",
              "--no-video-title-show", "--no-audio", "--no-metadata-network-access",
              "--avcodec-hw=" + mode, "--file-logging", "--logfile=" + str(log), "-vvv"]
+    if mode == "none":
+        # macOS also has an independent VideoToolbox decoder outside
+        # libavcodec. Ask for the same software path on all platforms.
+        flags.append("--codec=avcodec")
     if sys.platform != "darwin":
         flags.append("--no-qt-privacy-ask")
     if os.name == "nt":
@@ -95,6 +103,9 @@ def run(binary, clip, sha, mode, root):
               bad_option="unknown option" in logs.lower(), **details)))
         raise RuntimeError("Playback did not return a complete record")
     decoded, displayed, lost, elapsed = map(int, match.groups())
+    if mode == "none" and (details["video_decoder"] != ["avcodec"] or
+                           details["hw_decoder"] or details["hardware_messages"]):
+        raise RuntimeError("The requested software path was not confirmed")
     if not (decoded and displayed and 28_000 <= elapsed <= 90_000):
         raise RuntimeError("Unexpected frame counts or playback duration")
     return dict(os=platform.system(), arch=platform.machine(), requested=mode, sha256=sha,
