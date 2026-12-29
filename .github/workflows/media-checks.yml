@@ -14,6 +14,14 @@ on:
           - playback-software
           - linux-player
           - mac-link
+      sample_run:
+        description: Source playback run for the Linux app or Mac replay
+        type: string
+        required: false
+      sample_sha:
+        description: Expected SHA-256 of that run's generated test clip
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -211,11 +219,22 @@ jobs:
     if: inputs.profile == 'linux-player'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.sample_run }}
+          name: generated-pattern
+          path: ${{ runner.temp }}/reference
       - name: Verify the offline Linux player root before boot
+        env:
+          CLIP_SHA256: ${{ inputs.sample_sha }}
         run: |
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=3 update -qq

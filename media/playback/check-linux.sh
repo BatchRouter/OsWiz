@@ -9,9 +9,11 @@ root=$RUNNER_TEMP/player-root
 bash stage-linux.sh "$root"
 gcc -static -O2 -Wall -Wextra -Werror -std=c11 launch.c -o "$root/launch"
 mkdir -m 700 "$root/home/wiz/run"
-python3 -B clip.py "$root/OsWiz-1080p60.mp4"
-# Exactly the same input as the first cross-platform baseline.
-echo "639f6089543789e82fc04e78180656f02480944856132017d1bec7823bd2220a  $root/OsWiz-1080p60.mp4" | sha256sum -c -
+# Re-encoding on another CPU can change the bytes even with one encoder thread.
+[[ ${CLIP_SHA256:-} =~ ^[a-f0-9]{64}$ ]]
+install -m 644 "$RUNNER_TEMP/reference/OsWiz-1080p60.mp4" "$root/"
+echo "$CLIP_SHA256  $root/OsWiz-1080p60.mp4" | sha256sum -c -
+python3 -B -c 'from pathlib import Path; import clip, sys; clip.verify(Path(sys.argv[1]))' "$root/OsWiz-1080p60.mp4"
 du -sh "$root"
 archive=$RUNNER_TEMP/player.tar.gz
 # Package before adding mounts, writable state or logs.
