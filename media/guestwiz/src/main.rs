@@ -52,11 +52,27 @@ struct Channel {
 }
 impl Channel {
     fn send(&mut self, vm: &mut Machine, panel: &mut UnixStream, tag: u8) -> io::Result<()> {
+        let frame = self.frame(vm)?;
+        self.deliver(panel, tag, frame)
+    }
+
+    fn frame(&self, vm: &mut Machine) -> io::Result<Option<Vec<u8>>> {
         if let Some(sent) = self.pending {
             if sent.elapsed() > Duration::from_secs(15) {
                 return invalid("display did not acknowledge a frame");
             }
-        } else if let Some(png) = vm.capture()? {
+            return Ok(None);
+        }
+        vm.capture()
+    }
+
+    fn deliver(
+        &mut self,
+        panel: &mut impl Write,
+        tag: u8,
+        frame: Option<Vec<u8>>,
+    ) -> io::Result<()> {
+        if let Some(png) = frame {
             packet(panel, tag, &png)?;
             self.pending = Some(Instant::now());
         }
@@ -69,6 +85,59 @@ impl Channel {
         self.seen = true;
         Ok(())
     }
+}
+
+// A failure on one private QMP connection must not close the other display.
+// The panel transport is shared, so errors writing to it still end the pair.
+fn preview_tick(
+    panel: &mut impl Write,
+    guest: &mut Option<Machine>,
+    view: &mut Channel,
+    kind: Kind,
+    boot_key: bool,
+) -> io::Result<()> {
+    let Some(vm) = guest.as_mut() else {
+        return Ok(());
+    };
+    let frame = vm.preview_running().and_then(|()| {
+        if boot_key {
+            vm.boot_key()?;
+        }
+        view.frame(vm)
+    });
+    match frame {
+        Ok(frame) => view.deliver(
+            panel,
+            if kind == Kind::Windows { b'P' } else { b'A' },
+            frame,
+        ),
+        Err(error) => {
+            println!("OW_LINUX_PREVIEW_LOST {kind:?} {:?}", error.kind());
+            drop(guest.take());
+            stopped(panel, kind)
+        }
+    }
+}
+
+fn stopped(panel: &mut impl Write, kind: Kind) -> io::Result<()> {
+    let (name, message) = match kind {
+        Kind::Windows => (
+            "windows",
+            "The Windows preview stopped. The Sierra preview is separate.",
+        ),
+        Kind::Sierra => (
+            "sierra",
+            "The Sierra preview stopped. The Windows preview is separate.",
+        ),
+        _ => return invalid("unexpected optical guest"),
+    };
+    packet(
+        panel,
+        b'S',
+        json!({"step":-1,"stopped":name,"message":message})
+            .to_string()
+            .as_bytes(),
+    )
 }
 
 fn preview(panel: &mut UnixStream, boot_disc: bool) -> io::Result<()> {
@@ -100,9 +169,10 @@ fn preview(panel: &mut UnixStream, boot_disc: bool) -> io::Result<()> {
         None
     };
     stage(panel, 2, "Starting Sierra recovery inside OsWiz")?;
-    let mut mac = Machine::start_with_media(Kind::Sierra, views.as_ref())?;
+    let mut mac = Some(Machine::start_with_media(Kind::Sierra, views.as_ref())?);
     stage(panel, 3, "Starting Tiny11 inside OsWiz")?;
-    let mut windows = Machine::start_with_media(Kind::Windows, views.as_ref())?;
+    let mut windows = Some(Machine::start_with_media(Kind::Windows, views.as_ref())?);
+    let accelerated = windows.as_ref().is_some_and(Machine::accelerated);
     let start = Instant::now();
     let mut capture_at = start;
     let mut key_at = start + Duration::from_secs(1);
@@ -110,9 +180,6 @@ fn preview(panel: &mut UnixStream, boot_disc: bool) -> io::Result<()> {
     let (mut win_view, mut mac_view) = (Channel::default(), Channel::default());
     panel.set_read_timeout(Some(Duration::from_millis(100)))?;
     loop {
-        if !mac.alive()? || !windows.alive()? {
-            return invalid("one of the guests stopped");
-        }
         let mut data = [0; 8];
         match panel.read(&mut data) {
             Ok(0) => return Ok(()),
@@ -133,11 +200,11 @@ fn preview(panel: &mut UnixStream, boot_disc: bool) -> io::Result<()> {
                 ) => {}
             Err(e) => return Err(e),
         }
-        if !ready && win_view.seen && mac_view.seen {
+        if !ready && win_view.seen && mac_view.seen && windows.is_some() && mac.is_some() {
             stage(
                 panel,
                 4,
-                if windows.accelerated() {
+                if accelerated {
                     "Both displays connected. Windows uses KVM. Sierra uses software emulation."
                 } else {
                     "Both displays connected. Linux manages both guests in this read-only test."
@@ -147,13 +214,21 @@ fn preview(panel: &mut UnixStream, boot_disc: bool) -> io::Result<()> {
             ready = true;
         }
         let now = Instant::now();
-        if now >= key_at && start.elapsed() <= Duration::from_secs(20) {
-            windows.boot_key()?;
-            key_at = now + Duration::from_secs(1);
-        }
         if now >= capture_at {
-            win_view.send(&mut windows, panel, b'P')?;
-            mac_view.send(&mut mac, panel, b'A')?;
+            let key = now >= key_at && start.elapsed() <= Duration::from_secs(20);
+            if key {
+                key_at = now + Duration::from_secs(1);
+            }
+            preview_tick(panel, &mut windows, &mut win_view, Kind::Windows, key)?;
+            preview_tick(panel, &mut mac, &mut mac_view, Kind::Sierra, false)?;
+            if windows.is_none() && mac.is_none() {
+                stage(
+                    panel,
+                    -1,
+                    "Both previews stopped. Return to ShellWiz to end this test.",
+                )?;
+                return Ok(());
+            }
             capture_at = now + Duration::from_secs(1);
         }
     }
@@ -219,7 +294,8 @@ fn main() -> io::Result<()> {
         println!("OW_LINUX_PREVIEW_REQUEST");
         preview(&mut panel, boot_disc)
     };
-    if result.is_err() {
+    if let Err(e) = &result {
+        println!("OW_LINUX_SESSION_ERROR {:?}", e.kind());
         let _ = stage(
             &mut panel,
             -1,
@@ -250,6 +326,23 @@ mod tests {
             client.read_exact(&mut hello).unwrap();
             assert_eq!(&hello, b"OWS1\x82");
         }
+    }
+    #[test]
+    fn guest_exit_is_a_bounded_stage_notice_not_a_session_end() {
+        for (kind, name) in [(Kind::Windows, "windows"), (Kind::Sierra, "sierra")] {
+            let mut buf = Vec::new();
+            stopped(&mut buf, kind).unwrap();
+            assert_eq!(buf[0], b'S');
+            assert_eq!(
+                u32::from_le_bytes(buf[1..5].try_into().unwrap()) as usize,
+                buf.len() - 5
+            );
+            assert!(buf.len() <= 517);
+            let notice: serde_json::Value = serde_json::from_slice(&buf[5..]).unwrap();
+            assert_eq!(notice["step"], -1);
+            assert_eq!(notice["stopped"], name);
+        }
+        assert!(stopped(&mut Vec::new(), Kind::Apps).is_err());
     }
     #[test]
     fn independent_acknowledgements() {

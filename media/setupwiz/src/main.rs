@@ -3,7 +3,7 @@ mod launcher;
 mod runner;
 mod view;
 use eframe::egui::*;
-use runner::{Event, Mac, Runner};
+use runner::{Disc, Event, Mac, Runner};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -73,6 +73,7 @@ struct Setup {
     check_profile: bool,
     mac_feed: bool,
     intel_preview: bool,
+    stopped_disc: Option<Disc>,
     mac_texture: Option<TextureHandle>,
 }
 
@@ -93,6 +94,7 @@ impl Setup {
         self.last_frame = None;
         self.status = "Connecting to the local setup service".into();
         self.error = false;
+        self.stopped_disc = None;
         self.shutting_down = false;
         self.number = 0;
         self.install = None;
@@ -219,6 +221,26 @@ impl Setup {
                                 Some(ctx.load_texture("windows", frame, TextureOptions::LINEAR))
                         }
                     }
+                }
+                Event::PreviewStopped(disc) => {
+                    if !self.intel_preview {
+                        continue;
+                    }
+                    self.stopped_disc = Some(disc);
+                    self.error = true;
+                    let message = match disc {
+                        Disc::Windows => {
+                            self.texture = None;
+                            "Windows stopped. You can keep watching Sierra recovery."
+                        }
+                        Disc::Sierra => {
+                            self.mac_texture = None;
+                            "Sierra recovery stopped. You can keep watching Windows Setup."
+                        }
+                    };
+                    self.status = message.into();
+                    self.record(message);
+                    eprintln!("KWL_SETUP_ONE_STOPPED");
                 }
                 Event::Stage(step, message, install) => {
                     if step < 0 {
@@ -363,4 +385,45 @@ fn main() -> eframe::Result {
             }))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stopped_preview_removes_only_its_own_frame() {
+        for disc in [Disc::Windows, Disc::Sierra] {
+            let ctx = Context::default();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut setup = Setup {
+                intel_preview: true,
+                runner: Some(Runner { rx, input: None }),
+                ..Default::default()
+            };
+            let pixels = ColorImage::filled([3, 2], Color32::BLUE);
+            tx.send(Event::Frame(pixels.clone())).unwrap();
+            tx.send(Event::AppleFrame(pixels.clone())).unwrap();
+            tx.send(Event::PreviewStopped(disc)).unwrap();
+            setup.pump(&ctx);
+            assert!(setup.error && setup.runner.is_some());
+            assert_eq!(setup.texture.is_none(), disc == Disc::Windows);
+            assert_eq!(setup.mac_texture.is_none(), disc == Disc::Sierra);
+            tx.send(if disc == Disc::Sierra {
+                Event::Frame(pixels)
+            } else {
+                Event::AppleFrame(pixels)
+            })
+            .unwrap();
+            setup.pump(&ctx);
+            assert!(setup.runner.is_some());
+            assert_eq!(setup.texture.is_some(), disc == Disc::Sierra);
+            assert_eq!(setup.mac_texture.is_some(), disc == Disc::Windows);
+            tx.send(Event::End(true)).unwrap();
+            setup.pump(&ctx);
+            assert!(
+                setup.runner.is_none() && setup.texture.is_none() && setup.mac_texture.is_none()
+            );
+        }
+    }
 }

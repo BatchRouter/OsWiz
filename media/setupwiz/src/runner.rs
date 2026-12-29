@@ -12,7 +12,14 @@ pub enum Event {
     Apple(Mac),
     CheckTab,
     Stage(i64, String, Option<(u8, u8)>),
+    PreviewStopped(Disc),
     End(bool),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Disc {
+    Windows,
+    Sierra,
 }
 
 pub struct Runner {
@@ -35,6 +42,16 @@ fn read_event(stream: &mut impl Read) -> Option<Event> {
             let n = value.get("step")?.as_i64()?;
             if !(-1..=4).contains(&n) {
                 return None;
+            }
+            if let Some(stopped) = value.get("stopped") {
+                if n != -1 || value.get("install").is_some() {
+                    return None;
+                }
+                return Some(Event::PreviewStopped(match stopped.as_str()? {
+                    "windows" => Disc::Windows,
+                    "sierra" => Disc::Sierra,
+                    _ => return None,
+                }));
             }
             let install = match value.get("install") {
                 None => None,
@@ -221,6 +238,28 @@ mod tests {
         assert_eq!(s.fraction, 1.0);
         assert!(s.status.contains("Setup Assistant"));
     }
+    #[test]
+    fn preview_stop_is_scoped_to_one_disc() {
+        let decode = |step: i64, name: &str| {
+            let body =
+                serde_json::json!({"step":step,"stopped":name,"message":"ignored"}).to_string();
+            let mut wire = vec![b'S'];
+            wire.extend((body.len() as u32).to_le_bytes());
+            wire.extend_from_slice(body.as_bytes());
+            read_event(&mut wire.as_slice())
+        };
+        assert!(matches!(
+            decode(-1, "windows"),
+            Some(Event::PreviewStopped(Disc::Windows))
+        ));
+        assert!(matches!(
+            decode(-1, "sierra"),
+            Some(Event::PreviewStopped(Disc::Sierra))
+        ));
+        assert!(decode(3, "sierra").is_none());
+        assert!(decode(-1, "other").is_none());
+    }
+
     #[test]
     fn event_bounds() {
         assert!(matches!(

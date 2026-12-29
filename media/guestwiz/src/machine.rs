@@ -145,6 +145,11 @@ impl Kind {
             );
             return args;
         }
+        if matches!(self, Self::Windows | Self::Sierra) {
+            // Keep QMP alive until the supervisor can distinguish shutdown
+            // from a lost control connection. No guest may reboot the preview.
+            args.push("-no-shutdown".into());
+        }
         for (i, (dev, _)) in self.devices(boot_disc).iter().enumerate() {
             let raw = json!({"driver":"raw","node-name":dev,"read-only":true,
                 "file":{"driver":"host_device","filename":format!("/dev/{dev}"),"read-only":true}});
@@ -319,6 +324,16 @@ impl Machine {
             if let Some(value) = reply.get("return") {
                 return Ok(value.clone());
             }
+            if reply["event"] == "SHUTDOWN" && matches!(self.kind, Kind::Windows | Kind::Sierra) {
+                let reason = match reply["data"]["reason"].as_str() {
+                    Some("guest-reset") => "reset",
+                    Some("guest-shutdown") => "shutdown",
+                    Some("guest-panic") => "panic",
+                    _ => "other",
+                };
+                println!("OW_LINUX_GUEST_SHUTDOWN {:?} {reason}", self.kind);
+                return invalid("the optical guest shut down");
+            }
             if reply.get("event").is_none() {
                 return invalid("QMP command failed");
             }
@@ -333,6 +348,13 @@ impl Machine {
         self.request(
             json!({"execute":"send-key","arguments":{"keys":[{"type":"qcode","data":"f9"}]}}),
         )?;
+        Ok(())
+    }
+
+    pub fn preview_running(&mut self) -> io::Result<()> {
+        if !self.alive()? || self.request(json!({"execute":"query-status"}))?["running"] != true {
+            return invalid("optical guest stopped");
+        }
         Ok(())
     }
 
@@ -502,6 +524,8 @@ mod tests {
             (Kind::Sierra, vec!["/dev/loop1", "/dev/loop2"]),
         ] {
             let args = kind.args(true, true);
+            assert!(args.iter().any(|a| a == "-no-shutdown"));
+            assert!(args.iter().any(|a| a == "-no-reboot"));
             let mut names = Vec::new();
             for pair in args.windows(2).filter(|p| p[0] == "-blockdev") {
                 let disk: Value = serde_json::from_str(&pair[1]).unwrap();

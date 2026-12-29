@@ -42,6 +42,16 @@ and stop command are accepted. Each stream has at most one frame awaiting
 acknowledgement. A live panel means the display connected. Check the
 screen to identify the actual boot stage.
 
+After both guests start, a stopped preview no longer closes the other
+panel. The manager checks each guest's QMP status on the capture interval.
+The optical VMs keep the control channel open on shutdown so GuestWiz
+can log a reset, shutdown or panic if QEMU reports the reason. A failed
+preview is closed without a reboot. Look for `OW_LINUX_PREVIEW_LOST`
+and the affected guest name. SetupWiz removes the stale frame. The
+other preview can continue until **Stop session**. Missing media,
+startup failure or loss of the shared SetupWiz connection still ends
+the whole test. Rebuild both GuestWiz and the SetupWiz overlay together.
+
 The faster [Windows app preview](../windows/HANDOFF.md) still uses a
 separate accelerated Windows VM managed on the host. This diskless test
 cannot install an OS, run guest applications or provide GPU passthrough.

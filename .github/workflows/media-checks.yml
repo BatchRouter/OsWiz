@@ -50,6 +50,21 @@ jobs:
       - name: Check launcher behavior, native Mac tools and host guards
         if: ${{ !cancelled() }}
         run: bash media/macos/host/test.sh
+  setupwiz:
+    if: inputs.profile != 'macos-26'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check the SetupWiz installer and independent preview panels
+        working-directory: media/setupwiz
+        run: |
+          set -euo pipefail
+          cargo fmt --check
+          cargo clippy --locked --bin setupwiz --tests -- -D warnings
+          cargo test --locked --bin setupwiz
   linux:
     if: inputs.profile != 'macos-26'
     runs-on: ubuntu-24.04
@@ -72,6 +87,7 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
           manifest=media/guestwiz/Cargo.toml
           bash -n media/guestwiz/stage.sh
+          bash -n media/guestwiz/stage-kvm.sh
           sh -n media/desktop/session
           cargo fmt --manifest-path "$manifest" --check
           cargo clippy --locked --manifest-path "$manifest" --all-targets -- -D warnings

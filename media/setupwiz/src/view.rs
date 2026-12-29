@@ -586,6 +586,13 @@ impl Setup {
         ui.columns(2, |cols| {
             for (i, col) in cols.iter_mut().enumerate() {
                 let win = i == 0;
+                let stopped = self.intel_preview
+                    && self.stopped_disc
+                        == Some(if win {
+                            crate::runner::Disc::Windows
+                        } else {
+                            crate::runner::Disc::Sierra
+                        });
                 Frame::new()
                     .fill(WHITE)
                     .stroke(Stroke::new(1_f32, BORDER))
@@ -610,7 +617,9 @@ impl Setup {
                                         && self.runner.is_some()
                                         && self.mac_texture.is_some()
                                 };
-                                let tag = if active {
+                                let tag = if stopped {
+                                    "Stopped"
+                                } else if active {
                                     "Live"
                                 } else if (win || self.intel_preview) && self.runner.is_none() {
                                     "Stopped"
@@ -659,6 +668,11 @@ impl Setup {
                         } else {
                             let (a, b) = if (win || self.intel_preview) && self.runner.is_none() {
                                 ("Session closed", "Go back to review your settings".into())
+                            } else if stopped {
+                                (
+                                    "Preview stopped",
+                                    "The virtual machine is no longer running".into(),
+                                )
                             } else if win {
                                 (
                                     "Waiting for video",

@@ -171,6 +171,13 @@ the interactive Windows console and suppresses desktop frames. The `0x82`
 profile opens a [diskless Intel EFI preview](../macos/INTEL.md) beside the
 Windows DVD. It accepts a second PNG display without an Apple restore
 event, disables Mac status polling and never advertises disk or input support.
+In the Linux-managed optical preview a negative stage packet can also
+carry `"stopped":"windows"` or `"stopped":"sierra"`. Only profile 130
+uses this field. SetupWiz marks that panel **Stopped**, removes its last
+frame and keeps the other panel connected. Select **Stop session** to
+close the remaining guest. A stage notice cannot request a guest action.
+The end packet still closes both panels.
+
 The guest sends one JSON line of at most 4096 bytes.
 The helper validates the selected mode and supplies no guest-selected path
 or command to QEMU.
