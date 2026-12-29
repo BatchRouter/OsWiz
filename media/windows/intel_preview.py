@@ -113,6 +113,10 @@ def disc_command(qemu, outer, region, *, compact=False, recovery=None):
                "offset": recovery.start, "size": recovery.length,
                "file": {"driver": "file", "filename": str(outer.absolute()), "read-only": True}}
         cmd += ["-blockdev", json.dumps(raw), "-device", "ide-cd,bus=ide.3,drive=recovery,id=base"]
+        # Match GuestWiz's emulated Sierra devices. The viewer stays read-only.
+        cmd += ["-device", "ich9-usb-uhci1,id=uhci,addr=1d.0",
+                "-device", "usb-kbd,bus=uhci.0,usb_version=1",
+                "-device", "usb-tablet,bus=uhci.0,usb_version=1"]
     return cmd + [
         "-boot", "order=d,strict=on", "-display", "none"]
 

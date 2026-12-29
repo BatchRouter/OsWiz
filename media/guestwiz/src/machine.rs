@@ -70,16 +70,13 @@ impl Kind {
     }
 
     fn use_kvm(self, ready: bool) -> bool {
+        // Keep /dev/kvm with the Windows guest. Two simultaneous nested
+        // KVM guests hit early instruction-fetch faults under WHPX.
         ready
             && !(self == Self::Deploy && cfg!(feature = "software-setup"))
             && matches!(
                 self,
-                Self::Apps
-                    | Self::Windows
-                    | Self::Deploy
-                    | Self::FreshApps
-                    | Self::IntelEfi
-                    | Self::IntelConsole
+                Self::Apps | Self::Windows | Self::Deploy | Self::FreshApps
             )
     }
 
@@ -1048,7 +1045,7 @@ mod tests {
     }
 
     #[test]
-    fn generic_efi_requires_a_matching_projection_and_uses_available_kvm() {
+    fn generic_efi_requires_a_matching_projection_and_leaves_kvm_to_windows() {
         for (kind, profile) in [
             (Kind::IntelEfi, Profile::Installers),
             (Kind::IntelConsole, Profile::Recovery),
@@ -1063,12 +1060,14 @@ mod tests {
             }
             assert_eq!(kind.uid(), 1102);
             for ready in [true, false] {
+                assert!(!kind.use_kvm(ready));
+                assert_eq!(Kind::Windows.use_kvm(ready), ready);
                 let args = kind.args(ready, true, false);
                 for (name, value) in [
                     ("-nic", "none"),
                     ("-display", "none"),
-                    ("-cpu", if ready { "host" } else { "max" }),
-                    ("-accel", if ready { "kvm" } else { "tcg,thread=multi" }),
+                    ("-cpu", "max"),
+                    ("-accel", "tcg,thread=multi"),
                 ] {
                     assert!(args.windows(2).any(|p| p == [name, value]));
                 }

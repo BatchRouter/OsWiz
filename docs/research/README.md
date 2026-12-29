@@ -1,0 +1,27 @@
+# OsWiz VM research
+
+The current VM boots KernelWiz and hands control to Linux. Linux runs
+ShellWiz and GuestWiz. GuestWiz starts separate guests with their own
+firmware and devices. An OsWiz window can contain several guest displays.
+The [build and test guide](../../media/guestwiz/README.md) distinguishes
+optical previews, temporary Windows installation and prepared app sessions.
+
+| Question | Evidence and next decision |
+| --- | --- |
+| Why do the two previews sometimes stop? | [Nested KVM faults](nested-kvm-fault.md) decodes the failing fetch and compares processor count, acceleration and CPU placement. |
+| How far did Sierra actually boot? | [Darwin diagnostics](darwin-boot-diagnostics.md) compares nine serial captures with XNU source and explains why a moving pointer is insufficient evidence of Recovery. |
+| Which Mac media can reach an installer? | [Mac platform options](mac-platform-options.md) distinguishes Intel EFI, OpenCore and Apple silicon restore images. It lists separate tests for restore, boot and app windows. |
+| What makes 1080p feel slow? | [Guest display performance](guest-display-performance.md) follows the actual pixel paths and defines measurements for latency, CPU load and unchanged frames. |
+
+## Lab record
+
+For each trial, keep the same input media and change one variable at a
+time. Record the outer hypervisor, Linux CPU count, inner accelerators,
+firmware, time to the same visible milestone, observation interval and
+shutdown result. Identify synthetic media explicitly. A successful firmware
+test does not establish that the guest operating system works.
+
+Keep logs, screenshots, image hashes tied to private media and all combined
+images local. Publish only reproducible settings, aggregate findings and
+links to sources. Earlier work on the [side-by-side architecture](side-by-side/README.md)
+and [Linux compatibility](../research.md) describes different experiments.

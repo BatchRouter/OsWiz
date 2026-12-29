@@ -191,6 +191,24 @@ class IntelTests(unittest.TestCase):
                      for call in self.channel.sendall.call_args_list]
         self.assertEqual(positions, [(24, 768, 320, 200), (1256, 290, 640, 400)])
 
+    def test_only_sierra_adds_the_guestwiz_virtual_usb_devices(self):
+        size = lab.recovery_iso.DISC_SIZE
+        region = lab.Extent(1 << 20, size + (5 << 20))
+        dvd = lab.Extent(region.start + (2 << 20), size)
+        common = ["VGA", "ide-cd,bus=ide.2,drive=dvd,id=setup"]
+        sierra = ["ide-cd,bus=ide.3,drive=recovery,id=base",
+                  "ich9-usb-uhci1,id=uhci,addr=1d.0",
+                  "usb-kbd,bus=uhci.0,usb_version=1",
+                  "usb-tablet,bus=uhci.0,usb_version=1"]
+        for compact in (False, True):
+            for recovery in (None, dvd):
+                with self.subTest(compact=compact, recovery=recovery):
+                    cmd = lab.disc_command("qemu", self.path, region, compact=compact, recovery=recovery)
+                    devices = [cmd[i+1] for i, opt in enumerate(cmd) if opt == "-device"]
+                    self.assertEqual(devices, common if recovery is None else common + sierra)
+                    self.assertNotIn("-usbdevice", cmd)
+                    self.assertNotIn("-object", cmd)
+
     def test_sierra_has_two_read_only_optical_ranges_and_its_own_cpu(self):
         size = lab.recovery_iso.DISC_SIZE
         region = lab.Extent(1 << 20, size + (5 << 20))

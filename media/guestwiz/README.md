@@ -8,6 +8,10 @@ Sierra recovery console. The [RAM installation](#install-tiny11-in-memory)
 starts from the Tiny11 DVD and a blank disk inside Linux. All three use
 a single outer VM on the Windows host.
 
+The [VM research notes](../../docs/research/README.md) cover nested CPU
+faults, display performance and the difference between Intel EFI,
+Sierra Recovery and an Apple silicon restore.
+
 ## Install Tiny11 in memory
 
 This experimental profile requires the local VGA, AHCI, KVM and Windows

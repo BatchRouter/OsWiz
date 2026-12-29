@@ -75,7 +75,9 @@ python -B media/windows/intel_preview.py --linux-guests --local-display `
 GuestWiz validates the catalog and installer extents inside Linux before
 launch. Tiny11 receives only its read-only DVD. A generic EFI guest
 receives only the Intel ISO. Each has separate firmware variables, a
-separate Linux account and no network adapter. Both can use KVM. Inspect
+separate Linux account and no network adapter. Windows has exclusive
+access to KVM when available. Intel EFI uses software emulation to avoid
+[concurrent nested KVM faults](../../docs/research/nested-kvm-fault.md). Inspect
 the two `OW_LINUX_GUEST_RUNNING` records to check actual acceleration.
 `OW_LINUX_DUAL_VIDEO` reports connected displays. Inspect both screens
 before reporting a successful operating system boot.

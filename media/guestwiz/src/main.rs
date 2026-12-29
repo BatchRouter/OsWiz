@@ -218,8 +218,8 @@ fn preview(panel: &mut UnixStream, boot_disc: bool) -> io::Result<()> {
             stage(
                 panel,
                 4,
-                if accelerated && mac.as_ref().is_some_and(Machine::accelerated) {
-                    "Both displays connected. Windows and Intel EFI use KVM inside Linux."
+                if accelerated && intel == Kind::IntelEfi {
+                    "Both displays connected. Windows uses KVM. Intel EFI uses software emulation."
                 } else if accelerated && intel == Kind::Sierra {
                     "Both displays connected. Windows uses KVM. Sierra uses software emulation."
                 } else {

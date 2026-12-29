@@ -13,6 +13,7 @@ fi
 bash -n build.sh
 bash -n launch.sh
 python3 -B test_launch.py
+python3 -B test_signature.py
 python3 - <<'PY'
 import plistlib
 from pathlib import Path
@@ -82,6 +83,7 @@ xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -D IMPORT_TESTS \
     Import.swift ImportTests.swift -o "$scratch/import-tests"
 "$scratch/import-tests"
 bash build.sh "$scratch/bin"
+python3 -B test_signature.py --built "$scratch/bin"
 if "$scratch/bin/oswiz-guest-ip" --invalid >"$scratch/address" 2>&1; then
     echo 'Unexpectedly accepted a guest address option.' >&2
     exit 1
