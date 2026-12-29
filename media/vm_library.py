@@ -14,7 +14,8 @@ from macos.intel_media import INTEL
 from refresh import layout, settings, MAC, WINDOWS
 from windows import setup_state
 
-KIT = Path(__file__).resolve().parents[1]
+MEDIA = Path(__file__).resolve().parent
+KIT = MEDIA.parent
 MAX_RECORD = 16 << 10
 PREVIEW_NOTICE = ("Create a separate sparse 64 GiB Windows lab disk from this Tiny11 build? "
                   "First launch can take several minutes.\n\n"
@@ -295,7 +296,7 @@ def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=F
             state = state.with_name("Ready-" + state.name)
     advanced = KIT / "Advanced"
     desktop = advanced / "KernelWiz-Handoff.iso" if handoff else KIT / "OsWiz.iso"
-    args = [sys.executable, "-B", "-u", str(KIT / "media/windows/app_preview.py"),
+    args = [sys.executable, "-B", "-u", str(MEDIA / "windows/app_preview.py"),
             "--preview", "--state", str(state), "--iso", str(desktop),
             "--iso-sha256", kit_pin("HANDOFF" if handoff else "BASE"), "--install-sha256", build.iso,
             "--dvd-sha256", build.dvd, "--ovmf", str(KIT / "firmware"),
@@ -358,7 +359,7 @@ def command(root, key, *, apps=False, mac=False, mac_console=False, temporary=Fa
         raise ValueError("Temporary overlays require an installed app test")
     if apps and not saved:
         raise ValueError("Install Windows and finish first-run setup before testing apps")
-    windows = KIT / "media/windows"
+    windows = MEDIA / "windows"
     advanced = KIT / "Advanced"
     tool = "installed_apps.py" if apps else "whpx.py"
     args = [sys.executable, "-B", "-u", str(windows / tool),
@@ -403,7 +404,7 @@ def fresh_command(root, key):
     image = preview_source(build)
     advanced = KIT / "Advanced"
     driver = advanced / "Deployment"
-    args = [sys.executable, "-B", "-u", str(KIT / "media/windows/fresh_apps.py"), "--install-in-ram",
+    args = [sys.executable, "-B", "-u", str(MEDIA / "windows/fresh_apps.py"), "--install-in-ram",
             "--iso", image, "--iso-sha256", build.iso, "--dvd-sha256", build.dvd,
             "--tools", str(advanced / "OsWiz-Tools.iso"), "--tools-sha256", kit_pin("TOOLS"),
             "--helper", str(driver / "STAGE.EXE"), "--helper-sha256", kit_pin("HELPER"),
@@ -423,7 +424,7 @@ def intel_command(root, key, *, windows=False, linux_guests=False, local_display
     build = read(root, key)
     if not build.intel:
         raise ValueError("Select a build containing an Intel EFI ISO")
-    args = [sys.executable, "-B", "-u", str(KIT / "media/windows/intel_preview.py"),
+    args = [sys.executable, "-B", "-u", str(MEDIA / "windows/intel_preview.py"),
             "--iso", preview_source(build), "--iso-sha256", build.iso, "--dvd-sha256", build.dvd,
             "--intel-sha256", build.intel]
     if linux_guests:
@@ -441,7 +442,7 @@ def intel_command(root, key, *, windows=False, linux_guests=False, local_display
 
 
 def mac_only_command():
-    return [sys.executable, "-B", "-u", str(KIT / "media/windows/mac_apps.py"),
+    return [sys.executable, "-B", "-u", str(MEDIA / "windows/mac_apps.py"),
             "--iso", str(KIT / "OsWiz.iso"), "--iso-sha256", kit_pin("BASE"),
             "--mac-apps", "--inside-oswiz"]
 

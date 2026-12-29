@@ -246,6 +246,15 @@ class LibraryTests(unittest.TestCase):
         with patch.dict(os.environ, OSWIZ_HELPER_SHA256=""):
             self.assertEqual(lib.preview_command(self.root, self.key), expected)
 
+    def test_side_by_side_builder_uses_its_own_launchers_and_shared_kit_assets(self):
+        self.register()
+        media = lib.KIT / "versioned-media"
+        with patch.object(lib, "MEDIA", media):
+            cmd = lib.preview_command(self.root, self.key)
+        self.assertEqual(Path(cmd[3]), media / "windows/app_preview.py")
+        self.assertEqual(Path(cmd[cmd.index("--iso") + 1]), lib.KIT / "OsWiz.iso")
+        self.assertEqual(Path(cmd[cmd.index("--ovmf") + 1]), lib.KIT / "firmware")
+
     def test_legacy_preview_reuse_is_bound_to_the_tools_disc(self):
         self.register()
         legacy = self.root / ("Preview-" + self.key)
