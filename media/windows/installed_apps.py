@@ -340,6 +340,11 @@ def run(args, *, preview=False, button_link=None, demand=None, recovery=None):
         raise ValueError("Windows on demand requires the offline preview profile")
     fast = getattr(args, "fast", False) is True
     handoff = getattr(args, "handoff", False) is True
+    local_apps = getattr(args, "linux_apps", False) is True
+    if local_apps and (not preview or not handoff or fast or mac_enabled
+                       or button_link is not None or demand is None or not demand.args.preload
+                       or demand.args.prepare or demand.args.on_demand):
+        raise ValueError("GuestWiz requires a prepared offline preview in the Linux handoff desktop")
     accelerated = fast or handoff
     if recovery is not None and (not preview or not handoff or mac_enabled or button_link is not None):
         raise ValueError("Local recovery requires an isolated handoff preview without a Mac feed")
@@ -389,6 +394,27 @@ def run(args, *, preview=False, button_link=None, demand=None, recovery=None):
                                        code_sha256=hashlib.sha256(code).hexdigest())
 
         with ExitStack() as session:
+            if local_apps:
+                # The enrolled disk, variables and checked tools are read-only
+                # block devices. Only the Linux guest gets an app channel.
+                import direct_desktop
+                boot_cd, sierra = cd, None
+                if recovery is not None:
+                    import intel_preview
+                    sierra = session.enter_context(intel_preview.recovery_source(cd, recovery, args.dvd_sha256))
+                    if not recovery.boot_standalone:
+                        boot_cd = sierra[0]
+                state = session.enter_context(lock())
+                print("GuestWiz is starting the Windows preview inside Linux. "
+                      "Software emulation can take many minutes. Close VMWiz to discard the session.", flush=True)
+                cd.unchanged()
+                with direct_desktop.process(qemu, boot_cd, folder, serial, local_apps=(state, tools),
+                                            local_sierra=sierra) as (desktop, _):
+                    setup_host.wait_shell(desktop)
+                    cd.unchanged()
+                    if "OW_LINUX_MANAGER_FAILED" in desktop.transcript():
+                        raise RuntimeError("The Linux guest manager did not finish normally")
+                return
             if demand is None:
                 state = session.enter_context(lock())
             inside = getattr(args, "inside_oswiz", False)

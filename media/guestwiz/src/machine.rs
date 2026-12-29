@@ -1,4 +1,4 @@
-//! Fixed, diskless guests. No file names, commands or machine options come from a peer.
+//! Fixed guests. No file names, commands or machine options come from a peer.
 use super::invalid;
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
@@ -20,33 +20,41 @@ const MAX_FRAME: u64 = 4096 * 3072 * 3 + 128;
 pub enum Kind {
     Windows,
     Sierra,
+    Apps,
+    SierraConsole,
 }
 
 impl Kind {
     fn home(self) -> &'static str {
         match self {
-            Self::Windows => "/run/guestwiz-win",
-            Self::Sierra => "/run/guestwiz-mac",
+            Self::Windows | Self::Apps => "/run/guestwiz-win",
+            Self::Sierra | Self::SierraConsole => "/run/guestwiz-mac",
         }
     }
     fn uid(self) -> u32 {
         match self {
-            Self::Windows => 1101,
-            Self::Sierra => 1102,
+            Self::Windows | Self::Apps => 1101,
+            Self::Sierra | Self::SierraConsole => 1102,
         }
     }
     fn discs(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Windows => &[("vda", "ow-tiny11")],
             Self::Sierra => &[("vdb", "ow-sierra"), ("vdc", "ow-base")],
+            Self::SierraConsole => &[("vdd", "ow-sierra"), ("vde", "ow-base")],
+            Self::Apps => &[
+                ("vda", "ow-win-preview"),
+                ("vdb", "ow-win-tools"),
+                ("vdc", "ow-win-vars"),
+            ],
         }
     }
 
     fn args(self) -> Vec<String> {
-        let cpu = if self == Self::Windows {
-            "max"
-        } else {
-            "Penryn"
+        let cpu = match self {
+            Self::Sierra | Self::SierraConsole => "Penryn",
+            Self::Windows => "max",
+            Self::Apps => "Nehalem",
         };
         let mut args = vec![
             "--inhibit-cache",
@@ -77,11 +85,15 @@ impl Kind {
             "-smp",
             "2",
             "-m",
-            "2048",
+            if self == Self::Apps { "4096" } else { "2048" },
             "-device",
             "VGA",
             "-boot",
-            "order=d,strict=on",
+            if self == Self::Apps {
+                "order=c,strict=on"
+            } else {
+                "order=d,strict=on"
+            },
             "-sandbox",
             "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
             "-drive",
@@ -92,6 +104,34 @@ impl Kind {
         .into_iter()
         .map(String::from)
         .collect::<Vec<_>>();
+        if self == Self::Apps {
+            args.retain(|a| a != "-no-reboot");
+            args.extend(
+                [
+                    "-drive",
+                    "if=none,id=test,format=raw,file=/dev/vda,snapshot=on",
+                    "-device",
+                    "ide-hd,bus=ide.0,drive=test",
+                    "-device",
+                    "qemu-xhci",
+                    "-device",
+                    "virtio-serial-pci,id=wzfbus",
+                    "-chardev",
+                    "socket,id=wzf,path=/run/guestwiz-provider.sock",
+                    "-device",
+                    "virtserialport,bus=wzfbus.0,chardev=wzf,name=org.oswiz.windows.0",
+                    "-device",
+                    "usb-tablet",
+                    "-drive",
+                    "if=none,id=tools,format=raw,readonly=on,file=/dev/vdb",
+                    "-device",
+                    "ide-cd,bus=ide.2,drive=tools",
+                ]
+                .into_iter()
+                .map(String::from),
+            );
+            return args;
+        }
         for (i, (dev, _)) in self.discs().iter().enumerate() {
             let raw = json!({"driver":"raw","node-name":dev,"read-only":true,
                 "file":{"driver":"host_device","filename":format!("/dev/{dev}"),"read-only":true}});
@@ -112,11 +152,16 @@ fn approved(readonly: &str, serial: &str, expected: &str, sectors: &str) -> bool
         && sectors
             .trim_end()
             .parse::<u64>()
-            .is_ok_and(|n| n % 4 == 0 && (128..=64 * 1024 * 1024).contains(&n))
+            .is_ok_and(|n| match expected {
+                "ow-win-preview" => n == 1 << 27,
+                "ow-win-vars" => n == 1056,
+                "ow-win-tools" => n % 4 == 0 && (128..=131072).contains(&n),
+                _ => n % 4 == 0 && (128..=64 * 1024 * 1024).contains(&n),
+            })
 }
 
-pub fn check_discs() -> io::Result<()> {
-    for kind in [Kind::Windows, Kind::Sierra] {
+pub fn check_discs(kinds: &[Kind]) -> io::Result<()> {
+    for kind in kinds {
         for (name, expected) in kind.discs() {
             let sys = Path::new("/sys/block").join(name);
             let dev = Path::new("/dev").join(name);
@@ -128,7 +173,7 @@ pub fn check_discs() -> io::Result<()> {
                     &fs::read_to_string(sys.join("size"))?,
                 )
             {
-                return invalid("expected only the read-only OsWiz optical devices");
+                return invalid("expected only the read-only OsWiz drives");
             }
         }
     }
@@ -148,12 +193,23 @@ impl Machine {
         let dir = Path::new(kind.home());
         fs::DirBuilder::new().mode(0o700).create(dir)?;
         let vars = dir.join("vars.fd");
-        fs::copy(Path::new(ROOT).join("vars.fd"), &vars)?;
+        if kind == Kind::Apps {
+            let mut flash = fs::File::create_new(&vars)?;
+            let mut source = fs::File::open("/dev/vdc")?.take(540673);
+            if io::copy(&mut source, &mut flash)? != 540672 {
+                return invalid("unexpected preview firmware size");
+            }
+        } else {
+            fs::copy(Path::new(ROOT).join("vars.fd"), &vars)?;
+        }
         fs::set_permissions(&vars, fs::Permissions::from_mode(0o600))?;
         for file in [dir, vars.as_path()] {
             chown(file, Some(uid), Some(uid))?;
         }
         for (name, _) in kind.discs() {
+            if kind == Kind::Apps && *name == "vdc" {
+                continue;
+            }
             let dev = Path::new("/dev").join(name);
             fs::set_permissions(&dev, fs::Permissions::from_mode(0o400))?;
             chown(&dev, Some(uid), Some(uid))?;
@@ -227,7 +283,35 @@ impl Machine {
         Ok(())
     }
 
+    pub fn shutdown(&mut self) -> io::Result<()> {
+        self.request(json!({"execute":"system_powerdown"}))?;
+        Ok(())
+    }
+
+    pub fn progress(&mut self) -> io::Result<()> {
+        let stats = self.request(json!({"execute":"query-blockstats"}))?;
+        if let Some(disks) = stats.as_array() {
+            for disk in disks {
+                if disk["device"] == "test" {
+                    println!(
+                        "OW_LINUX_APP_IO read={} written={}",
+                        disk["stats"]["rd_bytes"], disk["stats"]["wr_bytes"]
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn reset_capture(&mut self) {
+        self.last.clear();
+    }
+
     pub fn capture(&mut self) -> io::Result<Option<Vec<u8>>> {
+        self.capture_raw()?.map(super::frame::encode).transpose()
+    }
+
+    pub fn capture_raw(&mut self) -> io::Result<Option<&[u8]>> {
         self.request(json!({"execute":"screendump","arguments":{"filename":PPM,"format":"ppm"}}))?;
         let path = Path::new(self.kind.home()).join(PPM);
         // Linux x86-64 O_NOFOLLOW | O_NONBLOCK. The VM's uid owns this directory.
@@ -245,9 +329,8 @@ impl Machine {
         if self.last == buf {
             return Ok(None);
         }
-        let png = super::frame::encode(&buf)?;
         self.last = buf;
-        Ok(Some(png))
+        Ok(Some(&self.last))
     }
 
     pub fn alive(&mut self) -> io::Result<bool> {
@@ -288,8 +371,55 @@ mod tests {
         }
     }
     #[test]
+    fn preview_never_opens_the_base_for_writes() {
+        assert!(approved(
+            "1",
+            "ow-win-preview",
+            "ow-win-preview",
+            "134217728"
+        ));
+        assert!(!approved(
+            "0",
+            "ow-win-preview",
+            "ow-win-preview",
+            "134217728"
+        ));
+        assert!(!approved(
+            "1",
+            "ow-win-preview",
+            "ow-win-preview",
+            "134217727"
+        ));
+        assert!(!approved("1", "ow-win-vars", "ow-win-vars", "4096"));
+        assert!(approved("1", "ow-win-vars", "ow-win-vars", "1056"));
+        assert!(!approved("1", "ow-win-tools", "ow-win-tools", "134217728"));
+        let args = Kind::Apps.args();
+        let drives: Vec<_> = args
+            .windows(2)
+            .filter(|p| p[0] == "-drive")
+            .map(|p| p[1].as_str())
+            .collect();
+        assert_eq!(drives.len(), 4);
+        assert_eq!(
+            drives[2],
+            "if=none,id=test,format=raw,file=/dev/vda,snapshot=on"
+        );
+        assert_eq!(
+            drives[3],
+            "if=none,id=tools,format=raw,readonly=on,file=/dev/vdb"
+        );
+        assert!(args.windows(2).any(|p| p == ["-nic", "none"]));
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.contains("/dev/vdc") || a.contains("hostfwd"))
+        );
+        assert_ne!(Kind::Apps.uid(), Kind::Sierra.uid());
+    }
+
+    #[test]
     fn guests_receive_only_their_own_optical_drives() {
-        for kind in [Kind::Windows, Kind::Sierra] {
+        for kind in [Kind::Windows, Kind::Sierra, Kind::SierraConsole] {
             let args = kind.args();
             let option = |s: &str| args[args.iter().position(|v| v == s).unwrap() + 1].as_str();
             assert_eq!(option("-nic"), "none");
@@ -305,8 +435,10 @@ mod tests {
             }
             if kind == Kind::Windows {
                 assert_eq!(names, ["/dev/vda"]);
-            } else {
+            } else if kind == Kind::Sierra {
                 assert_eq!(names, ["/dev/vdb", "/dev/vdc"]);
+            } else {
+                assert_eq!(names, ["/dev/vdd", "/dev/vde"]);
             }
         }
     }

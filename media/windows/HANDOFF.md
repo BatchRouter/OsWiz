@@ -39,8 +39,10 @@ match, and all Windows disk, DVD and tools checks still apply. The boot
 payload on the older disc is never executed. Leave the variable unset
 for the usual single-image boot.
 
-For a separate test where the Linux guest owns both read-only VMs, see
-[GuestWiz](../guestwiz/README.md).
+For two read-only installers or a prepared Windows preview with a
+separate Sierra console running inside the Linux guest, see
+[GuestWiz](../guestwiz/README.md). These experimental modes expose
+only the display and serial log to the host.
 
 ## Build a standalone CD
 

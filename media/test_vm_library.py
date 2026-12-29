@@ -439,6 +439,44 @@ class LibraryTests(unittest.TestCase):
                 self.assertEqual(cmd[cmd.index(flag)+1], self.key)
             self.assertFalse(Path(cmd[cmd.index("--state")+1]).exists())
 
+    def test_linux_app_picker_never_prepares_or_starts_without_confirmation(self):
+        build = self.register()
+        tk = Mock()
+        tk.ttk.Combobox.return_value.current.return_value = 0
+        tk.BooleanVar.side_effect = lambda **kw: Mock(get=Mock(return_value=kw["value"]))
+        with patch.dict(sys.modules, tkinter=tk), patch.object(lib.subprocess, "Popen") as launch, \
+                patch.dict(os.environ, OSWIZ_HANDOFF_PREVIEW="1", OSWIZ_LINUX_APPS="1",
+                           OSWIZ_HANDOFF_SHA256="4"*64):
+            lib.picker(Mock(), self.root)
+            chosen = next(b.kwargs["command"] for b in tk.ttk.Button.call_args_list
+                          if b.kwargs.get("text") == "Run prepared Windows apps inside Linux")
+            chosen()
+            launch.assert_not_called()
+            tk.messagebox.showerror.assert_called_once()
+            opts = dict(handoff=True, preload=True, linux_apps=True)
+            for flags in ({"mac": True}, {"handoff": False}, {"preload": False},
+                          {"on_demand": True}, {"fast": True}):
+                with self.assertRaises(ValueError):
+                    lib.preview_command(self.root, self.key, **(opts | flags))
+            state = lib.preview_state(self.root, build, "d"*64)
+            self.assertFalse(state.exists())
+            lib.setup_state._mkdir(state)
+            lib.setup_state._write(state / "state.json", b"fixture")
+            confirm = tk.messagebox.askyesno
+            confirm.side_effect = [False, True]
+            chosen()
+            launch.assert_not_called()
+            self.assertEqual(confirm.call_args.kwargs["default"], "no")
+            launch.return_value.poll.return_value = None
+            chosen()
+            chosen()
+            launch.assert_called_once()
+            cmd = launch.call_args.args[0]
+            for flag in ("--linux-apps", "--handoff", "--preload", str(state)):
+                self.assertIn(flag, cmd)
+            for flag in ("--on-demand", "--prepare", "--mac-apps"):
+                self.assertNotIn(flag, cmd)
+
     def test_linux_guest_picker_confirms_without_creating_a_disk(self):
         lib.library(self.root, create=True)
         build = lib.Build(str(self.path), self.key, "d"*64, None, "e"*64)

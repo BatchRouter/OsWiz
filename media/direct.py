@@ -190,7 +190,7 @@ if __name__ == "__main__":
     parser.add_argument("--app-overlay", type=Path, metavar="BUILD_DIR",
                         help="Include trusted local builds of setupwiz, wiz-surfaces and libwiz_header.so")
     parser.add_argument("--linux-guests", type=Path, metavar="BUILD_DIR",
-                        help="Include the private diskless GuestWiz supervisor and local QEMU runtime")
+                        help="Include the private GuestWiz supervisor and local QEMU runtime")
     args = parser.parse_args()
     print(assemble(args.base, args.sha256.lower(), args.kernelwiz.read_bytes(), args.ports.read_bytes(),
                    args.output, app_overlay=args.app_overlay, linux_guests=args.linux_guests))

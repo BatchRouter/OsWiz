@@ -509,6 +509,61 @@ class InstalledAppsTests(unittest.TestCase):
         self.embedded = self.enterContext(patch.object(apps, "serve_embedded"))
         return args
 
+    def test_linux_prepared_session_uses_one_outer_vm_and_no_host_relay(self):
+        args = self.preview_session()
+        args.linux_apps = args.handoff = True
+        demand = Mock(args=apps.SimpleNamespace(preload=True, prepare=False, on_demand=False))
+        self.desktop.transcript.return_value = ""
+        with patch("direct_desktop.process", return_value=nullcontext((self.desktop, None))) as start, \
+                patch.object(apps, "cable", side_effect=AssertionError("unexpected host cable")), \
+                patch.object(apps.setup_host, "wait_shell") as wait:
+            apps.run(args, preview=True, demand=demand)
+        self.session.assert_called_once()
+        self.assertEqual(self.session.call_args.kwargs["preview_tools_sha256"], self.sha)
+        self.assertTrue(self.session.call_args.kwargs["resume"])
+        start.assert_called_once()
+        state, tools = start.call_args.kwargs["local_apps"]
+        self.assertIs(state, self.state)
+        self.assertNotEqual(tools, args.tools)
+        self.assertEqual(tools.name, "OSWIZTOOLS.iso")
+        wait.assert_called_once_with(self.desktop)
+        self.process.assert_not_called()
+        self.embedded.assert_not_called()
+        demand.greet.assert_not_called()
+        for key in ("prepare", "on_demand"):
+            with patch.object(demand.args, key, True), self.assertRaisesRegex(ValueError, "GuestWiz"):
+                apps.run(args, preview=True, demand=demand)
+        self.session.assert_called_once()
+
+    def test_guestwiz_uses_only_validated_sierra_extents_with_the_prepared_disk(self):
+        args = self.preview_session()
+        args.linux_apps = args.handoff = True
+        demand = Mock(args=apps.SimpleNamespace(preload=True, prepare=False, on_demand=False))
+        recovery = apps.SimpleNamespace(boot_standalone=False)
+        regions = (Mock(), Mock(), Mock())
+        self.desktop.transcript.return_value = ""
+        with patch("direct_desktop.process", return_value=nullcontext((self.desktop, None))) as start, \
+                patch("intel_preview.recovery_source", return_value=nullcontext(regions)) as checked, \
+                patch("intel_preview.app_console", side_effect=AssertionError("unexpected host console")), \
+                patch.object(apps.setup_host, "wait_shell"):
+            for separate in (False, True):
+                recovery.boot_standalone = separate
+                apps.run(args, preview=True, demand=demand, recovery=recovery)
+                base, request, dvd = checked.call_args.args
+                self.assertIs(request, recovery)
+                self.assertEqual(dvd, args.dvd_sha256)
+                self.assertIs(start.call_args.args[1], base if separate else regions[0])
+                self.assertIs(start.call_args.kwargs["local_sierra"], regions)
+                self.assertIs(start.call_args.kwargs["local_apps"][0], self.state)
+            self.assertEqual(start.call_count, 2)
+            checked.side_effect = ValueError("unverified media")
+            with self.assertRaisesRegex(ValueError, "unverified media"):
+                apps.run(args, preview=True, demand=demand, recovery=recovery)
+            self.assertEqual(start.call_count, 2)
+            self.assertEqual(self.session.call_count, 2)
+        self.process.assert_not_called()
+        self.embedded.assert_not_called()
+
     def test_on_demand_close_never_opens_disk_or_starts_windows(self):
         args = self.preview_session()
         demand = Mock()

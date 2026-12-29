@@ -209,7 +209,9 @@ def preview_state(root, build, tools):
 
 def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=False,
                     prepare_warm=False, auto_warm=False, preload=False, handoff=False,
-                    intel_recovery=None):
+                    intel_recovery=None, linux_apps=False):
+    if linux_apps and (not handoff or not preload or mac):
+        raise ValueError("GuestWiz needs --handoff --preload without a separate Mac guest")
     accelerated = fast or handoff
     if intel_recovery is not None and (not handoff or mac or prepare_warm):
         raise ValueError("Local recovery requires the handoff desktop without an external Mac feed")
@@ -249,6 +251,8 @@ def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=F
         args.append("--on-demand")
     if preload:
         args.append("--preload")
+    if linux_apps:
+        args.append("--linux-apps")
     if fast:
         args.append("--fast")
     if handoff:
@@ -448,6 +452,11 @@ def picker(parent, root, preferred=None, *, standalone=False):
             box, text="Boot KernelWiz and hand off to Linux (WHPX CPU, software graphics)", variable=handoff)
         boot_preview.grid(sticky="w", pady=(6, 0))
         previews.append(boot_preview)
+        if os.environ.get("OSWIZ_LINUX_APPS") == "1":
+            local_apps = ttk.Button(box, text="Run prepared Windows apps inside Linux",
+                                    command=lambda: start(preview=True, linux_apps=True))
+            local_apps.grid(sticky="w", pady=(6, 0))
+            previews.append(local_apps)
     if os.environ.get("OSWIZ_FAST_PREVIEW") == "1":
         gpu = tk.BooleanVar(master=window, value=False)
         fast_preview = ttk.Checkbutton(
@@ -495,7 +504,7 @@ def picker(parent, root, preferred=None, *, standalone=False):
     buttons.grid(sticky="e")
     running = False
     def start(apps=False, mac=False, preview=False, intel=False, both=False, on_demand=False,
-              sierra=False, linux_guests=False):
+              sierra=False, linux_guests=False, linux_apps=False):
         nonlocal running
         if running:
             return
@@ -515,6 +524,19 @@ def picker(parent, root, preferred=None, *, standalone=False):
                 if not messagebox.askyesno("Diskless boot test", message + " in offline test VMs?\n\n"
                         "Only use media you trust. No installation disk or networking is attached. "
                         "The display is read only. EFI startup does not establish macOS compatibility.",
+                        parent=window, default="no"):
+                    return
+            elif linux_apps:
+                if handoff is None or not handoff.get() or (gpu and gpu.get()):
+                    raise ValueError("Enable KernelWiz handoff to run Windows inside Linux.")
+                cmd = preview_command(root, build.iso, handoff=True, preload=True, auto_warm=True,
+                                      linux_apps=True, intel_recovery=build.iso if build.intel else None)
+                mode = ("Include the read-only Sierra console and allow 10 GiB of RAM. " if build.intel
+                        else "Allow 8 GiB of RAM. ")
+                if not messagebox.askyesno("Run Windows inside Linux",
+                        "Boot the existing offline Tiny11 preview inside OsWiz? GuestWiz uses software CPU "
+                        "emulation. " + mode + "Expect a long startup. Windows signs in automatically as "
+                        "Administrator. All session changes are temporary. Use test data only.",
                         parent=window, default="no"):
                     return
             elif preview:
@@ -557,7 +579,8 @@ def picker(parent, root, preferred=None, *, standalone=False):
         apps_button.state(["disabled"])
         include.state(["disabled"])
         overlay.state(["disabled"])
-        details.set("Starting Sierra and ShellWiz. Choose a Windows app to start Tiny11." if sierra else
+        details.set("Starting Windows inside OsWiz. Choose an app in ShellWiz while it boots." if linux_apps else
+                    "Starting Sierra and ShellWiz. Choose a Windows app to start Tiny11." if sierra else
                     "Starting the diskless test. Close the OsWiz VM window to stop all test guests." if intel else
                     "Starting ShellWiz. Choose a Windows app in Linux to start Windows. Keep the terminal open."
                     if on_demand else
@@ -656,6 +679,8 @@ def main():
                         help="With --preview-apps, defer Windows preparation and boot until a Windows app is selected in ShellWiz")
     parser.add_argument("--preload", action="store_true",
                         help="With --preview-apps and --fast or --handoff, start Windows as ShellWiz opens")
+    parser.add_argument("--linux-apps", action="store_true",
+                        help="Use GuestWiz with --preview-apps --handoff --preload on a prepared disk")
     parser.add_argument("--temporary", action="store_true", help="Discard Windows changes after --apps")
     desktop = parser.add_mutually_exclusive_group()
     desktop.add_argument("--handoff", action="store_true",
@@ -678,6 +703,8 @@ def main():
             raise ValueError("Select --library and provide --iso-sha256 only with --register")
         if args.on_demand and not args.preview_apps:
             raise ValueError("--on-demand requires --preview-apps")
+        if args.linux_apps and not args.preview_apps:
+            raise ValueError("--linux-apps requires --preview-apps")
         if args.intel_recovery is not None and not args.preview_apps:
             raise ValueError("--intel-recovery requires --preview-apps")
         accelerated = args.fast or args.handoff
@@ -708,7 +735,8 @@ def main():
             sys.exit(subprocess.call(preview_command(args.library, args.preview_apps, mac=args.mac,
                                                      on_demand=args.on_demand, fast=args.fast, warm=args.warm,
                                                      prepare_warm=args.prepare_warm, preload=args.preload,
-                                                     handoff=args.handoff, intel_recovery=args.intel_recovery)))
+                                                     handoff=args.handoff, intel_recovery=args.intel_recovery,
+                                                     linux_apps=args.linux_apps)))
         else:
             cmd = command(args.library, args.boot or args.apps, apps=bool(args.apps),
                           mac=args.mac, mac_console=args.mac_console, temporary=args.temporary)

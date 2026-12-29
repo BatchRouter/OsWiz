@@ -1,4 +1,5 @@
-//! Single-use, diskless SetupWiz service inside the Linux initramfs.
+//! Single-use SetupWiz service inside the Linux initramfs.
+mod apps;
 mod frame;
 mod machine;
 
@@ -71,7 +72,7 @@ impl Channel {
 
 fn preview(panel: &mut UnixStream) -> io::Result<()> {
     stage(panel, 1, "OsWiz Linux is checking the read-only drives")?;
-    machine::check_discs()?;
+    machine::check_discs(&[Kind::Windows, Kind::Sierra])?;
     stage(panel, 2, "Starting Sierra recovery inside OsWiz")?;
     let mut mac = Machine::start(Kind::Sierra)?;
     stage(panel, 3, "Starting Tiny11 inside OsWiz")?;
@@ -128,6 +129,26 @@ fn preview(panel: &mut UnixStream) -> io::Result<()> {
     }
 }
 
+fn recovery_console() -> io::Result<()> {
+    machine::check_discs(&[Kind::Apps, Kind::SierraConsole])?;
+    let path = "/run/wiz/macos.sock";
+    let listener = UnixListener::bind(path)?;
+    println!("OW_LINUX_SIERRA_READY");
+    let (mut viewer, _) = listener.accept()?;
+    drop(listener);
+    fs::remove_file(path)?;
+    viewer.set_write_timeout(Some(Duration::from_secs(8)))?;
+    let mut vm = Machine::start(Kind::SierraConsole)?;
+    let mut output = frame::Console::default();
+    while vm.alive()? {
+        if let Some(frame) = vm.capture_raw()? {
+            output.write(&mut viewer, frame)?;
+        }
+        std::thread::sleep(Duration::from_millis(750));
+    }
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     if !fs::read_to_string("/proc/cmdline")?
         .split_whitespace()
@@ -136,7 +157,17 @@ fn main() -> io::Result<()> {
     {
         return invalid("requires the OsWiz handoff desktop");
     }
+    if std::env::args().nth(1).as_deref() == Some("sierra-console") {
+        return recovery_console();
+    }
     let socket = "/run/wiz/windows.sock";
+    let apps = fs::read_to_string("/sys/block/vda/serial")?.trim_end() == "ow-win-preview";
+    let surfaces = if apps {
+        machine::check_discs(&[Kind::Apps])?;
+        Some(UnixListener::bind("/run/wiz/surfaces.sock")?)
+    } else {
+        None
+    };
     let listener = UnixListener::bind(socket)?;
     println!("OW_LINUX_MANAGER_READY");
     let (mut panel, _) = listener.accept()?;
@@ -144,9 +175,13 @@ fn main() -> io::Result<()> {
     fs::remove_file(socket)?;
     panel.set_write_timeout(Some(Duration::from_secs(5)))?;
     panel.set_read_timeout(Some(Duration::from_secs(30)))?;
-    authorize(&mut panel)?;
-    println!("OW_LINUX_PREVIEW_REQUEST");
-    let result = preview(&mut panel);
+    let result = if let Some(surfaces) = surfaces {
+        apps::run(&mut panel, surfaces)
+    } else {
+        authorize(&mut panel)?;
+        println!("OW_LINUX_PREVIEW_REQUEST");
+        preview(&mut panel)
+    };
     if result.is_err() {
         let _ = stage(
             &mut panel,

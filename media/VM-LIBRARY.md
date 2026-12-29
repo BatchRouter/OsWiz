@@ -199,6 +199,16 @@ is acceptable after enrollment. Registration errors leave the published
 ISO intact. Register it with its trusted digest after fixing the reported
 problem.
 
+### Experimental Windows apps managed by Linux
+
+An updated [GuestWiz desktop](guestwiz/README.md#run-an-existing-windows-preview-in-linux)
+can use `--preview-apps` with `--handoff --preload --linux-apps`. Start
+with an existing offline preview. The launcher checks its enrollment
+and holds the lock while Linux uses a RAM snapshot. Add `--warm` for
+an existing prepared copy and `--intel-recovery` with a compatible
+combined disc digest to start Sierra inside the same Linux VM.
+The Windows app test on the host remains the faster option here.
+
 The launcher currently depends on the Windows host, WHPX and the kit.
 Booting the ISO alone on a laptop does not provide orchestration for the
 companion VMs. Keep media, VM state and captured frames out of Git.

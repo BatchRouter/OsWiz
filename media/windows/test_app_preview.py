@@ -28,6 +28,18 @@ class PreviewTests(unittest.TestCase):
         self.disc = self.enterContext(patch.object(preview.whpx, "Disc"))
         self.enterContext(patch.object(preview.sys, "stdout", io.StringIO()))
 
+    def test_linux_owned_apps_are_only_for_a_prepared_handoff(self):
+        opts = self.argv + ["--linux-apps"]
+        with patch.object(preview.sys, "stderr", io.StringIO()):
+            for flags in ([], ["--fast", "--preload"], ["--handoff", "--on-demand"],
+                          ["--handoff", "--preload", "--mac-apps", "--inside-oswiz"],
+                          ["--handoff", "--preload"] + self.install):
+                with self.subTest(flags), self.assertRaises(SystemExit):
+                    preview.arguments(opts + flags)
+        preview.run(preview.arguments(opts + ["--handoff", "--preload"]))
+        self.assertTrue(self.launch.call_args.args[0].linux_apps)
+        self.assertTrue(self.launch.call_args.kwargs["preview"])
+
     def test_explicit_opt_in_and_disjoint_inputs(self):
         with patch.object(preview.sys, "stderr", io.StringIO()):
             for bad in (self.argv[1:], self.argv[:-2], self.argv + self.install[:-2],

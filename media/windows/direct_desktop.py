@@ -37,16 +37,24 @@ class Desktop(fast_desktop.Desktop):
 CHANNELS = ("display", "windows", "surfaces", "macos")
 
 
-def optical_views(cd, regions):
-    """Expose just three read-only raw slices to Linux, in fixed PCI order."""
-    windows, intel, recovery = regions
+def optical_views(cd, regions, *, beside_apps=False):
+    """Expose verified read-only optical slices to Linux in fixed PCI order."""
+    if beside_apps:
+        intel, recovery = regions
+        drives = ("ow-sierra", "ow-base")
+        address = 14
+    else:
+        windows, intel, recovery = regions
+        drives = ("ow-tiny11", "ow-sierra", "ow-base")
+        address = 11
+        if (windows.start + windows.length > intel.start
+                and intel.start + intel.length > windows.start):
+            raise ValueError("Invalid Linux optical layout")
     if (recovery.start < intel.start + 16 * 2048
-            or recovery.start + recovery.length > intel.start + intel.length
-            or not (windows.start + windows.length <= intel.start
-                    or intel.start + intel.length <= windows.start)):
+            or recovery.start + recovery.length > intel.start + intel.length):
         raise ValueError("Invalid Linux optical layout")
     args = []
-    for i, (serial, extent) in enumerate(zip(("ow-tiny11", "ow-sierra", "ow-base"), regions)):
+    for i, (serial, extent) in enumerate(zip(drives, regions)):
         if (min(extent.start, extent.length) < 16 * 2048 or extent.start % 2048 or extent.length % 2048
                 or extent.start + extent.length > cd.identity.st_size):
             raise ValueError("Invalid Linux optical extent")
@@ -54,11 +62,26 @@ def optical_views(cd, regions):
                 "offset": extent.start, "size": extent.length,
                 "file": {"driver": "file", "filename": str(cd.path.absolute()), "read-only": True}}
         args.extend(["-blockdev", json.dumps(node), "-device",
+                     f"virtio-blk-pci,drive={serial},serial={serial},addr=0x{address+i:x}"])
+    return args
+
+
+def app_views(state, tools):
+    """Only for an enrolled preview held under setup_state.session's lock."""
+    if not state.resumed or state.disk.stat().st_size != (64 << 30) or state.variables.stat().st_size != 540672:
+        raise ValueError("Expected the existing 64 GiB Tiny11 preview and its UEFI variables")
+    args = []
+    for i, (serial, path) in enumerate((("ow-win-preview", state.disk),
+                                        ("ow-win-tools", tools), ("ow-win-vars", state.variables))):
+        node = {"driver": "raw", "node-name": serial, "read-only": True,
+                "file": {"driver": "file", "filename": str(path.absolute()), "read-only": True}}
+        args.extend(["-blockdev", json.dumps(node), "-device",
                      f"virtio-blk-pci,drive={serial},serial={serial},addr=0x{11+i:x}"])
     return args
 
 
-def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None):
+def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None, local_apps=None,
+            local_sierra=None):
     # Caller has already verified the full CD and original enrollment digest.
     if cd.meta.get("desktop_mode") != "kernelwiz-handoff-v1":
         raise ValueError("Expected a KernelWiz handoff CD")
@@ -77,6 +100,12 @@ def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None):
         if mac_apps or not installer:
             raise ValueError("Linux guest management uses only the display port")
         names = ["display"]
+    if local_apps is not None:
+        if mac_apps or installer or local_pair is not None:
+            raise ValueError("The Linux app preview requires its own isolated desktop")
+        names = ["display"]
+    elif local_sierra is not None:
+        raise ValueError("The local Sierra console requires a Linux app preview")
     cmd = [qemu, "-no-user-config", "-nodefaults", "-no-reboot", "-machine", "q35",
            "-accel", "whpx", "-cpu", "host", "-smp", "4", "-m", "2560", "-nic", "none",
            "-display", "none", "-monitor", "none", "-S", "-device", "VGA",
@@ -84,9 +113,16 @@ def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None):
            "-boot", "order=d,strict=on", "-drive",
            "media=cdrom,format=raw,if=ide,index=2,readonly=on,file=" + str(cd.path.absolute()).replace(",", ",,"),
            "-device", "virtio-serial-pci,id=wiz,addr=0xa"]
-    if local_pair is not None:
+    if local_pair is not None or local_apps is not None:
         cmd[cmd.index("-m") + 1] = "7680"
         cmd[cmd.index("-smp") + 1] = "6"
+    if local_apps is not None:
+        cmd += app_views(*local_apps)
+    if local_sierra is not None:
+        cmd[cmd.index("-m") + 1] = "9728"
+        source, intel, recovery = local_sierra
+        cmd += optical_views(source, (intel, recovery), beside_apps=True)
+    if local_pair is not None:
         source, windows, intel, recovery = local_pair
         cmd += optical_views(source, (windows, intel, recovery))
     for name in names:
@@ -117,8 +153,10 @@ def verify(text, mac_apps, *, installer=False, local_pair=False):
 
 
 @contextmanager
-def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_pair=None):
-    cmd, names = command(qemu, cd, mac_apps=mac_apps, installer=installer, local_pair=local_pair)
+def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_pair=None, local_apps=None,
+            local_sierra=None):
+    cmd, names = command(qemu, cd, mac_apps=mac_apps, installer=installer, local_pair=local_pair,
+                         local_apps=local_apps, local_sierra=local_sierra)
     viewer = whpx.pinned(Path(__file__).resolve().parents[2] / "Advanced/vmwiz.exe",
                          os.environ.get("OSWIZ_VIEWER_SHA256", ""))
     print("Booting KernelWiz. Linux takes over the VM. WHPX accelerates the Linux CPUs. "
@@ -142,7 +180,10 @@ def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_
                 if (time.monotonic() >= end or not reader.is_alive() or session.vm.poll() is not None
                         or any(s in data for s in ("KW_HANDOFF_REJECT", "KERNELWIZ_PANIC", "KWL_DESKTOP_FAIL"))):
                     raise RuntimeError("KernelWiz handoff failed. " + data[-1200:])
-            verify(desktop.transcript(), mac_apps, installer=installer, local_pair=local_pair is not None)
+            if local_sierra is not None and "OW_LINUX_SIERRA_READY" not in desktop.transcript().splitlines():
+                raise RuntimeError("The handoff CD has no active Linux Sierra console")
+            verify(desktop.transcript(), mac_apps or local_sierra is not None, installer=installer,
+                   local_pair=local_pair is not None or local_apps is not None)
             cd.unchanged()
             timer.cancel()
             view.start()

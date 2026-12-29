@@ -341,16 +341,23 @@ impl Setup {
         let running = self.runner.is_some();
         let idle = self.on_demand && self.linked.is_some();
         let live = running && self.texture.is_some();
-        let provider = (running && !idle).then(launcher::provider).flatten();
+        let provider = (running && !idle && !self.shutting_down)
+            .then(launcher::provider)
+            .flatten();
         let linked = provider.is_some();
+        let startup =
+            self.local_preview && running && !linked && !self.shutting_down && self.number < 4;
         let about = provider == Some(launcher::Provider::Wzl3);
         if linked {
             self.wake = None;
+            if self.preview {
+                self.texture = None;
+            }
         }
         if linked && let Some(app) = self.queued.take() {
             self.request_app(app);
         }
-        if !running {
+        if !running || self.shutting_down {
             self.queued = None;
         }
         let mut back = false;
@@ -375,6 +382,14 @@ impl Setup {
                             .clicked()
                         {
                             self.drawer = !self.drawer;
+                            if startup {
+                                if self.drawer {
+                                    self.send_console(b"V");
+                                } else {
+                                    self.send_console(b"v");
+                                    self.texture = None;
+                                }
+                            }
                         }
                         if !self.preview
                             && ui
@@ -421,12 +436,20 @@ impl Setup {
                             }
                         } else if running && self.on_demand && (self.preparing || self.number < 3) {
                             ui.label(text("Keep OsWiz open", 13., p.muted));
+                        } else if self.shutting_down {
+                            if ui
+                                .add(Action::secondary(Icon::Close, "Discard Windows session"))
+                                .clicked()
+                            {
+                                self.send_console(b"X");
+                            }
                         } else if running {
                             if ui
                                 .add(Action::secondary(Icon::Power, "Shut down Windows"))
                                 .clicked()
                             {
                                 self.queued = None;
+                                self.shutting_down = self.local_preview;
                                 self.send_console(b"H");
                                 self.record("Requested Windows shutdown");
                             }
@@ -444,12 +467,18 @@ impl Setup {
                     ("Windows is off", "Open an app here or in ShellWiz search to start the offline preview.")
                 } else if !running {
                     ("Session ended", self.status.as_str())
+                } else if self.shutting_down {
+                    ("Shutting down Windows", "If Windows stops responding, discard the temporary session to stay in ShellWiz.")
                 } else if about {
                     ("Connected to Windows", "Open an app here. ShellWiz search also offers Notepad and Character Map.")
                 } else if linked {
                     ("Connected to Windows", "Open an app here or find it in ShellWiz search.")
                 } else if self.on_demand && self.preparing {
                     ("Preparing Windows", self.status.as_str())
+                } else if startup && self.drawer {
+                    ("Windows startup", "Read only. Close Session log to return to the app list.")
+                } else if startup {
+                    ("Starting Windows in Linux", "Choose an app now. Open Session log to watch startup.")
                 } else if self.preview {
                     ("Starting Windows", "Choose an app to open automatically when Windows is ready.")
                 } else {
@@ -457,6 +486,26 @@ impl Setup {
                 };
                 ui.label(text(heading, 21., p.text).strong());
                 ui.label(text(detail, 14., p.muted));
+                if startup && self.drawer {
+                    ui.add_space(8.);
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 170.), Sense::hover());
+                    let painter = ui.painter();
+                    painter.rect_filled(r, 8, DARK);
+                    if let Some(tex) = &self.texture {
+                        let size = tex.size_vec2();
+                        let scale = (r.width() / size.x).min(r.height() / size.y);
+                        painter.image(tex.id(), Rect::from_center_size(r.center(), size * scale),
+                            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), WHITE);
+                    } else {
+                        painter.text(r.center(), Align2::CENTER_CENTER, "Waiting for a startup frame",
+                            FontId::proportional(14.), WHITE);
+                    }
+                    ui.add_space(8.);
+                    for entry in self.log.iter().rev() {
+                        ui.label(text(entry, 13., p.muted).monospace());
+                    }
+                    return;
+                }
                 if running && self.preparing && let Some((step, total)) = self.install {
                     ui.add_space(5.);
                     ui.add(ProgressBar::new(f32::from(step-1)/f32::from(total))
@@ -474,7 +523,7 @@ impl Setup {
                             continue;
                         }
                         let pending = self.queued == Some(app);
-                        let enabled = idle || linked || (running && self.preview);
+                        let enabled = !self.shutting_down && (idle || linked || (running && self.preview));
                         let label = if pending { "Cancel" } else if idle && self.preparing { "Set up and open" } else if idle || linked { "Open" } else { "Open when ready" };
                         let action = if pending { Icon::Close } else { Icon::Open };
                         let row = Row::new(app.name()).line(desc).icon(icon).chosen(pending);

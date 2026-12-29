@@ -57,6 +57,52 @@ class HandoffTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "handoff CD"):
             direct.command("qemu", self.cd)
 
+    def test_linux_app_preview_only_exposes_read_only_preview_devices(self):
+        def fake(name, size):
+            file = Mock()
+            file.absolute.return_value = Path(name).absolute()
+            file.stat.return_value.st_size = size
+            return file
+        state = SimpleNamespace(resumed=True, disk=fake("a,b.raw", 64 << 30), variables=fake("vars.fd", 540672))
+        local = (state, Path("tools.iso"))
+        cmd, ports = direct.command("qemu", self.cd, local_apps=local)
+        self.assertEqual(ports, ["display"])
+        self.assertEqual(cmd.count("-drive"), 1)
+        self.assertEqual(cmd[cmd.index("-nic")+1], "none")
+        for token in ("surfaces.sock", "windows.sock", "provider.sock", "-virtfs"):
+            self.assertNotIn(token, " ".join(cmd))
+        nodes = [json.loads(cmd[i+1]) for i, v in enumerate(cmd) if v == "-blockdev"]
+        self.assertEqual([n["node-name"] for n in nodes], ["ow-win-preview", "ow-win-tools", "ow-win-vars"])
+        for node, path in zip(nodes, ("a,b.raw", "tools.iso", "vars.fd")):
+            self.assertTrue(node["read-only"] and node["file"]["read-only"])
+            self.assertEqual(node["file"]["filename"], str(Path(path).absolute()))
+        self.cd.identity = SimpleNamespace(st_size=256*2048)
+        intel = SimpleNamespace(start=32*2048, length=128*2048)
+        volume = SimpleNamespace(start=64*2048, length=64*2048)
+        sierra = (self.cd, intel, volume)
+        cmd, ports = direct.command("qemu", self.cd, local_apps=local, local_sierra=sierra)
+        self.assertEqual(ports, ["display"])
+        self.assertNotIn("macos.sock", " ".join(cmd))
+        nodes = [json.loads(cmd[i+1]) for i, v in enumerate(cmd) if v == "-blockdev"]
+        self.assertEqual(len(nodes), 5)
+        self.assertEqual([n["node-name"] for n in nodes[3:]], ["ow-sierra", "ow-base"])
+        self.assertTrue(all(n["read-only"] and n["file"]["read-only"] for n in nodes))
+        self.assertEqual([n["offset"] for n in nodes[3:]], [intel.start, volume.start])
+        with self.assertRaises(ValueError):
+            direct.command("qemu", self.cd, local_sierra=sierra)
+        with self.assertRaises(ValueError):
+            direct.command("qemu", self.cd, local_apps=local, local_sierra=(self.cd, volume, intel))
+        for flags in ({"installer": True}, {"mac_apps": True}, {"local_pair": ()}):
+            with self.assertRaises(ValueError):
+                direct.command("qemu", self.cd, local_apps=local, **flags)
+        state.resumed = False
+        with self.assertRaises(ValueError):
+            direct.command("qemu", self.cd, local_apps=local)
+        state.resumed = True
+        state.disk.stat.return_value.st_size = 512
+        with self.assertRaises(ValueError):
+            direct.command("qemu", self.cd, local_apps=local)
+
     def test_linux_owns_both_guests_with_only_display_connected(self):
         def part(start, length):
             return SimpleNamespace(start=start*2048, length=length*2048)

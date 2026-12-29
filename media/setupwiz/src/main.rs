@@ -38,6 +38,8 @@ enum Step {
 struct Setup {
     app_session: bool,
     preview: bool,
+    local_preview: bool,
+    shutting_down: bool,
     on_demand: bool,
     preparing: bool,
     wake: Option<launcher::Wake>,
@@ -91,6 +93,7 @@ impl Setup {
         self.last_frame = None;
         self.status = "Connecting to the local setup service".into();
         self.error = false;
+        self.shutting_down = false;
         self.number = 0;
         self.install = None;
         self.step = Step::Run;
@@ -160,7 +163,7 @@ impl Setup {
         while let Some(event) = self.runner.as_ref().and_then(|r| r.rx.try_recv().ok()) {
             match event {
                 Event::AppsReady => {
-                    if self.app_session {
+                    if self.app_session && !self.shutting_down {
                         self.status = "Your Windows apps are open in ShellWiz.".into();
                         self.record("Received the first Windows app window");
                         self.minimize(ctx);
@@ -234,6 +237,7 @@ impl Setup {
                 }
                 Event::End(success) => {
                     self.controlling = false;
+                    self.shutting_down = false;
                     self.wake = None;
                     if self.intel_preview {
                         self.mac_texture = None;
@@ -327,6 +331,8 @@ fn main() -> eframe::Result {
             Ok(Box::new(Setup {
                 app_session,
                 preview,
+                local_preview: preview
+                    && std::path::Path::new("/run/wiz/local-windows.apps").is_file(),
                 on_demand,
                 preparing: flags == 156,
                 wake,

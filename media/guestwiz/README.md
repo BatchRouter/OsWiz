@@ -1,13 +1,20 @@
 # GuestWiz inside OsWiz
 
 This experimental Rust service runs in the RAM-only OsWiz desktop.
+There are two launch profiles. The optical test starts two installer
+previews. The [app test](#run-an-existing-windows-preview-in-linux)
+boots a temporary copy of a prepared Windows system and can add the
+Sierra recovery console. Both use a single outer VM on the Windows host.
+
+## Watch both installers
+
 Choose **Boot both in Linux** on a Sierra build in the VM picker.
 KernelWiz hands control to Linux. ShellWiz opens SetupWiz, which requests
 one diskless preview. GuestWiz starts two local QEMU processes, sends
 their displays to SetupWiz, and owns both child lifetimes. Choose
 **Stop session** to return to the desktop.
 
-## What crosses the VM boundary
+### What crosses the VM boundary in the optical test
 
 The Windows launcher validates the combined image and its payloads,
 including the nested recovery volume. It starts one WHPX q35 machine
@@ -32,11 +39,75 @@ and stop command are accepted. Each stream has at most one frame awaiting
 acknowledgement. A live panel means the display connected. Check the
 screen to identify the actual boot stage.
 
-The older [Windows app preview](../windows/HANDOFF.md) still uses a
+The faster [Windows app preview](../windows/HANDOFF.md) still uses a
 separate accelerated Windows VM managed on the host. This diskless test
 cannot install an OS, run guest applications or provide GPU passthrough.
 The Intel test uses the [Sierra recovery profile](../macos/RECOVERY.md).
 Private media, QEMU runtime files and captured screens stay outside Git.
+
+## Run an existing Windows preview in Linux
+
+This is a slow boot experiment. Start with a trusted handoff desktop,
+the matching private guest tools, and an existing offline Tiny11 **preview**
+disk enrolled by the [VM library](../VM-LIBRARY.md). A saved personal VM
+cannot substitute for the preview. Windows signs in automatically as
+Administrator in the lab. Only use disposable data.
+
+Set `OSWIZ_LINUX_APPS=1` and `OSWIZ_HANDOFF_PREVIEW=1` in the kit,
+select the build that owns the preview and choose **Run prepared Windows
+apps inside Linux**. The picker prefers an existing prepared copy keyed
+by the build and tools digests. If the selected build includes Intel
+recovery the picker also requests the Sierra console. The command line
+can select the recovery media separately.
+
+```powershell
+python -B media/vm_library.py --preview-apps $BuildHash --handoff --preload --linux-apps
+python -B media/vm_library.py --preview-apps $BuildHash --handoff --preload --linux-apps --warm --intel-recovery $SierraHash
+```
+
+Use `--warm` only for an existing copy that reached the first Windows
+Setup restart. The two builds must have the same verified Tiny11 DVD.
+For older installer media, see the [desktop pin rules](../windows/HANDOFF.md#full-hd-desktop).
+An isolated launcher can still use the latest desktop for both guests.
+With a matching combined build the outer VM boots that disc directly.
+Without Sierra it boots the kit's standalone handoff CD.
+
+Choose **Notepad** or **Character Map** while Windows starts. Open
+**Session log** to see a read-only startup view. Close it to return to
+the app list. Video stops when the app channel connects. **Shut down
+Windows** sends an ACPI request. If the guest cannot finish shutting
+down, **Discard Windows session** ends only the temporary Windows VM.
+Closing VMWiz ends the entire desktop, including Sierra.
+
+### Device and process ownership
+
+The host verifies the media, takes the existing preview lock and starts a
+single WHPX Linux VM with six CPUs and 7680 MiB of RAM, or 9728 MiB with
+Sierra. The host connects the desktop display and serial log only. It
+does not launch a second VM or handle application events in this mode.
+
+| Device | Serial | Content | Use inside Linux |
+| --- | --- | --- | --- |
+| vda | ow-win-preview | Enrolled 64 GiB raw test disk | Temporary QEMU snapshot in RAM |
+| vdb | ow-win-tools | Verified private tools CD | Read-only DVD |
+| vdc | ow-win-vars | Enrolled firmware variables | Copied into the private runtime directory |
+| vdd | ow-sierra | Optional Intel EFI disc | Read-only DVD for Sierra |
+| vde | ow-base | Optional Sierra recovery volume | Read-only second DVD for Sierra |
+
+All five block devices are read-only at the outer boundary. The inner
+Windows VM has two emulated CPUs and 4 GiB of RAM. GuestWiz validates
+the app protocol on private Unix sockets inside Linux. It accepts a
+fixed launcher greeting, four window slots, bounded image updates,
+input to eligible windows and close or resize requests. A read-only
+utility only accepts close. The isolated Sierra process has 2 GiB and
+its own read-only viewer. It sends full frames when dimensions change
+and patches otherwise, preserving the local position of the window.
+No guest has a network adapter or a shared host directory.
+
+This profile needs a prior deployment. A standalone physical installation,
+fast nested CPU execution, Windows GPU acceleration and a usable Mac
+desktop remain open. The app channel and each guest boot must be
+verified separately.
 
 ## Build a private desktop
 
@@ -65,14 +136,17 @@ python3 -B media/direct.py "$BASE" "$BASE_SHA256" out/media/direct/kernelwiz.bin
 ```
 
 The input desktop must contain SetupWiz with the two-panel preview
-protocol. The optional overlay adds only the service, the pinned firmware,
+protocol. For the app test, include the updated [SetupWiz overlay](../windows/HANDOFF.md#update-the-windows-app-panel-in-the-handoff-cd)
+using `--app-overlay` **on the same authoring command** as `--linux-guests`.
+The base must also include the read-only EFI viewer for the optional Sierra
+console. The GuestWiz overlay adds the service, the pinned firmware,
 QEMU, its loader, selected libraries and three firmware support files.
 The build checks file structure and size, not the provenance of local
 programs. Use this base and its printed pin with the private media
 builder, regular Tiny11 with its matching report, and Sierra recovery.
 Use only media and binaries you trust.
 
-## Run
+## Run the optical test
 
 Set `OSWIZ_HANDOFF_PREVIEW=1` and `OSWIZ_LINUX_GUESTS=1` in the kit to
 enable the action. The verified kit must include the updated VMWiz and
