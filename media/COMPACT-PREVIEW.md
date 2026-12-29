@@ -1,4 +1,4 @@
-# Preview without saving
+# Preview a disc and optionally save it
 
 Try a new OsWiz desktop with your Tiny11 and Intel EFI installers before
 saving another large ISO. The builder opens one 1920 × 1080 QEMU window.
@@ -38,8 +38,26 @@ Choose **Preview without saving**. The output field is ignored.
 **Video connected** records the first frame from each guest. Read the
 actual screens to identify progress. **Stop session** returns to ShellWiz.
 Close QEMU to release the input files. Ctrl+Alt+G releases the mouse.
-Use [Create ISO](VM-LIBRARY.md) separately to make a portable disc.
-Only a saved combined ISO can be registered in the VM library.
+
+## Save the DVD from a successful session
+
+Choose a new **.iso** on a local drive with room for the entire logical
+DVD plus 64 MiB. Choose **Preview and save ISO** before starting. The
+optional Sierra diagnostics checkbox includes the pinned local loader in
+this export. Use it only with the supported Sierra recovery image.
+
+Wait for both displays, inspect the screens, choose **Stop session** and
+close the QEMU window after returning to ShellWiz. Leave the builder running.
+It checks the Linux verification and both clean guest exits, then writes the
+same sectors to a temporary file beside the requested output. It reopens
+the file, checks the manifest, payloads and whole-disc digest, and checks
+the sources before publishing. It never replaces an existing destination.
+Early closure leaves no export. A successful preview proves the video path
+and clean stop. It does not certify either OS installation.
+
+With a configured [VM library](VM-LIBRARY.md), the builder also registers
+the saved disc. A registration failure leaves the verified ISO in place.
+Use **Create ISO** for builds without a preview.
 
 ## Command line
 
@@ -47,6 +65,9 @@ Run from the repository root in PowerShell. Use absolute paths and
 digests from a trusted source. Set `$desktop` and `$desktopHash` to
 the new standalone desktop and its expected SHA-256. The examples only
 verify media. Replace `--check-only` with `--boot` to start the preview.
+Add `--save-after-preview $newIso` to that boot command to export it.
+Optionally add `--vm-library $library` to register the result. Exit status
+3 indicates a preview that ended before the export checks completed.
 
 ```powershell
 $base = @("--base-iso", $desktop, "--base-sha256", $desktopHash)

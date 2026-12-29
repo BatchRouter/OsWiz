@@ -1,4 +1,4 @@
-"""Preview Tiny11 and an Intel EFI disc inside OsWiz without saving a combined ISO."""
+"""Preview Tiny11 and Intel EFI in OsWiz and optionally save the exact verified DVD."""
 import argparse
 from contextlib import ExitStack, contextmanager
 import ctypes
@@ -17,7 +17,7 @@ from preview_locks import locked_file
 import setup_host
 import setup_state
 from builder import digest
-from compact_disc import LogicalDisc, Reader, Writer, author
+from compact_disc import LogicalDisc, Reader, Writer, author, check_destination, staged_preview
 from disc import Archive, Disc, SECTOR
 from macos import intel_media, recovery_iso
 from pack_windows import plan, verify
@@ -34,12 +34,19 @@ def arguments(argv=None):
     parser.add_argument("--intel-sha256")
     parser.add_argument("--source", type=Path, help="Reuse both installers from a combined ISO")
     parser.add_argument("--source-sha256")
+    parser.add_argument("--save-after-preview", type=Path, metavar="NEW.iso",
+                        help="After Stop session and VM exit, save the exact verified DVD")
+    parser.add_argument("--vm-library", type=Path, help="Register the exported ISO for Test in VM")
     parser.add_argument("--sierra-diagnostics", action="store_true",
                         help="Rebuild the temporary Sierra boot disc using a pinned local diagnostic loader")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--check-only", action="store_true", help="Verify without starting a VM")
     action.add_argument("--boot", action="store_true", help="Open the 1080p diskless preview")
     args = parser.parse_args(argv)
+    if args.save_after_preview and not args.boot:
+        parser.error("--save-after-preview requires --boot")
+    if args.vm_library and not args.save_after_preview:
+        parser.error("--vm-library requires --save-after-preview")
     pair = (args.tiny11_iso, args.tiny11_report, args.intel_iso, args.intel_sha256)
     if args.source is not None or args.source_sha256 is not None:
         if not (args.source and args.source_sha256) or any(x is not None for x in pair):
@@ -160,6 +167,7 @@ def prepare(args, folder):
         if path.read_bytes() != data:
             raise ValueError("Optical descriptor changed during preparation")
         view = stack.enter_context(LogicalDisc(runs))
+        view.preview_sha256 = sha
         base.unchanged()
         if args.source is not None:
             original.unchanged()
@@ -197,13 +205,39 @@ def scratch_root(tmp):
     return resolved
 
 
+class IncompletePreview(RuntimeError):
+    """The preview ended before both displays and a clean stop were observed."""
+
+
+def completed_preview(transcript):
+    lines = transcript.splitlines()
+    if any(line.startswith(("OW_LINUX_SESSION_ERROR", "OW_LINUX_MANAGER_FAILED",
+                            "OW_LINUX_PREVIEW_LOST", "OW_LINUX_GUEST_PANIC")) for line in lines):
+        return False
+    try:
+        checked = lines.index("OW_LINUX_DVD_VERIFIED")
+        live = lines.index("OW_LINUX_DUAL_VIDEO", checked + 1)
+        ended = lines.index("OW_LINUX_PREVIEW_ENDED", live + 1)
+    except ValueError:
+        return False
+    stopped = lines[live + 1:ended]
+    return ("OW_LINUX_GUEST_STOPPED Windows exit status: 0" in stopped
+            and any(f"OW_LINUX_GUEST_STOPPED {kind} exit status: 0" in stopped
+                    for kind in ("Sierra", "IntelEfi")))
+
+
 def run(args):
     if sys.platform != "win32":
         raise ValueError("The compact preview uses Windows file locks")
     qemu = shutil.which(os.environ.get("QEMU", "qemu-system-x86_64.exe"))
     if args.boot and not qemu:
         raise ValueError("Select QEMU with WHPX to boot a preview")
-    with tempfile.TemporaryDirectory(prefix="owp-") as tmp:
+    out = args.save_after_preview
+    if out and args.vm_library:
+        import vm_library
+        vm_library.local(out)
+        vm_library.local(args.vm_library)
+    with tempfile.TemporaryDirectory(prefix="owp-") as tmp, ExitStack() as export:
         folder = scratch_root(tmp) / "vm"
         setup_state._mkdir(folder)
         if not setup_state._private(folder, True) or len(str(folder / "log.sock").encode()) >= 108:
@@ -211,7 +245,12 @@ def run(args):
         with prepare(args, folder) as (cd, path):
             if not args.boot:
                 return
+            if out:
+                check_destination(out, cd.stream.size)
+                print("Wait for both displays. Choose Stop session, then close QEMU to save this ISO.",
+                      flush=True)
             check_memory()
+            transcript = ""
             with direct_desktop.process(str(Path(qemu).absolute()), cd, folder, folder / "desktop.log",
                                         installer=True, boot_disc=True, local_display=True,
                                         preview_drive=path) as (desktop, _):
@@ -221,10 +260,28 @@ def run(args):
                     raise RuntimeError("The Linux guest manager did not finish normally")
                 if "OW_LINUX_PREVIEW_LOST" in transcript:
                     raise RuntimeError("One of the installer previews stopped unexpectedly. No VM disk was saved.")
+            if out:
+                if not completed_preview(transcript):
+                    raise IncompletePreview("Preview ended before both guests stopped cleanly. No ISO was saved.")
+                sha, meta = cd.preview_sha256, cd.meta
+                print("Writing and verifying the exact preview DVD…", flush=True)
+                commit = export.enter_context(staged_preview(cd, sha, out))
+        if out:
+            # prepare() rechecks all original file identities as it releases the locks.
+            commit()
+            print("Saved private ISO", sha, out, flush=True)
+            if args.vm_library:
+                try:
+                    vm_library.record_product(args.vm_library, out, sha, verified_manifest=meta)
+                except (ValueError, OSError) as exc:
+                    raise ValueError(f"ISO saved. VM registration failed: {exc}") from exc
 
 
 if __name__ == "__main__":
     try:
         run(arguments())
+    except IncompletePreview as error:
+        print(str(error), file=sys.stderr)
+        sys.exit(3)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         sys.exit(str(error))

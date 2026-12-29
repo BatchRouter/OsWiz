@@ -21,6 +21,33 @@ class CompactPreview(unittest.TestCase):
         self.source = ["--source", "previous.iso", "--source-sha256", "b" * 64]
         self.pair = ["--tiny11-iso", "win.iso", "--tiny11-report", "report.json",
                      "--intel-iso", "intel.iso", "--intel-sha256", "c" * 64]
+        self.clean = [
+            "OW_LINUX_DVD_VERIFIED", "OW_LINUX_DUAL_VIDEO",
+            "OW_LINUX_GUEST_STOPPED Windows exit status: 0",
+            "OW_LINUX_GUEST_STOPPED Sierra exit status: 0", "OW_LINUX_PREVIEW_ENDED",
+        ]
+
+    def test_export_is_explicit_and_needs_a_boot(self):
+        opts = self.base + self.source
+        save = ["--save-after-preview", "new.iso"]
+        library = ["--vm-library", "VMs"]
+        for extra in (["--check-only", *save], ["--boot", *library]):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                preview.arguments(opts + extra)
+        args = preview.arguments(opts + ["--boot"] + save + library)
+        self.assertEqual((args.save_after_preview, args.vm_library), (Path("new.iso"), Path("VMs")))
+
+    def test_stop_requires_both_guests_after_a_verified_boot(self):
+        complete = "\r\n".join(self.clean)
+        self.assertTrue(preview.completed_preview(complete))
+        self.assertTrue(preview.completed_preview(complete.replace("Sierra", "IntelEfi")))
+        for missing in self.clean:
+            self.assertFalse(preview.completed_preview(complete.replace(missing, "")))
+        for error in ("OW_LINUX_GUEST_PANIC Sierra", "OW_LINUX_MANAGER_FAILED",
+                      "OW_LINUX_PREVIEW_LOST Windows", "OW_LINUX_SESSION_ERROR"):
+            self.assertFalse(preview.completed_preview(complete + "\n" + error))
+        self.assertFalse(preview.completed_preview(complete.replace("status: 0", "status: 1")))
+        self.assertFalse(preview.completed_preview("\n".join(reversed(self.clean))))
 
     def test_exactly_one_mode_and_one_complete_source(self):
         for argv in [[], ["--check-only"], self.source, self.pair,
@@ -175,6 +202,17 @@ class CompactPreview(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         preview.run(preview.arguments(self.base + self.source + ["--boot"]))
                     self.assertEqual(events[-1], "released")
+                args = preview.arguments(self.base + self.source + ["--boot", "--save-after-preview", "new.iso"])
+                with patch.object(preview, "check_destination"), patch.object(preview, "staged_preview") as stage:
+                    desktop.transcript.return_value = "OW_LINUX_DUAL_VIDEO"
+                    with self.assertRaises(preview.IncompletePreview):
+                        preview.run(args)
+                    stage.assert_not_called()
+                    desktop.transcript.return_value = "\n".join(self.clean)
+                    stage.return_value = nullcontext(lambda: events.append("published"))
+                    preview.run(args)
+                    stage.assert_called_once()
+                    self.assertEqual(events[-4:], ["locked", "active", "released", "published"])
 
     def test_only_one_optical_drive_and_no_ports(self):
         cd = object.__new__(preview.LogicalDisc)

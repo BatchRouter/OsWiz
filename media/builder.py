@@ -116,13 +116,29 @@ def command(args):
     return cmd
 
 
-def preview_command(args):
-    """Build only a disposable optical preview. Never pass an output or saved VM."""
+def diagnostic_tools():
+    tools, _ = sierra.configuration()
+    if not all((tools / name).is_file() for name in ("recovery.efi", "OpenHfsPlus.efi")):
+        raise ValueError("Sierra diagnostics need the local recovery loader and HFS driver")
+
+
+def preview_command(args, *, save=False, diagnostics=False):
+    """Boot the compact DVD. Only the explicit save action may export it."""
     if os.name != "nt":
         raise ValueError("The compact VM preview requires Windows and WHPX")
     result = [sys.executable, "-B", "-u", str(HERE / "windows" / "quick_preview.py"),
               "--boot", "--base-iso", str(args.base_iso.absolute()),
               "--base-sha256", digest(args.base_sha256)]
+    if save:
+        out = args.output
+        if not out or out.suffix.lower() != ".iso" or not out.parent.is_dir() or os.path.lexists(out):
+            raise ValueError("Choose a new .iso in an existing directory")
+        result.extend(["--save-after-preview", str(out.absolute())])
+        if getattr(args, "vm_library", None):
+            result.extend(["--vm-library", str(args.vm_library.absolute())])
+    if diagnostics:
+        diagnostic_tools()
+        result.append("--sierra-diagnostics")
     tiny = validate_tiny11(args, args.windows)
     if args.refresh:
         if not args.source or tiny or args.windows or args.macos or getattr(args, "intel_iso", None):
@@ -214,6 +230,8 @@ def window(args):
     bar = ttk.Progressbar(panel, mode="indeterminate")
     bar.grid(row=14, column=0, columnspan=3, sticky="ew", pady=(12, 0))
     preferred = None
+    actions = []
+    diagnostics = tk.BooleanVar(value=False)
     library = getattr(args, "vm_library", None)
     if library:
         def choose():
@@ -222,7 +240,9 @@ def window(args):
                 vm_library.picker(root, library, preferred)
             except (OSError, ValueError) as exc:
                 messagebox.showerror("Check the VM library", str(exc))
-        ttk.Button(panel, text="Test in VM…", command=choose).grid(row=15, column=2, sticky="e", pady=(14, 0))
+        picker = ttk.Button(panel, text="Test in VM…", command=choose)
+        picker.grid(row=15, column=2, sticky="e", pady=(14, 0))
+        actions.append(picker)
         ttk.Label(panel, text="Verified Tiny11 builds can start in SetupWiz or resume a saved VM.",
                   wraplength=480).grid(row=15, column=0, columnspan=2, sticky="w", pady=(14, 0))
         mac_buttons = tk.BooleanVar(master=root, value=False)
@@ -237,7 +257,7 @@ def window(args):
                   wraplength=480).grid(row=16, column=0, columnspan=2, sticky="w", pady=(8, 0))
         ttk.Checkbutton(panel, text="Request button access on the next Mac connection here",
                         variable=mac_buttons).grid(row=17, column=0, columnspan=2, sticky="w", pady=(4, 0))
-    def start(preview=False):
+    def start(preview=False, save=False):
         try:
             for key, var in entries.items():
                 text = var.get().strip()
@@ -252,16 +272,16 @@ def window(args):
                     args.intel_iso, args.intel_sha256 = args.macos, args.macos_sha256
                     args.macos = args.macos_sha256 = None
             args.stock, args.require_all = stock.get(), require.get()
-            argv = preview_command(args) if preview else command(args)
+            argv = preview_command(args, save=save, diagnostics=diagnostics.get()) if preview else command(args)
             proc = subprocess.Popen(argv)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             messagebox.showerror("Check your media", str(error))
             return
-        status.set("Verifying media and opening a read-only VM…" if preview else
+        status.set("Previewing and saving the same ISO after a successful session…" if save else
+                   "Verifying media and opening a read-only VM…" if preview else
                    "Verifying and building… See the terminal for progress.")
-        button.state(["disabled"])
-        if quick is not None:
-            quick.state(["disabled"])
+        for action in actions:
+            action.state(["disabled"])
         bar.start()
         root.protocol("WM_DELETE_WINDOW", lambda: messagebox.showinfo(
             "OsWiz", "Close the preview first." if preview else "Wait for the builder to finish."))
@@ -271,13 +291,14 @@ def window(args):
                 root.after(350, poll)
                 return
             bar.stop()
-            button.state(["!disabled"])
-            if quick is not None:
-                quick.state(["!disabled"])
+            for action in actions:
+                action.state(["!disabled"])
             root.protocol("WM_DELETE_WINDOW", root.destroy)
-            if proc.returncode:
+            if preview and proc.returncode == 3:
+                status.set("Preview ended before the checks completed. No ISO was saved.")
+            elif proc.returncode:
                 status.set("Check the terminal for the media or preview error.")
-            elif preview:
+            elif preview and not save:
                 status.set("Preview closed. No ISO or VM disk was saved.")
             elif "--vm-library" in argv:
                 preferred = args.output.absolute()
@@ -287,7 +308,7 @@ def window(args):
         poll()
     button = ttk.Button(panel, text="Create ISO", command=start)
     button.grid(row=13, column=2, sticky="e")
-    quick = None
+    actions.append(button)
     if os.name == "nt" and (HERE / "windows" / "quick_preview.py").is_file():
         hint = ("Try the original Tiny11 and Intel EFI discs with this desktop. No output ISO needed."
                 if args.refresh else
@@ -295,6 +316,20 @@ def window(args):
         ttk.Label(panel, text=hint, wraplength=480).grid(row=18, column=0, columnspan=2, sticky="w", pady=(8, 0))
         quick = ttk.Button(panel, text="Preview without saving", command=lambda: start(True))
         quick.grid(row=18, column=2, sticky="e", pady=(8, 0))
+        export = ttk.Button(panel, text="Preview and save ISO", command=lambda: start(True, True))
+        export.grid(row=19, column=2, sticky="e", pady=(8, 0))
+        actions.extend([quick, export])
+        ttk.Label(panel, text="Wait for both displays. Choose Stop session, then close QEMU to save this ISO.",
+                  wraplength=480).grid(row=19, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        try:
+            diagnostic_tools()
+        except (ValueError, OSError):
+            pass
+        else:
+            diagnostic = ttk.Checkbutton(panel, text="Use the local Sierra diagnostic loader for previews "
+                                         "(included in the saved preview ISO)", variable=diagnostics)
+            diagnostic.grid(row=20, column=0, columnspan=3, sticky="w", pady=(8, 0))
+            actions.append(diagnostic)
     root.mainloop()
 
 

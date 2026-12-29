@@ -77,7 +77,7 @@ struct Capture {
         return window
     }
 
-    private static func snapshot(_ window: SCWindow, frame: Bounds) async throws -> CMSampleBuffer {
+    static func snapshot(_ window: SCWindow, frame: Bounds) async throws -> CMSampleBuffer {
         // This is the only capture filter. Never substitute a display or an app-wide capture.
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let config = SCStreamConfiguration()

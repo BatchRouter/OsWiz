@@ -2,9 +2,10 @@
 from argparse import Namespace
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import builder
 
@@ -62,6 +63,108 @@ class BuilderTests(unittest.TestCase):
             self.assertEqual(argv[-4:], ["--source", str(args.source), "--source-sha256", "d" * 64])
             self.assertNotIn("--tiny11-iso", argv)
             self.assertFalse(args.output.exists())
+
+    def compact_inputs(self):
+        args = self.args
+        args.refresh = False
+        args.tiny11_iso, args.tiny11_report = args.windows, args.output.with_suffix(".json")
+        args.tiny11_report.touch()
+        args.windows = args.windows_sha256 = None
+        args.intel_iso, args.intel_sha256 = args.macos.with_suffix(".iso"), args.macos_sha256
+        args.intel_iso.touch()
+        args.macos = args.macos_sha256 = None
+        platform = self.enterContext(patch.object(builder, "os", wraps=os))
+        platform.name = "nt"
+        self.enterContext(patch.dict(os.environ, OSWIZ_SIERRA_TOOLS=str(args.output.parent),
+                                     OSWIZ_RECOVERY_SHA256="f"*64))
+        return args
+
+    def test_save_preview_is_explicit_and_needs_unused_output(self):
+        args = self.compact_inputs()
+        disposable = builder.preview_command(args)
+        saved = builder.preview_command(args, save=True)
+        self.assertIn("--boot", saved)
+        self.assertNotIn("--vm-library", saved)
+        index = saved.index("--save-after-preview")
+        self.assertEqual(saved[index + 1], str(args.output.absolute()))
+        self.assertEqual(saved[:index] + saved[index + 2:], disposable)
+        args.vm_library = args.output.parent / "private library"
+        saved = builder.preview_command(args, save=True)
+        self.assertEqual(saved[saved.index("--vm-library")+1], str(args.vm_library))
+        for out in (None, args.base_iso, args.tiny11_report, args.vm_library / "new.iso"):
+            args.output = out
+            with self.assertRaisesRegex(ValueError, "new .iso"):
+                builder.preview_command(args, save=True)
+            self.assertEqual(builder.preview_command(args), disposable)
+
+    def test_refresh_preview_reuses_source_and_diagnostics_are_opt_in(self):
+        args = self.compact_inputs()
+        args.refresh, args.source, args.source_sha256 = True, args.tiny11_iso, "d"*64
+        args.intel_iso = args.intel_sha256 = args.tiny11_iso = args.tiny11_report = None
+        with self.assertRaisesRegex(ValueError, "loader"):
+            builder.preview_command(args, diagnostics=True)
+        for name in ("recovery.efi", "OpenHfsPlus.efi"):
+            (args.output.parent / name).touch()
+        for save in (True, False):
+            cmd = builder.preview_command(args, save=save, diagnostics=True)
+            self.assertEqual(cmd[cmd.index("--source")+1], str(args.source))
+            self.assertIn("--sierra-diagnostics", cmd)
+            self.assertEqual("--save-after-preview" in cmd, save)
+            self.assertNotIn("--sierra-diagnostics", builder.preview_command(args, save=save))
+        with patch.dict(os.environ, OSWIZ_RECOVERY_SHA256="invalid"):
+            with self.assertRaisesRegex(ValueError, "Sierra tools"):
+                builder.preview_command(args, diagnostics=True)
+
+    def test_builder_preview_buttons_and_early_close(self):
+        args = self.compact_inputs()
+        args.macos, args.macos_sha256 = args.intel_iso, args.intel_sha256
+        args.vm_library = args.output.parent / "private library"
+        tk, controls, variables = Mock(), {}, {}
+        def widget(*_, **options):
+            control = Mock()
+            control.options = options
+            controls[options["text"]] = control
+            return control
+        def variable(**options):
+            var = Mock()
+            var.get.return_value = options["value"]
+            variables[options["value"]] = var
+            return var
+        tk.ttk.Button.side_effect = tk.ttk.Checkbutton.side_effect = widget
+        tk.BooleanVar.side_effect = tk.StringVar.side_effect = variable
+        with patch.dict(sys.modules, tkinter=tk), patch.object(builder.subprocess, "Popen") as run, \
+                patch.object(builder, "command", return_value=["build"]) as build:
+            builder.window(args)
+            self.assertFalse(any("diagnostic" in label for label in controls))
+            for name in ("recovery.efi", "OpenHfsPlus.efi"):
+                (args.output.parent / name).touch()
+            builder.window(args)
+            diag = next(control for label, control in controls.items() if "diagnostic" in label)
+            diag.options["variable"].get.return_value = True
+            status = next(var for label, var in variables.items() if str(label).startswith("Creating an ISO"))
+            proc = run.return_value
+            proc.poll.side_effect = [None, 3, 0, 0, 0]
+            proc.returncode = 3
+            save = controls["Preview and save ISO"].options["command"]
+            save()
+            for label in ("Preview without saving", "Preview and save ISO", "Create ISO", "Test in VM…"):
+                controls[label].state.assert_called_once_with(["disabled"])
+            tk.Tk.return_value.after.call_args.args[1]()
+            self.assertIn("No ISO was saved", status.set.call_args.args[0])
+            self.assertEqual(diag.state.call_args_list, [call(["disabled"]), call(["!disabled"])])
+            proc.returncode = 0
+            save()
+            self.assertIn("--save-after-preview", run.call_args.args[0])
+            self.assertIn("--sierra-diagnostics", run.call_args.args[0])
+            self.assertIn("Test in VM", status.set.call_args.args[0])
+            controls["Preview without saving"].options["command"]()
+            self.assertNotIn("--save-after-preview", run.call_args.args[0])
+            self.assertIn("--sierra-diagnostics", run.call_args.args[0])
+            self.assertIn("No ISO or VM disk", status.set.call_args.args[0])
+            controls["Create ISO"].options["command"]()
+            build.assert_called_once_with(args)
+            run.assert_called_with(["build"])
+            tk.messagebox.showerror.assert_not_called()
 
     def test_partial(self):
         self.args.macos = self.args.macos_sha256 = None

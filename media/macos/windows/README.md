@@ -68,6 +68,35 @@ The [Linux viewer tests](../../integration/macwindows/README.md) cover X11
 painting and event handling separately. Run the manual test below
 to cover permission prompts, live capture and Accessibility targeting.
 
+## Opt in to live capture of two test panels
+
+Run `bash media/macos/windows/test-live-capture.sh --owned-panels` in a
+disposable graphical Mac session as a regular user. This separate check
+requires macOS and SDK 14.4+ for [current-process window discovery](https://developer.apple.com/documentation/screencapturekit/scshareablecontent/getcurrentprocessshareablecontent%28completionhandler%3A%29).
+The provider and offscreen test retain their 14.2 targets.
+
+The test checks the console session. On macOS 15 or newer it uses only the
+current process's eligible content, following the [owned-window approach
+used by Chromium](https://chromium.googlesource.com/chromium/src.git/+/refs/tags/136.0.7103.115/ui/snapshot/snapshot_mac.mm#165).
+On 14.x it also checks [existing screen access](https://developer.apple.com/documentation/coregraphics/cgpreflightscreencaptureaccess%28%29)
+because of an older multi-instance issue. It never requests broader permission
+or changes settings. It briefly shows two owned
+color panels. Before and after each single-window snapshot it checks its
+own PID, exact panel ID and view. Only synthetic identifiers enter the pipe.
+It sends no input and writes no pixels to disk. The in-memory replay uses
+the view-only relay and the same C renderer as the offscreen check.
+
+- `OSWIZ_LIVE_CAPTURE=unverified` with exit 0 means a platform, GUI or
+  access preflight was unavailable. No live result can be claimed.
+- `OSWIZ_LIVE_CAPTURE=verified` with exit 0 requires distinct red and green
+  panels, a blue redraw of the first, intact sibling pixels and both closes.
+- Compilation errors, missing windows after preflight, capture errors,
+  timeouts and incorrect frames fail the command.
+
+This tests local ScreenCaptureKit and rendering into memory. Another app,
+guest permissions, interactive control and ShellWiz display still need the
+manual checks below.
+
 ## Manual test on a Mac guest
 
 Use a regular test account with no private data visible. Build from the

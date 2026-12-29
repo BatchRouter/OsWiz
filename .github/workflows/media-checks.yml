@@ -47,6 +47,9 @@ jobs:
       - name: Send two offscreen AppKit views through the production encoder and receiver
         if: ${{ !cancelled() }}
         run: bash media/macos/windows/test-appkit.sh
+      - name: Check live capture of two test-owned panels
+        if: ${{ !cancelled() }}
+        run: bash media/macos/windows/test-live-capture.sh --owned-panels
       - name: Check launcher behavior, native Mac tools and host guards
         if: ${{ !cancelled() }}
         run: bash media/macos/host/test.sh

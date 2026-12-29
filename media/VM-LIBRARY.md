@@ -14,6 +14,12 @@ in the builder to test a Tiny11 and Intel EFI pair in a diskless
 installers from an existing combined image. This leaves the library
 unchanged.
 
+To keep the tested disc, choose a new output file and **Preview and save ISO**
+before booting. Wait for both displays, choose **Stop session**, then close
+QEMU after ShellWiz returns. With a configured library the builder registers
+the verified export automatically. This saves the boot DVD only. The preview
+has no writable guest disk and saves no installation progress.
+
 ## Open a combined ISO you already have
 
 Choose **Test in VM → Open existing combined ISO…** even if the

@@ -3,15 +3,18 @@
 Runs exist only in this process. No descriptor or mapping supplied by a user
 is parsed. The Windows launcher holds read locks until QEMU exits.
 """
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import io
 import os
+from pathlib import Path
+import shutil
+import tempfile
 from types import SimpleNamespace
 
 from disc import Disc, SECTOR
-from pack_windows import master_layout
-from refresh import layout, settings
+from pack_windows import master_layout, publish
+from refresh import inspect_product, layout, settings
 
 
 MAX_LITERAL = 16 << 20
@@ -204,6 +207,58 @@ class LogicalDisc(Disc):
 
     def unchanged(self):
         self.stream.unchanged()
+
+
+def check_destination(output, size):
+    """Reserve no space and never open the requested final path for writing."""
+    if (not output.is_absolute() or output.suffix.lower() != ".iso"
+            or ".." in output.parts or ":" in output.name
+            or not output.parent.is_dir() or os.path.lexists(output)):
+        raise ValueError("Choose a new .iso in an existing local directory")
+    if not 0 < size <= MAX_SIZE or size % SECTOR:
+        raise ValueError("Invalid preview size")
+    required = size + (64 << 20)
+    if shutil.disk_usage(output.parent).free < required:
+        raise ValueError(f"Saving this preview needs {required:,} free bytes. "
+                         "Choose another folder or preview without saving.")
+
+
+@contextmanager
+def staged_preview(view, expected, output):
+    """Copy the exact locked sectors, then reparse the new file before publication.
+
+    The caller must finish all source/lock checks before invoking commit().
+    Never remaster the filesystem, boot catalog or installer payloads.
+    """
+    size = view.stream.size
+    check_destination(output, size)
+    with tempfile.TemporaryDirectory(prefix=".oswiz-", dir=output.parent) as tmp:
+        pending = Path(tmp) / "preview.iso"
+        view.unchanged()
+        view.stream.seek(0)
+        with os.fdopen(os.open(pending, os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                              | getattr(os, "O_BINARY", 0), 0o600), "wb") as target:
+            left = size
+            while left:
+                data = view.stream.read(min(4 << 20, left))
+                if not data or len(data) > left or target.write(data) != len(data):
+                    raise ValueError("Incomplete optical copy")
+                left -= len(data)
+            target.flush()
+            os.fsync(target.fileno())
+        view.unchanged()
+        before = pending.lstat()
+        if before.st_size != size or inspect_product(pending, view.meta) != expected:
+            raise ValueError("Saved ISO differs from the verified preview")
+
+        def commit():
+            now = pending.lstat()
+            if (not os.path.samestat(before, now) or now.st_size != size or now.st_nlink != 1
+                    or now.st_mtime_ns != before.st_mtime_ns):
+                raise ValueError("Staged ISO changed before publication")
+            publish(pending, output)
+
+        yield commit
 
 
 def author(base, meta, dvd, intel, sources, literal, seal, report=None, *, recovery_region=None):

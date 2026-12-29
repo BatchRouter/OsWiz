@@ -78,6 +78,23 @@ class CompactTests(unittest.TestCase):
         self.assertEqual(used, SECTOR)
         self.assertEqual(list(compact._parts(runs, 2**32 - 1, 2)), [(self.source, 2**32 - 1, 2)])
 
+    def test_export_requires_a_new_file_and_space_for_the_complete_image(self):
+        for path in (Path("relative.iso"), self.root / "missing" / "new.iso",
+                     self.root / "bad.bin", self.source, self.root / ".." / "new.iso"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                compact.check_destination(path, SECTOR)
+        out = self.root / "new.iso"
+        with patch.object(compact.shutil, "disk_usage") as usage:
+            usage.return_value.free = (64 << 20) + SECTOR - 1
+            with self.assertRaisesRegex(ValueError, "free bytes"):
+                compact.check_destination(out, SECTOR)
+            usage.return_value.free += 1
+            compact.check_destination(out, SECTOR)
+            for size in (0, SECTOR + 1, compact.MAX_SIZE + SECTOR):
+                with self.assertRaisesRegex(ValueError, "size"):
+                    compact.check_destination(out, size)
+        self.assertFalse(out.exists())
+
     def test_native_authoring_is_byte_identical(self):
         base = self.root / "base.iso"
         intel = self.root / "intel.iso"
@@ -129,6 +146,29 @@ class CompactTests(unittest.TestCase):
             region = view.locate("windows/setup.iso")
             with Archive(view.stream, region) as archive:
                 self.assertEqual(archive.read(), self.source.read_bytes())
+            output = self.root / "saved.iso"
+            with self.assertRaisesRegex(ValueError, "differs"), \
+                    compact.staged_preview(view, "0" * 64, output):
+                self.fail("unexpected hash accepted")
+            with compact.staged_preview(view, digest, output):
+                self.assertFalse(output.exists())
+            self.assertFalse(output.exists())
+            with compact.staged_preview(view, digest, output) as commit:
+                pending, = self.root.glob(".oswiz-*/preview.iso")
+                pending.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    commit()
+            with compact.staged_preview(view, digest, output) as commit:
+                output.write_bytes(b"another writer")
+                with self.assertRaises(FileExistsError):
+                    commit()
+            self.assertEqual(output.read_bytes(), b"another writer")
+            saved = self.root / "verified.iso"
+            with compact.staged_preview(view, digest, saved) as commit:
+                self.assertFalse(saved.exists())
+                commit()
+            self.assertEqual(saved.read_bytes(), physical.read_bytes())
+            self.assertEqual(list(self.root.glob(".oswiz-*")), [])
         self.source.write_bytes(b"?" * (2 * SECTOR))
         with compact.LogicalDisc(runs) as changed:
             with self.assertRaisesRegex(ValueError, "digest"):
