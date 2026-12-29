@@ -32,13 +32,22 @@ class PreviewTests(unittest.TestCase):
         opts = self.argv + ["--linux-apps"]
         with patch.object(preview.sys, "stderr", io.StringIO()):
             for flags in ([], ["--fast", "--preload"], ["--handoff", "--on-demand"],
-                          ["--handoff", "--preload", "--mac-apps", "--inside-oswiz"],
+                          ["--handoff", "--preload", "--mac-apps"],
+                          ["--handoff", "--preload", "--mac-apps", "--inside-oswiz",
+                           "--recovery-iso", "local.iso", "--recovery-sha256", "e"*64, "--intel-sha256", "f"*64],
                           ["--handoff", "--preload"] + self.install):
                 with self.subTest(flags), self.assertRaises(SystemExit):
                     preview.arguments(opts + flags)
         preview.run(preview.arguments(opts + ["--handoff", "--preload"]))
         self.assertTrue(self.launch.call_args.args[0].linux_apps)
         self.assertTrue(self.launch.call_args.kwargs["preview"])
+        opts += ["--handoff", "--preload", "--mac-apps", "--inside-oswiz"]
+        with patch.object(preview.installed_apps, "check_mac_pipe") as check:
+            preview.run(preview.arguments(opts))
+            check.assert_called_once_with(False)
+        self.assertTrue(self.launch.call_args.args[0].mac_apps)
+        self.assertTrue(self.launch.call_args.args[0].linux_apps)
+        self.assertIsNone(self.launch.call_args.kwargs["button_link"])
 
     def test_explicit_opt_in_and_disjoint_inputs(self):
         with patch.object(preview.sys, "stderr", io.StringIO()):

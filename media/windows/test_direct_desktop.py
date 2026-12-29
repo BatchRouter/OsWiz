@@ -92,7 +92,14 @@ class HandoffTest(unittest.TestCase):
             direct.command("qemu", self.cd, local_sierra=sierra)
         with self.assertRaises(ValueError):
             direct.command("qemu", self.cd, local_apps=local, local_sierra=(self.cd, volume, intel))
-        for flags in ({"installer": True}, {"mac_apps": True}, {"local_pair": ()}):
+        linked, ports = direct.command("qemu", self.cd, local_apps=local, mac_apps=True)
+        self.assertEqual(ports, ["display", "macos"])
+        self.assertEqual(linked.count("-blockdev"), 3)
+        self.assertEqual(linked[linked.index("-nic")+1], "none")
+        self.assertIn("name=org.oswiz.macos,nr=4", " ".join(linked))
+        for token in ("surfaces.sock", "windows.sock", "provider.sock", "-virtfs", "ow-sierra"):
+            self.assertNotIn(token, " ".join(linked))
+        for flags in ({"installer": True}, {"mac_apps": True, "local_sierra": sierra}, {"local_pair": ()}):
             with self.assertRaises(ValueError):
                 direct.command("qemu", self.cd, local_apps=local, **flags)
         state.resumed = False

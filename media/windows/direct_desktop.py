@@ -101,9 +101,13 @@ def command(qemu, cd, *, mac_apps=False, installer=False, local_pair=None, local
             raise ValueError("Linux guest management uses only the display port")
         names = ["display"]
     if local_apps is not None:
-        if mac_apps or installer or local_pair is not None:
+        if installer or local_pair is not None:
             raise ValueError("The Linux app preview requires its own isolated desktop")
-        names = ["display"]
+        if mac_apps and local_sierra is not None:
+            raise ValueError("Choose either local Sierra or a Mac window link")
+        # Only the companion Mac uses a host link. Windows stays behind the
+        # Linux boundary and cannot receive the Mac stream through its ports.
+        names = ["display", "macos"] if mac_apps else ["display"]
     elif local_sierra is not None:
         raise ValueError("The local Sierra console requires a Linux app preview")
     cmd = [qemu, "-no-user-config", "-nodefaults", "-no-reboot", "-machine", "q35",
@@ -182,6 +186,8 @@ def process(qemu, cd, folder, serial, *, mac_apps=False, installer=False, local_
                     raise RuntimeError("KernelWiz handoff failed. " + data[-1200:])
             if local_sierra is not None and "OW_LINUX_SIERRA_READY" not in desktop.transcript().splitlines():
                 raise RuntimeError("The handoff CD has no active Linux Sierra console")
+            if local_apps is not None and mac_apps and "OW_LINUX_MAC_LINK" not in desktop.transcript().splitlines():
+                raise RuntimeError("The handoff CD does not support Mac windows alongside Linux-managed Windows")
             verify(desktop.transcript(), mac_apps or local_sierra is not None, installer=installer,
                    local_pair=local_pair is not None or local_apps is not None)
             cd.unchanged()

@@ -48,10 +48,14 @@ executable with the two WindowSample panels kept offscreen.
 
 The test [draws each view](https://developer.apple.com/documentation/appkit/nsview/cachedisplay(in:to:))
 into a bitmap, prepares BGRA Core Media samples and passes them through
-the provider's buffer checks and WZM1 encoder. It accepts a button
-request once, presses its own counter, checks the other window's counter,
+the provider's buffer checks and WZM1 encoder. A local socket pair carries
+the frames through the app relay used by the PC. The test receiver checks
+the button-mode handshake and sends one click through the return pipe.
+The provider reads the packet, checks the point against the real offscreen
+button bounds, consumes the revision once, presses its own counter, checks the other window's counter,
 closes the first panel, resizes the second and closes it. The Python
 receiver checks all six records and verifies that the redraw changed pixels.
+The receiver supplies the Linux renderer's acknowledgements during this test.
 No screenshots or recordings are saved. The test never lists windows,
 calls ScreenCaptureKit or sends system input. Run the manual test below
 to cover permission prompts, live capture and Accessibility targeting.

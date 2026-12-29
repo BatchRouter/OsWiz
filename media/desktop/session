@@ -23,8 +23,15 @@ if [ -x /usr/local/bin/wiz-ports ] && grep -qw 'oswiz.mode=handoff' /proc/cmdlin
     echo "OW_DIRECT_CPUS $(grep -c '^processor' /proc/cpuinfo)"
     [ ! -c /dev/vport0p4 ] || mac_apps=1
     if [ -x /usr/local/bin/guestwiz ] && [ -c /dev/vport0p1 ] &&
-        [ ! -c /dev/vport0p2 ] && [ ! -c /dev/vport0p3 ] && [ "$mac_apps" = 0 ] &&
+        [ ! -c /dev/vport0p2 ] && [ ! -c /dev/vport0p3 ] &&
         [ -b /dev/vda ] && [ -b /dev/vdb ] && [ -b /dev/vdc ]; then
+        # Port four is exclusively for the approved external Mac feed.
+        # Local Sierra owns the same viewer and must never compete for it.
+        if [ "$mac_apps" = 1 ]; then
+            [ "$(cat /sys/block/vda/serial)" = ow-win-preview ] &&
+                [ ! -b /dev/vdd ] && [ ! -b /dev/vde ] || exit 1
+            echo OW_LINUX_MAC_LINK
+        fi
         local_pair=1
         if [ "$(cat /sys/block/vda/serial)" = ow-win-preview ]; then
             local_apps=1

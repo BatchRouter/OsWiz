@@ -83,12 +83,38 @@ Windows** sends an ACPI request. If the guest cannot finish shutting
 down, **Discard Windows session** ends only the temporary Windows VM.
 Closing VMWiz ends the entire desktop, including Sierra.
 
+### Show selected Mac windows beside Windows apps
+
+Use an updated desktop and a matching launcher. A separate Mac runs
+the application or its VM. On that Mac, set up a [one-use window
+offer](../macos/transport/README.md). Select the registered build with
+the prepared Windows preview on the PC. Enable KernelWiz handoff and
+choose **Windows in Linux + Mac windows…**. Enter the verified Mac SSH
+alias and private offer ID when prompted. Wait for the viewer-ready
+message on the PC before approving the selection on the Mac.
+
+The default connection is view only. For a separate, explicitly approved
+[button session](../macos/transport/BUTTONS.md), check **Request Mac
+button access** before launching. A press can change Mac data even
+when the temporary Windows session is discarded. The command-line
+alternative for a view-only WZM1 pipe adds `--mac` to the first
+`--linux-apps` example above. Use a binary pipe that preserves every byte.
+
+This mode uses 7680 MiB of RAM and the three Windows devices only.
+The host handles SSH and a dedicated virtio port for the Mac stream.
+The Linux desktop reports `OW_LINUX_MAC_LINK` and `OW_DIRECT_MAC_READY`.
+GuestWiz owns the Windows process, app launcher and input inside Linux.
+Closing the shared Mac windows leaves Windows and ShellWiz running.
+The external Mac feed and local Sierra console share a viewer, so the
+launcher rejects a request for both. The optical test stays separate.
+
 ### Device and process ownership
 
 The host verifies the media, takes the existing preview lock and starts a
 single WHPX Linux VM with six CPUs and 7680 MiB of RAM, or 9728 MiB with
-Sierra. The host connects the desktop display and serial log only. It
-does not launch a second VM or handle application events in this mode.
+Sierra. The host connects the desktop display and serial log, plus the
+Mac port only when an external feed is requested. Windows application
+events stay inside the Linux VM.
 
 | Device | Serial | Content | Use inside Linux |
 | --- | --- | --- | --- |

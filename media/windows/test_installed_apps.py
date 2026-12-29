@@ -535,6 +535,36 @@ class InstalledAppsTests(unittest.TestCase):
                 apps.run(args, preview=True, demand=demand)
         self.session.assert_called_once()
 
+    def test_guestwiz_mac_link_opens_only_the_dedicated_channel(self):
+        args = self.preview_session()
+        args.linux_apps = args.handoff = args.mac_apps = True
+        demand = Mock(args=apps.SimpleNamespace(preload=True, prepare=False, on_demand=False))
+        self.desktop.transcript.return_value = ""
+        with patch("direct_desktop.process", return_value=nullcontext((self.desktop, None))) as start, \
+                patch.object(apps, "check_mac_pipe") as check, patch.object(apps, "mac_source") as source, \
+                patch.object(apps, "mac_view", return_value=nullcontext()) as view, \
+                patch.object(apps.setup_host, "wait_shell") as wait:
+            apps.run(args, preview=True, demand=demand)
+            check.assert_called_once_with(False)
+            source.assert_called_once_with(True)
+            self.assertTrue(start.call_args.kwargs["mac_apps"])
+            self.assertIsNone(start.call_args.kwargs["local_sierra"])
+            self.assertIs(view.call_args.args[2], source.return_value)
+            self.assertEqual(view.call_args.kwargs, {"buttons": None, "app_channel": self.desktop.mac})
+            selected = (Mock(), Mock())
+            apps.run(args, preview=True, demand=demand, button_link=selected)
+            self.assertIs(view.call_args.args[2], selected[0])
+            self.assertIs(view.call_args.kwargs["buttons"], selected[1])
+            source.assert_called_once()
+            with self.assertRaisesRegex(ValueError, "Local recovery"):
+                apps.run(args, preview=True, demand=demand, recovery=Mock())
+            self.desktop.mac = None
+            with self.assertRaisesRegex(RuntimeError, "Missing Mac"):
+                apps.run(args, preview=True, demand=demand)
+            self.assertEqual(wait.call_count, 2)
+        self.embedded.assert_not_called()
+        self.process.assert_not_called()
+
     def test_guestwiz_uses_only_validated_sierra_extents_with_the_prepared_disk(self):
         args = self.preview_session()
         args.linux_apps = args.handoff = True

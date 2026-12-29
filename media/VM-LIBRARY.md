@@ -208,6 +208,10 @@ with an existing offline preview. The launcher checks its enrollment
 and holds the lock while Linux uses a RAM snapshot. Add `--warm` for
 an existing prepared copy and `--intel-recovery` with a compatible
 combined disc digest to start Sierra inside the same Linux VM.
+To view applications from a running Mac session alongside this Windows
+preview, choose **Windows in Linux + Mac windows…**. See the [one-use
+connection instructions](guestwiz/README.md#show-selected-mac-windows-beside-windows-apps).
+The Mac feed uses the viewer otherwise reserved for local Sierra.
 On a KVM-enabled build check **Session log** for the selected Windows
 accelerator. If KVM is unavailable, software emulation may take over
 20 minutes. The separate host-managed preview is also available.

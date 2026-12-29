@@ -52,8 +52,8 @@ def arguments(argv=None):
     parser.add_argument("--recovery-sha256")
     parser.add_argument("--intel-sha256")
     args = parser.parse_args(argv)
-    if args.linux_apps and (not args.handoff or not args.preload or args.mac_apps):
-        parser.error("--linux-apps requires --handoff --preload without an external Mac feed")
+    if args.linux_apps and (not args.handoff or not args.preload):
+        parser.error("--linux-apps requires --handoff --preload")
     recovery = (args.recovery_iso, args.recovery_sha256, args.intel_sha256)
     if args.boot_standalone and not all(recovery):
         parser.error("--boot-standalone requires a verified recovery image")

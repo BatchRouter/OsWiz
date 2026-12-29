@@ -14,4 +14,4 @@ xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O \
     -framework CoreVideo -framework ApplicationServices \
     WindowLink.swift Windows.swift Capture.swift Sample.swift AppKitTest.swift \
     -o "$scratch/appkit-test"
-"$scratch/appkit-test" | python3 -B check_appkit.py
+python3 -B check_appkit.py "$scratch/appkit-test"

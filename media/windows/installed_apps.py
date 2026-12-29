@@ -341,8 +341,8 @@ def run(args, *, preview=False, button_link=None, demand=None, recovery=None):
     fast = getattr(args, "fast", False) is True
     handoff = getattr(args, "handoff", False) is True
     local_apps = getattr(args, "linux_apps", False) is True
-    if local_apps and (not preview or not handoff or fast or mac_enabled
-                       or button_link is not None or demand is None or not demand.args.preload
+    if local_apps and (not preview or not handoff or fast or console
+                       or demand is None or not demand.args.preload
                        or demand.args.prepare or demand.args.on_demand):
         raise ValueError("GuestWiz requires a prepared offline preview in the Linux handoff desktop")
     accelerated = fast or handoff
@@ -408,9 +408,16 @@ def run(args, *, preview=False, button_link=None, demand=None, recovery=None):
                 print("GuestWiz is starting the Windows preview inside Linux. "
                       "Check Session log for CPU acceleration. Close VMWiz to discard the session.", flush=True)
                 cd.unchanged()
-                with direct_desktop.process(qemu, boot_cd, folder, serial, local_apps=(state, tools),
+                with direct_desktop.process(qemu, boot_cd, folder, serial, local_apps=(state, tools), mac_apps=mac_enabled,
                                             local_sierra=sierra) as (desktop, _):
-                    setup_host.wait_shell(desktop)
+                    with ExitStack() as links:
+                        if mac_enabled:
+                            if desktop.mac is None:
+                                raise RuntimeError("Missing Mac window channel")
+                            source, buttons = button_link if button_link is not None else (mac_source(True), None)
+                            links.enter_context(mac_view(desktop, folder, source, buttons=buttons,
+                                                         app_channel=desktop.mac))
+                        setup_host.wait_shell(desktop)
                     cd.unchanged()
                     if "OW_LINUX_MANAGER_FAILED" in desktop.transcript():
                         raise RuntimeError("The Linux guest manager did not finish normally")

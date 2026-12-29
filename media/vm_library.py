@@ -210,8 +210,8 @@ def preview_state(root, build, tools):
 def preview_command(root, key, *, mac=False, on_demand=False, fast=False, warm=False,
                     prepare_warm=False, auto_warm=False, preload=False, handoff=False,
                     intel_recovery=None, linux_apps=False):
-    if linux_apps and (not handoff or not preload or mac):
-        raise ValueError("GuestWiz needs --handoff --preload without a separate Mac guest")
+    if linux_apps and (not handoff or not preload):
+        raise ValueError("GuestWiz needs --handoff --preload")
     accelerated = fast or handoff
     if intel_recovery is not None and (not handoff or mac or prepare_warm):
         raise ValueError("Local recovery requires the handoff desktop without an external Mac feed")
@@ -453,10 +453,15 @@ def picker(parent, root, preferred=None, *, standalone=False):
         boot_preview.grid(sticky="w", pady=(6, 0))
         previews.append(boot_preview)
         if os.environ.get("OSWIZ_LINUX_APPS") == "1":
-            local_apps = ttk.Button(box, text="Run prepared Windows apps inside Linux",
+            local_row = ttk.Frame(box)
+            local_row.grid(sticky="w", pady=(6, 0))
+            local_apps = ttk.Button(local_row, text="Run prepared Windows apps inside Linux",
                                     command=lambda: start(preview=True, linux_apps=True))
-            local_apps.grid(sticky="w", pady=(6, 0))
-            previews.append(local_apps)
+            local_apps.pack(side="left")
+            linked_apps = ttk.Button(local_row, text="Windows in Linux + Mac windows…",
+                                     command=lambda: start(preview=True, linux_apps=True, mac=True))
+            linked_apps.pack(side="left", padx=(8, 0))
+            previews.extend([local_apps, linked_apps])
     if os.environ.get("OSWIZ_FAST_PREVIEW") == "1":
         gpu = tk.BooleanVar(master=window, value=False)
         fast_preview = ttk.Checkbutton(
@@ -529,14 +534,18 @@ def picker(parent, root, preferred=None, *, standalone=False):
             elif linux_apps:
                 if handoff is None or not handoff.get() or (gpu and gpu.get()):
                     raise ValueError("Enable KernelWiz handoff to run Windows inside Linux.")
+                recovery = build.iso if build.intel and not mac else None
                 cmd = preview_command(root, build.iso, handoff=True, preload=True, auto_warm=True,
-                                      linux_apps=True, intel_recovery=build.iso if build.intel else None)
-                mode = ("Include the read-only Sierra console and allow 10 GiB of RAM. " if build.intel
+                                      linux_apps=True, mac=mac, intel_recovery=recovery)
+                mode = ("Include the read-only Sierra console and allow 10 GiB of RAM. " if recovery
                         else "Allow 8 GiB of RAM. ")
+                if mac:
+                    mode += ("Connect selected windows from a running Mac session. Local Sierra stays off. "
+                             "The Mac controls sharing and keeps its changes. ")
                 if not messagebox.askyesno("Run Windows inside Linux",
                         "Boot the existing offline Tiny11 preview inside OsWiz? " + mode +
                         "Without KVM acceleration startup can take over 20 minutes. Windows signs in automatically as "
-                        "Administrator. All session changes are temporary. Use test data only.",
+                        "Administrator. Windows changes are temporary. Use test data only.",
                         parent=window, default="no"):
                     return
             elif preview:

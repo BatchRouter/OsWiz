@@ -142,7 +142,7 @@ struct Capture {
         return approved
     }
 
-    private static func readButton(_ pending: inout Data, from fd: Int32) throws -> ButtonRequest? {
+    static func readButton(_ pending: inout Data, from fd: Int32) throws -> ButtonRequest? {
         var source = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
         let ready = poll(&source, 1, 0)
         if ready == 0 { return nil }

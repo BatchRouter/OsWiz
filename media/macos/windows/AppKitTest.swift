@@ -72,15 +72,20 @@ struct AppKitTest {
         }
         try emit(Capture.encode(draw(second, frame: b), id: 12, frame: b, publisher: &publisher))
         let button = panels[0].1
-        let center = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: first)
-        let x = UInt16(center.x), y = UInt16(first.bounds.height - center.y)
-        var packet = Data("WZB1".utf8)
-        for word: UInt32 in [71, 11, 1, UInt32(x) | (UInt32(y) << 16)] {
-            withUnsafeBytes(of: word.littleEndian) { packet.append(contentsOf: $0) }
+        // Wait for the relay to return the click over its normal button pipe.
+        // Only this process's own offscreen counter can be activated.
+        var pending = Data()
+        var request: ButtonRequest?
+        let deadline = ProcessInfo.processInfo.systemUptime + 12
+        while request == nil && ProcessInfo.processInfo.systemUptime < deadline {
+            request = try Capture.readButton(&pending, from: STDIN_FILENO)
+            if request == nil { Thread.sleep(forTimeInterval: 0.01) }
         }
-        let press = try ButtonRequest(packet)
-        guard publisher.consume(press, current: a), !publisher.consume(press, current: a) else {
-            throw WindowError("Expected one activation per revision.")
+        guard let press = request else { throw WindowError("No counter click received.") }
+        let point = NSPoint(x: CGFloat(press.x) + 0.5, y: first.bounds.height - CGFloat(press.y) - 0.5)
+        guard button.bounds.contains(button.convert(point, from: first)),
+              publisher.consume(press, current: a), !publisher.consume(press, current: a) else {
+            throw WindowError("Expected one activation inside the counter per revision.")
         }
         button.performClick(nil)
         guard button.tag == 1, panels[1].1.tag == 0 else { throw WindowError("Unexpected button target.") }
