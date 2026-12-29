@@ -36,7 +36,12 @@ at 109 seconds. Nine sampled 1920 × 1080 frames from then through
 304 seconds matched exactly. No guest loss or reset was observed.
 The OsWiz log drawer opened and Stop session ended both processes.
 
-That passes one static observation of at least three minutes after
+On a second cold boot of the same disc, Setup was partly drawn at
+105 seconds. Nine full-screen samples matched the complete reference
+from 127.656 through 309.187 seconds. Both guests stopped on request.
+The prepared disks retained their sizes and modification times.
+
+Both runs passed a static observation of at least three minutes after
 Setup appeared. A stuck guest can produce the same image. We did not
 send input to Windows, run an installation, or reproduce a complete
 Mac boot. Repeat the cold starts before attributing the result to
